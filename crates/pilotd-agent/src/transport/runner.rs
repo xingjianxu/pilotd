@@ -13,9 +13,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::collector::mock_flow::build_mock_flow_snapshot;
 use crate::config::AgentConfig;
 use crate::scheduler::{CollectedBatch, FlowLeaseTarget, SchedulerHandle};
+use crate::source::conntrack::{dump_conntrack_flows, FlowScanBudget};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
 use crate::transport::{connect_hub_channel, read_token_file, AgentGrpcClient};
 use crate::version::BuildInfo;
@@ -448,7 +448,33 @@ async fn run_transport_loop(
                                     let next_seq_base = flow_snap_seq;
                                     flow_snap_seq = flow_snap_seq.saturating_add(1_000_000);
                                     tokio::spawn(async move {
+                                        let latest_slot: Arc<Mutex<Option<pilotd_proto::v1::FlowSnapshot>>> =
+                                            Arc::new(Mutex::new(None));
+                                        let slot_notify = Arc::new(tokio::sync::Notify::new());
                                         let (ftx, frx) = mpsc::channel(1);
+                                        let pump_slot = latest_slot.clone();
+                                        let pump_notify = slot_notify.clone();
+                                        let pump_cancel = fc_child.clone();
+                                        let pump_handle = tokio::spawn(async move {
+                                            loop {
+                                                let next = {
+                                                    pump_slot
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|mut g| g.take())
+                                                };
+                                                if let Some(snap) = next {
+                                                    if ftx.send(snap).await.is_err() {
+                                                        break;
+                                                    }
+                                                    continue;
+                                                }
+                                                tokio::select! {
+                                                    _ = pump_cancel.cancelled() => break,
+                                                    _ = pump_notify.notified() => {},
+                                                }
+                                            }
+                                        });
                                         let send_handle = tokio::spawn(async move {
                                             let _ = flow_client.send_flow_stream(&flow_conn_id, frx).await;
                                         });
@@ -459,8 +485,63 @@ async fn run_transport_loop(
                                                 break;
                                             };
                                             seq = seq.saturating_add(1);
-                                            let snap = build_mock_flow_snapshot(&flow_sess, seq, tgt.max_entries);
-                                            let _ = ftx.try_send(snap);
+                                            let budget = FlowScanBudget {
+                                                max_display_entries: (tgt.max_entries.max(1) as usize).min(2_000),
+                                                ..FlowScanBudget::default()
+                                            };
+                                            let sess = flow_sess.clone();
+                                            let cancel_for_scan = fc_child.clone();
+                                            let scan_res = tokio::task::spawn_blocking(move || {
+                                                dump_conntrack_flows(&sess, seq, &budget, || {
+                                                    cancel_for_scan.is_cancelled()
+                                                })
+                                            })
+                                            .await;
+                                            if fc_child.is_cancelled() || target_rx.borrow().is_none() {
+                                                break;
+                                            }
+                                            let snap_opt = match scan_res {
+                                                Ok(Ok(snap)) => Some(snap),
+                                                Ok(Err(crate::source::SourceError::PermissionDenied(_))) => {
+                                                    Some(pilotd_proto::v1::FlowSnapshot {
+                                                        session_id: flow_sess.clone(),
+                                                        snapshot_id: seq,
+                                                        collected_at_ms: now_ms(),
+                                                        aggregation_coverage: pilotd_proto::v1::CoverageState::Unavailable as i32,
+                                                        display_truncated: false,
+                                                        scan_incomplete: true,
+                                                        filter_scope: "ctnetlink:permission_denied".to_string(),
+                                                        total_scanned: 0,
+                                                        entries: Vec::new(),
+                                                        tcp_state_counts: Vec::new(),
+                                                        client_active_flows: Vec::new(),
+                                                    })
+                                                }
+                                                Ok(Err(crate::source::SourceError::Unavailable(ref msg)))
+                                                    if !msg.contains("cancelled") =>
+                                                {
+                                                    Some(pilotd_proto::v1::FlowSnapshot {
+                                                        session_id: flow_sess.clone(),
+                                                        snapshot_id: seq,
+                                                        collected_at_ms: now_ms(),
+                                                        aggregation_coverage: pilotd_proto::v1::CoverageState::Unavailable as i32,
+                                                        display_truncated: false,
+                                                        scan_incomplete: true,
+                                                        filter_scope: "ctnetlink:unavailable".to_string(),
+                                                        total_scanned: 0,
+                                                        entries: Vec::new(),
+                                                        tcp_state_counts: Vec::new(),
+                                                        client_active_flows: Vec::new(),
+                                                    })
+                                                }
+                                                _ => None,
+                                            };
+                                            if let Some(snap) = snap_opt {
+                                                if let Ok(mut g) = latest_slot.lock() {
+                                                    *g = Some(snap);
+                                                }
+                                                slot_notify.notify_one();
+                                            }
                                             let sleep_dur = Duration::from_millis(tgt.interval_ms.max(250) as u64);
                                             tokio::select! {
                                                 _ = fc_child.cancelled() => break,
@@ -468,7 +549,8 @@ async fn run_transport_loop(
                                                 _ = tokio::time::sleep(sleep_dur) => {},
                                             }
                                         }
-                                        drop(ftx);
+                                        slot_notify.notify_waiters();
+                                        let _ = tokio::time::timeout(Duration::from_millis(300), pump_handle).await;
                                         let _ = tokio::time::timeout(Duration::from_millis(500), send_handle).await;
                                     });
                                     flow_cancel = Some(fc);

@@ -295,8 +295,13 @@ export function NodeDetailPage({
     const q = flowFilter.trim().toLowerCase();
     const matched = q
       ? entries.filter((e) => {
+          const isSnat = Boolean(e.nat_src_ip);
+          const isDnat = Boolean(e.nat_dst_ip);
+          const natTag = `${isSnat ? "snat nat" : ""} ${isDnat ? "dnat nat" : ""}`;
+          const natSrc = e.nat_src_ip ? `${e.nat_src_ip}:${e.nat_src_port}` : "";
+          const natDst = e.nat_dst_ip ? `${e.nat_dst_ip}:${e.nat_dst_port}` : "";
           const text =
-            `${e.src_ip}:${e.src_port} ${e.dst_ip}:${e.dst_port} ${e.tcp_state} ${e.proto}`.toLowerCase();
+            `${e.src_ip}:${e.src_port} ${e.dst_ip}:${e.dst_port} ${natSrc} ${natDst} ${natTag} ${e.tcp_state} ${e.proto}`.toLowerCase();
           return text.includes(q);
         })
       : entries;
@@ -320,6 +325,22 @@ export function NodeDetailPage({
         render: (_v, row) => <span className="tabular">{`${row.dst_ip}:${row.dst_port}`}</span>,
       },
       {
+        key: "nat",
+        title: "NAT 映射",
+        dataIndex: "nat_src_ip",
+        width: 220,
+        render: (_v, row) => {
+          const parts: string[] = [];
+          if (row.nat_src_ip) parts.push(`SNAT ${row.nat_src_ip}:${row.nat_src_port}`);
+          if (row.nat_dst_ip) parts.push(`DNAT ${row.nat_dst_ip}:${row.nat_dst_port}`);
+          return parts.length > 0 ? (
+            <span className="tabular">{parts.join(" · ")}</span>
+          ) : (
+            <span className="muted">-</span>
+          );
+        },
+      },
+      {
         key: "proto",
         title: "协议/状态",
         dataIndex: "tcp_state",
@@ -334,7 +355,9 @@ export function NodeDetailPage({
         dataIndex: "packets_orig",
         width: 130,
         render: (_v, row) => (
-          <span className="tabular">{`${row.packets_orig} / ${row.packets_reply}`}</span>
+          <span className="tabular">
+            {row.acct_available ? `${row.packets_orig} / ${row.packets_reply}` : "无计数"}
+          </span>
         ),
       },
       {
@@ -733,6 +756,11 @@ export function NodeDetailPage({
                   {displayedFlow.tcp_state_counts.map((s) => (
                     <Tag key={s.state}>{`${s.state}:${s.count}`}</Tag>
                   ))}
+                  {displayedFlow.client_active_flows.slice(0, 8).map((c) => (
+                    <Tag key={`cli-${c.client_ip}`}>
+                      {`终端 ${c.client_ip}:${c.active_flows}${c.truncated ? "+" : ""}`}
+                    </Tag>
+                  ))}
                 </>
               ) : (
                 <span className="muted">
@@ -741,14 +769,14 @@ export function NodeDetailPage({
               )}
             </div>
             <DataTable<FlowEntryDto>
-              rowKey={(row) =>
-                `${row.src_ip}:${row.src_port}-${row.dst_ip}:${row.dst_port}-${row.proto}`
+              rowKey={(row, idx) =>
+                `${row.src_ip}:${row.src_port}-${row.dst_ip}:${row.dst_port}-${row.nat_src_ip ?? ""}:${row.nat_src_port}-${row.nat_dst_ip ?? ""}:${row.nat_dst_port}-${row.proto}-${idx ?? 0}`
               }
               size="small"
               pagination={false}
               columns={flowColumns}
               dataSource={filteredEntries}
-              scroll={{ x: 820 }}
+              scroll={{ x: 1020 }}
             />
           </div>
         ) : (

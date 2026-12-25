@@ -21,7 +21,7 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 
 ## 构建方式
 
-### 1. 在 Arch Linux 主机直接构建
+### 1. 直接构建（Arch Linux 宿主机或自动容器回退）
 
 以非 root 用户执行：
 
@@ -29,15 +29,25 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 ./scripts/build-pacman.sh
 ```
 
+脚本默认按以下方式执行：
+
+- 宿主机存在 `makepkg` 时直接本地构建（非 root）。
+- 宿主机缺少 `makepkg`（如 NixOS 开发机）时自动回退到容器构建（优先 `podman`，其次 `docker`），使用本地或拉取的 `archlinux` 镜像，并将缓存隔离在 `/data/pilotd/dev/cache/pacman` 及命名卷 `pilotd-arch-cargo`、`pilotd-arch-pnpm`（避免宿主机遗留 subuid 文件）。
+- 构建产物默认原子发布到持久化目录 `/data/pilotd/dev/packages/archlinux/`，包含 `pilotd-hub-<ver>-<rel>-<arch>.pkg.tar.zst`、`pilotd-agent-<ver>-<rel>-<arch>.pkg.tar.zst`、`SHA256SUMS` 与 `manifest.json`，并默认仅保留当前版本（自动清理被替换的旧包）。
+
 常用参数：
 
-- `--out-dir <dir>`：指定 `.pkg.tar.zst` 输出目录（默认 `/data/pilotd/dev/tmp/<task>/build/pacman/out`）
+- `--out-dir <dir>`：指定输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`）
+- `--stage-dir <dir>`：指定源码归档与暂存 `PKGBUILD` 目录（默认 `/data/pilotd/dev/tmp/<task>/build/pacman/stage`）
 - `--pkgver <ver>` / `--pkgrel <rel>`：覆盖版本号或修订号（默认读取 `Cargo.toml` 的 `[workspace.package].version`）
 - `--ref <git-ref>`：指定要归档打包的 Git 提交（默认 `HEAD`）
 - `--source-only`：仅在隔离暂存目录生成源码归档、真实 `sha256sums` 的 `PKGBUILD`、`build.env` 及配套文件
-- `--no-check` / `--syncdeps`：透传给 `makepkg`
+- `--container` / `--engine <podman|docker>` / `--image <ref>`：显式指定容器构建方式与镜像
+- `--keep-old`：保留输出目录中的旧版本 `.pkg.tar.*`
+- `--no-check`：透传 `--nocheck` 给 `makepkg`
+- `--syncdeps`：仅宿主机原生 `makepkg` 模式透传 `--syncdeps`
 
-### 2. 在非 Arch 开发机暂存并在容器内构建
+### 2. 手动暂存并在自定义容器内构建
 
 在开发机暂存源码包和 `PKGBUILD`：
 

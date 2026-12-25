@@ -87,6 +87,7 @@ for pkg_file in \
 done
 
 bash -n scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
+./scripts/build-pacman.sh --help >/dev/null
 
 ws_ver="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' Cargo.toml | head -n 1)"
 pkg_ver="$(sed -n 's/^pkgver=//p' packaging/archlinux/PKGBUILD | head -n 1)"

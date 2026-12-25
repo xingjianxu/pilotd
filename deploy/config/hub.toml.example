@@ -6,6 +6,7 @@
 # no forced password change. TLS and login rate limiting do NOT stop anyone who knows "1"
 # from accessing telemetry, changing collection configs, or issuing/revoking node tokens.
 # Restrict access via host firewall / network ACL or reverse-proxy path controls.
+# Full security boundary notes: docs/SECURITY.md.
 
 [server]
 listen = "0.0.0.0:8443"

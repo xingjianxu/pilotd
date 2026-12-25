@@ -5,21 +5,18 @@ pub mod grpc;
 pub mod ingest;
 pub mod node;
 pub mod realtime;
+pub mod server;
 pub mod storage;
 pub mod version;
 
 use std::fs;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::http::Version;
-use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::{Json, Router};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::service::TowerToHyperService;
@@ -31,15 +28,24 @@ use thiserror::Error;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
+use tokio_stream::wrappers::UnixListenerStream;
+use tonic::service::Routes;
 use tracing::{info, warn};
 
+use crate::api::{build_router, WebState};
+use crate::auth::{LoginRateLimiter, SessionStore, StreamRegistry, TokenStore};
 use crate::config::HubConfig;
+use crate::grpc::PilotdGrpcService;
+use crate::server::ConnMuxService;
+use crate::storage::{HubDb, StorageError};
 use crate::version::BuildInfo;
 
 #[derive(Debug, Error)]
 pub enum HubError {
     #[error(transparent)]
     Config(#[from] config::ConfigError),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
     #[error("TLS configuration failed (refusing plaintext fallback): {0}")]
     Tls(String),
     #[error("IO error: {0}")]
@@ -49,20 +55,12 @@ pub enum HubError {
 }
 
 #[derive(Clone)]
-struct AppState {
-    build: BuildInfo,
-}
-
-#[derive(Serialize)]
-struct HealthResponse<'a> {
-    status: &'static str,
-    service: &'static str,
-    version: &'static str,
-    git_sha: &'static str,
-    dirty: bool,
-    build_time: &'static str,
-    protocol_version: u32,
-    proto: &'a str,
+pub struct HubHandles {
+    pub listen_addr: SocketAddr,
+    pub uds_path: Option<PathBuf>,
+    pub tokens: TokenStore,
+    pub sessions: SessionStore,
+    pub shutdown_tx: watch::Sender<bool>,
 }
 
 #[derive(Serialize)]
@@ -78,24 +76,6 @@ struct StatusSnapshot<'a> {
     data_dir: &'a Path,
     listen: &'a str,
     uds_path: Option<&'a Path>,
-}
-
-async fn healthz(State(state): State<AppState>, version: Version) -> impl IntoResponse {
-    let proto = match version {
-        Version::HTTP_11 => "HTTP/1.1",
-        Version::HTTP_2 => "HTTP/2",
-        _ => "other",
-    };
-    Json(HealthResponse {
-        status: "ok",
-        service: state.build.service,
-        version: state.build.version,
-        git_sha: state.build.git_sha,
-        dirty: state.build.dirty,
-        build_time: state.build.build_time,
-        protocol_version: state.build.protocol_version,
-        proto,
-    })
 }
 
 pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<TlsServerConfig, HubError> {
@@ -167,12 +147,20 @@ fn bind_uds(path: &Path, mode: u32) -> Result<UnixListener, HubError> {
     Ok(listener)
 }
 
-pub async fn run(cfg: HubConfig) -> Result<(), HubError> {
+pub async fn start_server(
+    cfg: HubConfig,
+) -> Result<(HubHandles, tokio::task::JoinHandle<Result<(), HubError>>), HubError> {
     let build = BuildInfo::current();
     let listen_addr = cfg.listen_addr()?;
     let uds_mode = cfg.uds_mode_octal()?;
     let tls_cfg = load_tls_config(&cfg.server.tls_cert, &cfg.server.tls_key)?;
     ensure_dir_0750(&cfg.storage.data_dir)?;
+
+    let db = HubDb::open(&cfg.effective_db_path(), &cfg.storage.sqlite_synchronous)?;
+    let streams = StreamRegistry::default();
+    let tokens = TokenStore::new(db, streams);
+    let sessions = SessionStore::new(cfg.auth.session_ttl_secs);
+    let rate_limiter = LoginRateLimiter::new(cfg.auth.login_rate_limit_per_min);
 
     let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
     let tcp = TcpListener::bind(listen_addr).await?;
@@ -186,7 +174,7 @@ pub async fn run(cfg: HubConfig) -> Result<(), HubError> {
     if listen_addr.ip().is_unspecified() {
         warn!(
             listen = %bound_addr,
-            "binding on unspecified address exposes management surface; restrict access via firewall or network ACL"
+            "binding on unspecified address exposes management surface; restrict access via firewall or network ACL (see docs/SECURITY.md)"
         );
     }
 
@@ -223,94 +211,134 @@ pub async fn run(cfg: HubConfig) -> Result<(), HubError> {
         "pilotd-hub ready"
     );
 
-    let router = Router::new()
-        .route("/healthz", get(healthz))
-        .with_state(AppState { build });
+    let http_router = build_router(WebState {
+        build,
+        sessions: sessions.clone(),
+        rate_limiter,
+        tokens: tokens.clone(),
+        trusted_origins: cfg.auth.trusted_origins.clone(),
+    });
+    let grpc_svc = PilotdGrpcService::new(tokens.clone()).into_server();
+    let grpc_router = Routes::new(grpc_svc.clone()).into_axum_router();
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-    let signal_tx = shutdown_tx.clone();
-    tokio::spawn(async move {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async {
-                if let Some(ref mut s) = sigterm {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
+    let ka = Duration::from_secs(cfg.server.http2_keepalive_secs);
+    let ka_to = Duration::from_secs(cfg.server.http2_keepalive_timeout_secs);
+
+    let handles = HubHandles {
+        listen_addr: bound_addr,
+        uds_path: cfg.server.uds_path.clone(),
+        tokens,
+        sessions: sessions.clone(),
+        shutdown_tx: shutdown_tx.clone(),
+    };
+
+    let mut sweep_rx = shutdown_rx.clone();
+    let sweep_sessions = sessions.clone();
+    let sweep_task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                _ = interval.tick() => sweep_sessions.sweep_expired(),
+                _ = sweep_rx.changed() => break,
+            }
         }
-        let _ = signal_tx.send(true);
     });
 
     let uds_path_cleanup: Option<PathBuf> = uds_listener.as_ref().map(|(p, _)| p.clone());
     let uds_task = uds_listener.map(|(_, listener)| {
         let mut rx = shutdown_rx.clone();
+        let uds_svc = grpc_svc.clone();
         tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    res = listener.accept() => {
-                        if let Ok((stream, _)) = res {
-                            drop(stream);
-                        }
-                    }
-                    _ = rx.changed() => break,
-                }
-            }
+            let _ = tonic::transport::Server::builder()
+                .http2_keepalive_interval(Some(ka))
+                .http2_keepalive_timeout(Some(ka_to))
+                .add_service(uds_svc)
+                .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
+                    let _ = rx.changed().await;
+                })
+                .await;
         })
     });
 
-    let ka = Duration::from_secs(cfg.server.http2_keepalive_secs);
-    let ka_to = Duration::from_secs(cfg.server.http2_keepalive_timeout_secs);
-
-    loop {
-        tokio::select! {
-            accepted = tcp.accept() => {
-                let (stream, _peer) = match accepted {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        warn!(error = %e, "tcp accept failed");
-                        continue;
-                    }
-                };
-                let _ = stream.set_nodelay(true);
-                let acceptor = acceptor.clone();
-                let svc = router.clone();
-                tokio::spawn(async move {
-                    let tls_stream = match acceptor.accept(stream).await {
-                        Ok(s) => s,
-                        Err(_) => return,
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                accepted = tcp.accept() => {
+                    let (stream, peer) = match accepted {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            warn!(error = %e, "tcp accept failed");
+                            continue;
+                        }
                     };
-                    let io = TokioIo::new(tls_stream);
-                    let mut builder = AutoBuilder::new(TokioExecutor::new());
-                    builder
-                        .http2()
-                        .timer(TokioTimer::new())
-                        .keep_alive_interval(Some(ka))
-                        .keep_alive_timeout(ka_to);
-                    let _ = builder
-                        .serve_connection_with_upgrades(io, TowerToHyperService::new(svc))
-                        .await;
-                });
+                    let _ = stream.set_nodelay(true);
+                    let acceptor = acceptor.clone();
+                    let mux = ConnMuxService::new(http_router.clone(), grpc_router.clone(), peer);
+                    tokio::spawn(async move {
+                        let tls_stream = match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            acceptor.accept(stream),
+                        )
+                        .await
+                        {
+                            Ok(Ok(s)) => s,
+                            _ => return,
+                        };
+                        let io = TokioIo::new(tls_stream);
+                        let mut builder = AutoBuilder::new(TokioExecutor::new());
+                        builder
+                            .http2()
+                            .timer(TokioTimer::new())
+                            .keep_alive_interval(Some(ka))
+                            .keep_alive_timeout(ka_to);
+                        let _ = builder
+                            .serve_connection_with_upgrades(io, TowerToHyperService::new(mux))
+                            .await;
+                    });
+                }
+                _ = shutdown_rx.changed() => break,
             }
-            _ = shutdown_rx.changed() => break,
         }
-    }
 
-    if let Some(t) = uds_task {
-        let _ = t.await;
+        sessions.close_all();
+        sweep_task.abort();
+        if let Some(t) = uds_task {
+            let _ = t.await;
+        }
+        if let Some(p) = uds_path_cleanup {
+            remove_if_exists(&p);
+        }
+        if let Some(status_file) = cfg.runtime.status_file.as_deref() {
+            remove_if_exists(status_file);
+        }
+        if let Some(pid_file) = cfg.runtime.pid_file.as_deref() {
+            remove_if_exists(pid_file);
+        }
+        info!("pilotd-hub stopped cleanly");
+        Ok(())
+    });
+
+    Ok((handles, task))
+}
+
+pub async fn run(cfg: HubConfig) -> Result<(), HubError> {
+    let (handles, task) = start_server(cfg).await?;
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            if let Some(ref mut s) = sigterm {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
     }
-    if let Some(p) = uds_path_cleanup {
-        remove_if_exists(&p);
+    let _ = handles.shutdown_tx.send(true);
+    match task.await {
+        Ok(r) => r,
+        Err(e) => Err(HubError::Io(std::io::Error::other(e.to_string()))),
     }
-    if let Some(status_file) = cfg.runtime.status_file.as_deref() {
-        remove_if_exists(status_file);
-    }
-    if let Some(pid_file) = cfg.runtime.pid_file.as_deref() {
-        remove_if_exists(pid_file);
-    }
-    info!("pilotd-hub stopped cleanly");
-    Ok(())
 }

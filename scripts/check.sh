@@ -72,7 +72,7 @@ if [[ -e "$PILOTD_REPO_ROOT/target" ]]; then
   echo "error: build artifacts leaked into $PILOTD_REPO_ROOT/target" >&2
   exit 1
 fi
-if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' | grep -q .; then
+if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' ! -name 'validate.rs' | grep -q .; then
   echo "error: generated protobuf bindings found in crates/pilotd-proto/src/" >&2
   exit 1
 fi

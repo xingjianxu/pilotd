@@ -10,6 +10,7 @@ http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 pilotd-proto.workspace = true
+prost.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
@@ -17,10 +18,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls.workspace = true
+tokio-stream.workspace = true
 toml.workspace = true
+tonic = { workspace = true, features = ["codegen", "prost", "router", "transport"] }
 tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+pilotd-agent = { path = "../pilotd-agent" }
 
 [build-dependencies]
 time = { workspace = true, features = ["formatting"] }

@@ -1,0 +1,469 @@
+# `pilotd` 系统架构设计文档
+
+> 文档路径：`docs/ARCHITECTURE.md`<br>
+> 版本：v0.3（设计基线）<br>
+> 目标平台：Arch Linux（软路由主节点、通用服务器、弱性能虚拟机及跨公网 VPS）
+
+---
+
+## 1. 系统定位与核心设计约束
+
+`pilotd` 是一套面向 Arch Linux 软路由与多节点 Linux 主机的轻量级分布式性能监控 Web 系统，由中心汇总节点 `pilotd-hub` 与分布式采集节点 `pilotd-agent` 组成。
+
+### 核心目标与红线
+
+* **极低资源占用**：弱性能虚拟机处于静态低频模式时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，平均 CPU 占用低于 0.5%。
+* **零外部进程派生**：所有系统与网络指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、授权的本地文件及 eBPF 直接获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
+* **只读观测**：Hub 只能在 Agent 本地策略范围内配置采集、请求提频和订阅明细。禁止远程执行命令、修改被监控服务或自动修改内核参数。主动探测和 eBPF 挂载需在本机显式授权。
+* **低写入放大**：高频实时指标与瞬时连接表仅驻留内存；SQLite 批量写入聚合结果、缺口和确认进度，避免频繁刷盘损耗软路由 SSD。
+
+---
+
+## 2. 命名规范与仓库目录结构
+
+### 2.1 统一命名约定
+
+| 类别 | 规范名称 | 说明 |
+| :--- | :--- | :--- |
+| **中心端二进制** | `pilotd-hub` | 节点接入（gRPC）、Web 服务（Axum REST + WS）、SQLite 存储、降采样引擎与前端托管 |
+| **采集端二进制** | `pilotd-agent` | 节点常驻采集进程，可选内嵌纯 Rust `aya` CO-RE eBPF 字节码 |
+| **Workspace Crates** | `pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub` | 编译期隔离重型依赖，确保采集端二进制精简 |
+| **Protobuf 包名** | `pilotd.v1` | 全系统统一协议与 gRPC Service 命名空间 |
+| **systemd 单元** | `pilotd-hub.service`、`pilotd-agent.service` | 独立启停、权限边界与 cgroup 资源限额 |
+| **系统用户与组** | `pilotd-hub`、`pilotd-agent` | 通过 `systemd-sysusers` 声明式创建 |
+| **配置与运行路径** | `/etc/pilotd/hub.toml`、`/etc/pilotd/agent.toml`<br>`/var/lib/pilotd/hub/`、`/var/lib/pilotd/agent/`、`/run/pilotd/hub.sock` | 本机同驻时优先走 Unix Domain Socket |
+
+### 2.2 仓库目录规划
+
+目录和文件随第 10 节各阶段按需建立。
+
+```text
+pilotd/
+├── Cargo.toml                         # Rust Workspace 根配置
+├── Cargo.lock                         # Rust 依赖锁定
+├── rust-toolchain.toml                # Rust 工具链版本
+├── .gitignore
+├── AGENTS.md                          # 开发与交付约定
+├── README.md
+├── docs/
+│   └── ARCHITECTURE.md
+├── crates/                            # Rust Workspace 成员
+│   ├── pilotd-proto/
+│   │   ├── Cargo.toml
+│   │   ├── build.rs                  # 由 Protobuf 生成 Rust 绑定
+│   │   ├── proto/pilotd/v1/pilotd.proto
+│   │   └── src/lib.rs
+│   ├── pilotd-ebpf-common/
+│   │   ├── Cargo.toml
+│   │   └── src/lib.rs                # no_std 共享结构体，BPF Map 键值使用 #[repr(C)]
+│   ├── pilotd-ebpf/
+│   │   ├── Cargo.toml
+│   │   └── src/main.rs               # Rust aya-ebpf CO-RE 内核态程序
+│   ├── pilotd-agent/
+│   │   ├── Cargo.toml
+│   │   ├── src/
+│   │   │   ├── main.rs               # 进程入口与模块组装
+│   │   │   ├── lib.rs
+│   │   │   ├── config.rs             # 本地配置、策略限制与配置快照
+│   │   │   ├── collector/            # Collector Trait、采集与指标计算
+│   │   │   ├── source/               # 采集模块共享的系统数据源
+│   │   │   ├── scheduler/            # 模块调度与动态提频
+│   │   │   └── transport/            # 合批、缓冲与 gRPC 客户端
+│   │   └── tests/                    # Agent 集成测试
+│   └── pilotd-hub/
+│       ├── Cargo.toml
+│       ├── migrations/               # SQLite 迁移脚本
+│       ├── src/
+│       │   ├── main.rs               # 进程入口与 Axum、Tonic 服务组装
+│       │   ├── lib.rs
+│       │   ├── config.rs             # Hub 本地配置
+│       │   ├── grpc/                 # Agent gRPC 接入
+│       │   ├── ingest/               # 批次接收、幂等、缺口与确认
+│       │   ├── storage/              # SQLite 写入、历史查询与降采样
+│       │   ├── node/                 # 节点状态、采集配置与生效连接管理
+│       │   ├── realtime/             # 实时缓存、订阅合并与租约
+│       │   ├── auth/                 # Web 会话与节点 Token
+│       │   └── api/                  # Web REST、WebSocket 与静态资源入口
+│       └── tests/                    # Hub 集成测试
+├── web/                               # React + TypeScript + Vite 前端工程
+│   ├── package.json
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   ├── index.html
+│   └── src/
+│       ├── main.tsx
+│       ├── App.tsx
+│       ├── api/                       # REST 客户端与 WebSocket 连接管理
+│       ├── generated/                 # ts-rs 生成的 Web 接口类型
+│       ├── components/charts/         # uPlot 与 @bixlab/mtone 视觉桥接层
+│       ├── pages/                     # 多节点总览、软路由详情与节点配置
+│       ├── hooks/                     # 页面和组件复用的 Hooks
+│       └── stores/                    # 前端状态管理
+├── deploy/                            # Linux 系统部署资源
+│   ├── systemd/                       # Hub 与 Agent 服务单元
+│   ├── sysusers.d/                    # 服务用户和组
+│   ├── tmpfiles.d/                    # 运行目录及权限
+│   └── config/
+│       ├── hub.toml.example
+│       └── agent.toml.example
+├── scripts/                           # 构建、检查与部署辅助入口
+└── tests/
+    ├── e2e/                           # 跨组件端到端场景
+    └── fixtures/                      # 版本化的测试样例数据
+```
+
+### 2.3 构建与目录使用
+
+* `crates/pilotd-proto/proto/pilotd/v1/pilotd.proto` 是 Hub 与 Agent 共用的协议定义。该 crate 的 `build.rs` 将 Rust 绑定写到 Cargo 的 `OUT_DIR`，源码通过 `lib.rs` 暴露绑定。
+* 常规 Rust 构建使用 Workspace 的 `default-members` 选择 Hub、Agent 与协议库。启用 eBPF 时，专用构建入口先按 BPF 目标编译 `pilotd-ebpf`，再由 Agent 构建内嵌字节码。`pilotd-ebpf-common` 仅承载两侧共享的数据布局。阶段 0 验证专用构建，阶段 4 交付可选功能，基础监控构建无需 eBPF 工具链。面向常规 Rust 目标的 CI 检查选择默认成员或显式指定 crate，BPF 目标由单独的检查流程验证。Cargo 命令使用 `--workspace` 时仍会选中 eBPF crate。
+* 单个 crate 的集成测试放在各自的 `tests/`，跨组件场景放在根目录的 `tests/e2e/`，通过 `scripts/` 中的系统测试入口运行。测试样例数据放在 `tests/fixtures/`，测试实例的配置、数据库和套接字放在独立临时目录。
+* 源码、锁文件、迁移脚本、部署模板、测试代码及样例数据纳入 Git。Web 接口类型按第 4.2 节纳入 Git。Rust 生成绑定、编译产物、Web 静态产物、临时测试数据和开发运行数据留在工作树外，目录约定见 [AGENTS.md](../AGENTS.md#开发目录)。
+
+---
+
+## 3. 总体架构与运行拓扑
+
+### 3.1 连接方向与单端口复用
+
+* **Agent 主动外连**：所有被监控节点上的 `pilotd-agent` 主动向 `pilotd-hub` 发起基于 HTTP/2 的 gRPC 长连接，Agent 侧不监听任何网络端口，只需允许到 Hub 的出站连接，无需在 Agent 所在网络配置入站端口映射。
+* **本机监控一致化**：当 `pilotd-hub` 本身部署在主软路由上时，仍在本机独立运行一个 `pilotd-agent`，通过 `tonic` 原生支持的 Unix Domain Socket（`/run/pilotd/hub.sock`）连接 Hub。Hub 进程无需申请任何网络采集权限。UDS 通过文件权限限制访问，仍验证节点 Token，本机与远端共享同一套数据模型。
+* **Hub 单端口复用（Axum + Tonic）**：默认直接监听 `0.0.0.0`，通过 TLS 提供 Web、WebSocket 和 gRPC。协商 HTTP/1.1 或 HTTP/2，按 gRPC 服务路径及媒体类型分流，WebSocket 支持 HTTP/1.1 Upgrade。Web 会话与 Agent Token 分别校验。反向代理为可选部署方式，需验证 gRPC 双向流、WebSocket 升级和长连接超时配置。
+
+### 3.2 三类数据路径分离
+
+远端 Agent 与 Hub 在同一条 HTTP/2 连接上使用三条逻辑流。它们共享连接级流控和 TCP 带宽，拥塞时会相互影响。设计依据见 [RFC 9113 第 5.2 节](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.2)。
+
+1. **控制与状态流（`ControlStream`）**：优先处理注册、配置及回执、租约更新和释放、健康状态。握手成功后再启动数据流。
+2. **指标流（`TelemetryStream`）**：样本合批后进入有界内存缓冲，按序发送。缓冲保留期间至少一次投递，Hub 幂等处理。溢出时显式报告缺口，进程重启不恢复内存数据。详见第 6.4、7.1 节。
+3. **实时连接流（`FlowStream`）**：仅在连接明细订阅有效时发送，跳过合批器和断网缓冲。Agent、Hub 和每个 WebSocket 订阅者各自只保留最新待发快照，过时快照直接替换，永不落盘。
+
+每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
+
+---
+
+## 4. 通信协议设计
+
+### 4.1 Agent ↔ Hub：gRPC（`tonic` + `pilotd.v1`）
+
+使用 `tonic`（HTTP/2 + TLS 1.3）与 `prost` 编译 `pilotd.v1` 协议，开启 HTTP/2 Keepalive（如每 20 秒探测、45 秒超时）以快速感知跨公网半开连接。
+
+```protobuf
+service PilotdService {
+  rpc ControlStream(stream AgentControl) returns (stream HubControl);
+  rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
+  rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
+}
+
+// 摘录。省略控制、快照和样本等业务消息的定义。
+message TelemetryFrame {
+  bytes session_id = 1;
+  oneof body {
+    MetricBatchFrame batch = 2;
+    SequenceGap gap = 3;
+  }
+}
+
+message MetricBatchFrame {
+  uint64 seq = 1;
+  MetricBatch batch = 2;
+}
+
+message SequenceGap {
+  uint64 first_seq = 1;
+  uint64 last_seq = 2; // 闭区间
+}
+
+message MetricAck {
+  bytes session_id = 1;
+  uint64 acked_seq = 2;
+}
+```
+
+`HelloReq` 携带节点 ID、进程会话 ID、协议版本、能力、配置版本、最近分配的序号、本地保留的序号范围及可用在途窗口。`HelloAck` 返回已提交进度、协商后的窗口及本次连接标识。后续两条数据流通过 Metadata 绑定该连接标识，每条 RPC 单独验证 Token 与节点身份。`FlowStreamAck` 仅在流结束时返回，不对快照逐帧确认。
+
+`ConfigPush` 使用单调版本号及完整配置。Agent 校验本地策略，原子保存并应用后才返回成功的 `ConfigAck`，失败时保留上一有效版本并回报原因。重复版本幂等应答，旧版本拒绝。`NodeStatusReport` 报告生效版本、模块状态、缓冲占用和丢弃统计。
+
+#### 编码与带宽优化约定
+
+* 高频网络地址字段（IPv4、IPv6、MAC、WireGuard 公钥）统一采用紧凑原始 `bytes`（4 / 16 / 6 / 32 字节），避免字符串序列化带来的体积膨胀。
+* 路由表与邻居表每 `topology_every_n` 个采集周期附带在 `NetIfMetrics` 中，常规秒级推送只含接口速率与状态增量。
+* 丢包率采用百万分比整数 `loss_ppm`，温度采用毫摄氏度 `temp_millicelsius`，避免浮点精度误差。
+* `pilotd.v1` 只定义具体的监控消息，不提供通用命令 RPC。未来如需服务管理，另行设计有类型的操作、独立授权和审计。已删除字段保留原编号。
+
+### 4.2 Web ↔ Hub：Axum REST + 单路 WebSocket
+
+前端与 Hub 之间保持标准的 JSON REST + WebSocket 交互，兼顾浏览器原生兼容性、DevTools 排障体验与单连接双向订阅能力：
+
+* **REST API**：承载登录登出、历史和汇总查询、采集配置、节点 Token 签发与吊销。历史查询接受 `start`、`end`、`max_points`，Hub 按时间跨度、保留期及点数预算选择粒度，必要时再合并时间桶，返回实际粒度、覆盖范围与缺口。限制查询跨度、序列数和返回点数。
+* **单路 WebSocket**：客户端声明节点、可见模块、明细需求和过滤条件。Hub 按第 6.3 节合并订阅，推送带采集时间和状态的增量。首次订阅或重连先取最新快照，再接收更新。前端按时间去重，图表直接调用 `uPlot.setData`。
+* **慢客户端**：每个客户端限制待发字节数，指标按序列合并最新值，连接表只留最新快照。持续超限则断开连接并释放订阅。
+* **前后端类型同步**。Hub 的 `api/` 维护 Web DTO，使用 `ts-rs` 生成 TypeScript 类型到 `web/src/generated/`。生成文件纳入 Git，类型变更只通过修改 DTO 和重新生成完成。CI 检查生成结果与版本库是否一致。浏览器使用这些类型通过 REST 和 WebSocket 访问 Hub，无需 gRPC-Web。
+
+---
+
+## 5. 安全、认证与权限模型
+
+| 安全域 | 认证与隔离方案 | 关键实现约束 |
+| :--- | :--- | :--- |
+| **Agent → Hub** | 远端 TLS 1.3 + 每节点独立 Bearer Token | Agent 校验证书链与服务名。Token 使用高熵随机值，仅签发时显示，Hub 保存 SHA-256 摘要并绑定节点。轮换可短期并存，吊销时拒绝新请求并关闭相关存量流。 |
+| **Web → Hub** | 单用户，密码固定为 `1`，直接监听 `0.0.0.0` | 不强制改密，不显示改密提醒。登录限速，成功后设置 `Secure`、`HttpOnly`、`SameSite=Strict` 会话 Cookie。服务端管理会话有效期，登出或过期时断开关联 WebSocket 并释放租约。 |
+| **Agent 系统权限** | 默认普通用户，额外权限按需启用 | 本机管理员控制能力集、可用模块、探测目标和资源上限。Hub 无权扩大授权范围。 |
+
+**管理面暴露范围**：`0.0.0.0` 覆盖所有 IPv4 接口。凡能访问 Web 入口的人都可使用固定密码 `1` 查看敏感数据、修改采集配置、签发或吊销节点 Token。TLS 和登录限速无法阻止知晓密码的人登录。建议通过主机防火墙或网络访问控制限定可信来源。同一端口向远端 Agent 放行时，Web 入口也可能对该来源开放。需要分别限制访问时，可在支持协议分流的代理上按路径实施访问控制，并限制绕过代理的直连。
+
+Web 写操作校验会话与 CSRF 令牌。WebSocket 握手校验会话及受信 Origin，处理订阅时验证节点范围和参数上限。日志不记录凭据、原始连接快照或完整 DNS 报文。参考 [OWASP WebSocket 安全指南](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html)。
+
+### 5.1 本地授权与 systemd 权限
+
+`basic` 默认清空 Capabilities。`router` 按需增加 `CAP_NET_ADMIN`，原始 ICMP 套接字另需 `CAP_NET_RAW`。`router-ebpf` 按挂载方式补充 `CAP_BPF` 和 `CAP_PERFMON`。以下为启用全部增强能力时的示例，配额需在目标硬件上验证。
+
+```ini
+[Service]
+User=pilotd-agent
+Group=pilotd-agent
+AmbientCapabilities=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW
+NoNewPrivileges=yes
+MemoryMax=64M
+CPUQuota=10%
+```
+
+以下为 `agent.toml` 的本地策略示例。探测目标需匹配本地允许的协议、地址和端口，域名解析后的地址也要重新校验。Hub 下发值一律受本地限制，拒绝或钳制后回报实际生效值。
+
+```toml
+[policy]
+allow_ebpf = false
+allow_conntrack_details = false
+allow_domain_tracking = false
+probe_targets = []
+
+[limits]
+min_interval_ms = 1000
+max_boost_ttl_secs = 60
+max_flow_entries = 2000
+```
+
+---
+
+## 6. `pilotd-agent` 内部架构
+
+### 6.1 统一 `Collector` Trait 与自动降级
+
+所有监控能力统一实现 `Collector` Trait（`meta`、`init`、`reconfigure`、`collect`、`shutdown`）：
+
+* **权限与内核前置探测**：调度器在 `register_collector` 阶段先比对 `ModuleMeta.required_caps` 与当前进程实际持有的 Capabilities，再调用 `init(&InitContext)` 检查 BTF、`nf_conntrack_acct` 等内核特性。
+* **非阻断降级**：任意模块缺失权限或内核不支持时，自动标记为 `MODULE_STATE_UNSUPPORTED` 或 `MODULE_STATE_DEGRADED` 并随 `HelloReq` 上报给 Hub，绝不阻断进程启动，使同一套二进制无缝适配软路由与极简虚拟机。
+* **硬件保护下限**：每个模块在元信息中声明 `min_interval`，调度器强制钳制所有静态配置和提频租约，防止误配导致高频刷内核。
+
+### 6.2 分阶段采集模块
+
+| 模块 | 首次交付 | 数据源与权限 | 输出及降级行为 |
+| :--- | :--- | :--- | :--- |
+| `sys` | 阶段 1 | 普通用户读取 `/proc/stat`、`/proc/softirqs`、`/proc/meminfo`、`/proc/loadavg`、hwmon 和 systemd D-Bus | 总体及单核 CPU、内存、负载、温度、服务状态和重启次数。单核 SoftIRQ 时间占比用 CPU 时间差计算，`NET_RX` / `NET_TX` 分别报告次数/秒，不能据次数推算 CPU 占比。 |
+| `net_if` | 阶段 1，阶段 3 增强 | 基础 Netlink 和 sysfs 无额外权限，WireGuard 等按需授予 `CAP_NET_ADMIN` | 吞吐、PPS、丢包、错包。增强项含 PPPoE 在线时长、VLAN、WireGuard Peer 握手与流量、路由及邻居表。仅输出公钥和必要统计。 |
+| `conntrack` | 阶段 3 | 基础读 `nf_conntrack_count` / `nf_conntrack_max`，明细经 ctnetlink，需 `CAP_NET_ADMIN` | 基础提供连接数和使用率。周期统计协议和 TCP 状态，明细仅在有效订阅期间发送，默认最多 2000 条，并报告截断状态。 |
+| `lan_clients` | 阶段 3 | 复用 Conntrack 计数与事件、邻居表和可选 DHCP 租约 | 估算终端上下行速率、周期流量与活跃连接数。缺少 `nf_conntrack_acct` 时保留可用的连接统计，字节统计标记不可用。 |
+| `probe` | 阶段 3 | 异步 Socket，原始 ICMP 需 `CAP_NET_RAW`，TCP/DNS 无需额外能力 | 对本地允许的目标执行有并发和超时限制的探测。输出 RTT、抖动、发送数、丢失数及 DNS 耗时。 |
+| `ebpf_net` | 阶段 4 | 纯 Rust Aya，按内核能力选择 TC 或 `cgroup_skb`，权限见第 5 节 | 区分 LAN 转发与本机进程流量，按观测点、`fwmark`、源 IP 或 cgroup 聚合。可选域名估算，报告 Map 使用率、淘汰和 `kernel_ring_drops`。 |
+
+**连接与终端统计**。阶段 3 在 Agent 的 `source/conntrack.rs` 管理共享连接跟踪数据源，由 `collector/` 下的 `conntrack` 和 `lan_clients` 模块复用。数据源负责按需订阅连接事件并周期扫描校准。扫描中断或事件丢失时标记覆盖不完整，触发限频重同步。以连接标识、方向和计数器基线计算增量，避免首次扫描把历史流量计入当前周期。结合原始及回复方向元组、LAN 网段和 NAT 映射识别终端，按时间保存 IP 与 MAC 的关联。身份不明时保留未知项。展示截断不影响全表聚合。
+
+短连接、IPv6 临时地址、DHCP 重分配和流量卸载都可能影响估算。阶段 4 在选定的 LAN 观测点验证 TC 计数，测试软硬件卸载打开和关闭时的覆盖率。不同观测点及 Conntrack 估算不能直接相加。字段依据见 [Linux Conntrack](https://docs.kernel.org/networking/nf_conntrack-sysctl.html) 和 [proc 文档](https://docs.kernel.org/filesystems/proc.html)。
+
+**域名归属**。仅经本机授权才解析可见的 DNS 应答和 TLS ClientHello。保留归属来源、观测时间和有效期。共享 IP、过期映射、加密 DNS、[TLS ECH](https://www.rfc-editor.org/rfc/rfc9849.html)、QUIC 或代理复用导致证据不足时归入 `unknown`。已识别的长尾域名合并为 `other`。按同一观测点和时间段报告可归属字节占比，分母为零时显示无数据。周期 Top-N 合并后，长期排行标为估算。
+
+Per-CPU Map 使用单调累计值，由用户态读取后计算差值。显式限制条目数和内存，按可能的 CPU 数量核算开销。发生 Map 重建、键淘汰或计数回退时重建基线并上报缺口。不得以分开的读取和清零操作实现增量统计。
+
+### 6.3 静态分层频率与 `BoostLease` 动态提频
+
+主控制任务通过 `tokio::sync::watch` 向各模块 Worker 发布生效周期和明细开关。阻塞采集进入有界阻塞任务池。同一模块至多一次采集在执行，超时记录状态，跳过错过的周期，避免集中补跑。
+
+| 可见内容 | 订阅范围 | 建议周期 |
+| :--- | :--- | :--- |
+| 无订阅 | 本机允许且已启用的基础采集 | 弱机 15–60 秒，软路由默认 5 秒 |
+| 多节点总览 | 可见节点的 `sys`、基础 `net_if` | 3–5 秒 |
+| 节点详情 | `sys`、`net_if` | 1 秒 |
+| 终端排行 | `lan_clients` | 1–3 秒 |
+| 实时连接标签页 | `conntrack`，`include_details = true` | 1–2 秒 |
+| 域名分析 | `ebpf_net` 用户态汇总 | 3–5 秒 |
+| 仅查询历史 | 无新增租约 | 不提频 |
+
+1. Hub 根据可见区域维护每个订阅者的需求。`BoostLease` 包含 `lease_id`、`module_id`、`interval_ms`、`ttl_ms`、`include_details`。隐藏、切页、暂停或关闭时撤销对应需求。暂停时由浏览器冻结现有表格。
+2. 每模块取基准周期和各有效租约中的最短周期，再受模块和本地最小周期约束。只要还有获准的明细订阅才生成快照。租约不能启用已禁用模块。
+3. 默认租约 15 秒，每 10 秒续期，最长 60 秒且受本地上限约束。Agent 用单调时钟计算到期时刻。显式释放立即生效，续期中断后到期清理，控制流断开时立即清除该连接全部租约。
+4. Worker 根据上次采集时间和新周期重算唤醒时刻。退出时用 `CancellationToken` 取消任务，在超时内等待 `shutdown()` 完成。优先使用随句柄关闭释放的挂载方式，重启时检查本实例遗留的 eBPF 资源。
+
+### 6.4 合批、断网缓冲与限速补传
+
+* **`BatchAggregator`**：空闲时挂起，收到首条样本才启动刷新计时。时间、条数或编码字节数先达到阈值即刷出。大型拓扑按条目拆分，不能拆分的超限样本在分配批次序号前丢弃并计数。
+* **`TelemetryRingBuffer`**：批次按序编码为 Protobuf `Bytes`，单个 `VecDeque` 保存待发和在途数据。按实际编码长度和条目数双重限额，队列元数据、编码临时空间及传输副本另计入进程预算。断网和退避时持续接收采集结果。容量不足时淘汰最旧批次，含尚未确认的在途批次，按第 7.1 节登记缺口。
+* **`GrpcTransportRunner`**：按序发送，重连时重置在途游标，先同步已提交进度，再处理缺口和未确认批次。补传同时受批速率、批次数及字节窗口限制。合批入口为新采集保留容量，队列满时限量丢弃并报告。恢复期间展示积压和数据年龄，不把旧值标成实时值。
+
+| 参数 | 初始值 | 约束 |
+| :--- | :--- | :--- |
+| `flush_window` | 300 ms | 从首条样本开始计时 |
+| `max_samples_per_batch` / `max_batch_bytes` | 16 条 / 32 KiB | 含批次编码开销 |
+| `ring_buffer_bytes` / `max_buffered_batches` | 4 MiB / 4096 批 | 字节下限 64 KiB，按需分配 |
+| `max_in_flight_batches` / `max_in_flight_bytes` | 32 批 / 1 MiB | 有效字节窗口不超过缓冲容量，至少容纳一批 |
+| `backfill_max_batches_per_sec` | 20 批/秒 | 限速上限，实际吞吐受提交周期和网络制约 |
+| `http2_keep_alive_interval` / `timeout` | 20 秒 / 45 秒 | 与 Hub 和代理保活策略协调 |
+| `reconnect_backoff` | 1–30 秒 | 指数退避加随机抖动 |
+
+---
+
+## 7. `pilotd-hub` 接收、存储与降采样
+
+### 7.1 幂等接收与 `MetricAck`
+
+Hub 的 `grpc/` 接入 Agent 数据流，调用 `auth/` 校验身份，并将合法批次交给 `ingest/`。`ingest/` 处理顺序、重复批次和缺口，等待 `storage/` 的事务提交结果，再由 gRPC 数据流返回 ACK。`realtime/` 管理实时缓存、订阅与租约，由 `api/` 的 WebSocket 入口订阅并推送更新。
+
+**身份与顺序**。Agent 每次进程启动生成随机 `session_id`，序号从 1 开始，网络重连沿用会话和序号。每个节点同时只接受一个生效连接标识。新连接接管时隔离旧流，串行结清或回滚旧连接待提交事务后再返回握手进度。按 `(node_id, session_id, seq)` 识别批次，不跨进程会话复用确认进度。新进程出现时标注会话边界，旧进程未提交的内存数据可能丢失。
+
+**累计确认**。Hub 按会话维护持久化的 `acked_seq` 和内存中的连续待提交进度。初值为 0。确认表示该序号及之前的批次均已完成处理。有效样本写入聚合表，过期或异常样本记录丢弃原因，无法恢复的批次登记为缺口。
+
+1. 对已提交的重传回复当前 ACK。已在待提交队列中的重复帧不再聚合或广播，也不提前确认。普通批次只接受下一个连续序号。遇到未声明的跳号时要求重新握手，禁止自动跳过。
+2. Agent 合并被淘汰的连续前缀，保留一个未确认的 `SequenceGap`，直到 ACK 覆盖它。缺口消息不占普通批次窗口。若淘汰涉及在途帧，重建传输会话连接并同步 Hub 进度，进程 `session_id` 不变。先剔除已提交部分，再声明实际缺失区间，后续批次按序排在缺口之后。
+3. Hub 只接受从下一待处理序号开始、范围合法的缺口。重发时忽略已处理前缀。将缺口区间、聚合更新和确认进度在同一 SQLite 事务内提交，成功后才回复累计 ACK。失败时回滚待提交状态，断开数据流以便重放。
+4. 实时快照允许提交前展示，标明暂存状态。按序列和采集时间去重，旧样本只修正历史，不覆盖更新的实时值。事务失败时回退到最后已提交的快照或显示无数据，并报告写入异常。
+
+例如 Hub 已确认 100，Agent 淘汰 101–200 后，先声明缺口 101–200，再发送 201。若重连时 Hub 实际已提交到 120，则只声明 121–200。缺口与实收数据分别统计。
+
+### 7.2 存储分层与提交策略
+
+SQLite 使用 WAL 和 `synchronous=NORMAL`，由单写任务批量提交。ACK 表示 SQLite 事务已提交，可应对应用进程崩溃。掉电或系统崩溃仍可能回滚最近的提交，导致已确认数据丢失。重连发现 Hub 进度回退时，Agent 对无法重发的前缀声明缺口并告警。需要更高掉电持久性时可选 `FULL`。参见 [SQLite synchronous](https://sqlite.org/pragma.html#pragma_synchronous)。
+
+通常最长每 10 秒提交一次，待写字节达到阈值、窗口接近耗尽或补传积压时提前提交。按节点和全局待写量设上限，跨节点公平调度。初始策略为任一节点的待确认批次数或字节数达到协商窗口的 75%，或首批补传数据等待满 1 秒，就提前提交。32 批窗口若仅每 10 秒确认一次，持续吞吐上限约 3.2 批/秒。验收时测量完整恢复耗时、确认延迟及额外写入量。提交频率不改变 10 秒统计桶边界。
+
+| 数据 | 介质 | 粒度 | 保留 |
+| :--- | :--- | :--- | :--- |
+| 实时指标 | Hub 有界内存环 | 实际采样点，最快默认 1 秒 | 最长 15 分钟 |
+| 连接明细 | Hub 内存 | 每个订阅节点一份最新快照 | 最后一个订阅结束后释放，永不落盘 |
+| 近期趋势 | SQLite `metrics_10s` | 10 秒 | 24 小时 |
+| 中期趋势 | SQLite `metrics_5m` | 5 分钟 | 30 天 |
+| 长期趋势 | SQLite `metrics_1h` | 1 小时 | 1 年 |
+| 终端与域名 | SQLite `lan_client_hourly`、`domain_hourly` | 按节点、终端或域名及策略标记小时汇总 | 30 天，按节点限制维度基数 |
+
+### 7.3 样本与聚合规则
+
+每条样本包含 UTC 采集时间 `collected_at_ms`、指标 ID、单位、维度、值和质量状态。区间量附带由单调时钟测得的覆盖时长。序列按节点、指标和维度组合识别。统一用 UTC 对齐的左闭右开时间桶，展示层转换时区。批次发送和接收时间不参与分桶。
+
+| 类型 | 示例 | 保存与合并方式 |
+| :--- | :--- | :--- |
+| 瞬时值 | CPU、内存、温度 | 保存 `min`、`max`、`count`、`weighted_sum` 和 `covered_duration_ms`，合并后按覆盖时长求均值 |
+| 累计计数器 | 网卡字节、包数 | 连续读数作差并累加增量。首读、设备更换或计数回退时重建基线，未知区间不计零 |
+| 速率 | 吞吐、PPS | 优先由总增量和有效时长换算，同时保留采样峰值 |
+| 比例 | 丢包率 | 汇总发送数和丢失数后重算 `loss_ppm`，分母为零时无数据 |
+| 状态 | systemd 服务状态 | 保存带时间戳的末值和各状态已知持续时间 |
+
+* Agent 为每条序列按采集顺序计算增量和覆盖区间。对温度等瞬时值，把上一有效值延续至下一次采样，最长延续当时的一个预期采样周期，超出部分留空。CPU 利用率等区间均值按本次实际测量区间计权。区间量按实际覆盖的交叠时长分桶。跨桶增量若无更细明细，按时长分配并保留余数，确保总量守恒。探测结果按完成时间计数。
+* 10 秒桶存储可合并的统计量，5 分钟桶从 10 秒桶生成，1 小时桶从 5 分钟桶生成。保留各级最小值和最大值，禁止直接平均各桶均值。区间覆盖为零时不生成虚构的均值。
+* 迟到数据在 24 小时可修正窗口内更新对应 10 秒桶，并在同一事务登记受影响的上层桶。后台依次重算并覆盖 5 分钟、1 小时结果，查询标明待修正状态。清理时须保证相关下级桶仍齐全，跨保留边界的桶延迟清理至重算完成。超过窗口的批次按样本记录过期丢弃数，随进度提交后确认，避免无限重传。
+* 终端与域名增量按采集时间直接合并到小时表，与批次进度一起提交。缺失、截断和估算状态随汇总传播。时钟回拨或明显超前时标记异常，拒绝用异常时间刷新最新值，报告被隔离或丢弃的样本数。
+
+---
+
+## 8. Web 前端架构（`pnpm` + `@bixlab/mtone`）
+
+前端基于 **React + TypeScript + Vite**，使用 **`pnpm`** 进行包管理与构建（`pnpm install` / `pnpm dev` / `pnpm build`），定位为克制排版的高信息密度工程监控台，默认以 **多节点对比总览** 与 **软路由深度排障** 为核心场景，不引入拖拽式自定义画板。
+
+### 8.1 依赖收敛与职责边界
+
+| 能力域 | 选型 | 集成边界 |
+| :--- | :--- | :--- |
+| **包管理与构建** | `pnpm` + Vite | 统一锁定 `pnpm-lock.yaml`，生产构建输出静态资源供 Hub 内嵌 |
+| **基础 UI 与布局** | `@bixlab/mtone` | 承载导航、表单（节点频率配置、Token 管理、密码登录）、状态徽章、标签页与排版规范 |
+| **结构化表格** | `@bixlab/mtone` 内置表格组件 | 直接承载多节点总览、内网终端排行、30 天域名汇总、路由表、邻居表与 WireGuard Peer 列表，不额外引入 `@tanstack/react-table` |
+| **高频实时连接表** | `@bixlab/mtone` 表格 + 虚拟滚动 / 限流 | 若组件库已透传底层 `@rc-component/table` 的虚拟滚动能力则直接启用；否则默认前端过滤并限制单页渲染上限（如 Top 500 + 暂停刷新开关） |
+| **时序可视化** | `uPlot` | 纯 Canvas 渲染 1 Hz 多曲线与 1 年缩放视图，绕过 React 高频重渲染，由独立通道直接调用 `uPlot.setData` |
+| **状态与通信** | 原生 WebSocket + 轻量状态库（如 Zustand） | REST 获取历史区间与配置，单路 WebSocket 按可见模块订阅并驱动 `BoostLease` |
+
+### 8.2 `uPlot` 与 `@bixlab/mtone` 视觉桥接层
+
+在 `web/src/components/charts/` 下封装统一图表包装组件：
+
+* **设计令牌同步**：初始化与主题切换时通过 `getComputedStyle` 读取 `@bixlab/mtone` 的 CSS 变量（文本色、分割线、语义色、等宽字体栈），映射至 `uPlot` 的坐标轴、网格与系列样式。
+* **克制图例与游标联动**：关闭 `uPlot` 默认内置图例，利用 `setCursor` 回调将数据交由符合 `@bixlab/mtone` 规范的 React 信息条展示，全局数值列开启 `font-variant-numeric: tabular-nums` 避免刷新抖动；多图表共享同一时间游标。
+* **自适应容器**：使用 `ResizeObserver` 驱动 `uPlot.setSize`。
+
+### 8.3 核心视图规划
+
+1. **多节点对比总览页**：展示节点在线状态、数据年龄、CPU 与 SoftIRQ 时间占比、内存、主网卡速率、Conntrack 使用率和提频状态。支持选中多个节点对比吞吐与探测 RTT。
+2. **软路由深度详情页**：顶部显示硬件、PPPoE 在线时长、内核能力和模块健康状态。联动图区展示 WAN/LAN/WireGuard 速率与 PPS、单核 SoftIRQ 时间占比、NET_RX/NET_TX 次数及探测结果。仅对可见模块申请对应租约。
+3. **明细标签页**：按需展示终端实时与 30 天流量排行、策略标记与域名估算。区分已识别域名、`other`、`unknown` 并显示覆盖率。打开实时连接页才订阅连接明细，标出截断及过滤范围。暂停后只筛选浏览器冻结的快照。
+4. **节点配置与安全管理页**：下发采集周期和开关，显示期望配置、实际生效值及本地策略拒绝原因。支持签发与吊销 Token，展示 SQLite 体积、缓冲积压、缺口和丢弃统计。
+
+界面区分无数据、节点离线、模块不支持、采集失败和真实零值。已过期的快照标注采集时间，断点不插值。验证 `@bixlab/mtone` 的主题变量、虚拟滚动能力和大表刷新成本，再确定表格实现。
+
+### 8.4 构建与单二进制内嵌
+
+发布构建先在 `web/` 下运行 `pnpm build`，通过 Vite 的 `build.outDir` 将静态文件写入隔离临时目录下的 `build/web/`。Vite 构建流程将 `uPlot` 拆分为独立 chunk，并生成 Brotli 和 Gzip 预压缩资源。构建入口将 Web 产物的实际目录传给 Hub，`pilotd-hub` 通过 `rust-embed` 将静态文件内嵌到二进制。部署时无需独立静态文件服务或 Node.js。
+
+前端侧严禁堆砌覆盖 `@bixlab/mtone` 内部实现的深层 CSS 选择器，通用高密度表格或等宽数字列需求优先沉淀回组件库。
+
+---
+
+## 9. 部署规范
+
+`deploy/` 存放 Linux 系统部署所需的 systemd 单元、用户及目录定义和示例配置。系统部署使用本节路径，开发部署使用 `/data/pilotd/dev/runtime/`，详见 [AGENTS.md](../AGENTS.md#部署与版本保留)。
+
+* **声明式系统准备**：通过 `sysusers.d` 和 `tmpfiles.d` 为已部署的服务创建用户及目录。Hub 和 Agent 分别拥有 `/var/lib/pilotd/hub/`、`/var/lib/pilotd/agent/`，目录权限 `0750`。同机部署通过专用组访问 `/run/pilotd/hub.sock`，目录允许该组遍历，套接字权限 `0660`，不共享数据目录权限。
+* **Web 与接入**：Hub 的 `hub.toml` 默认绑定 `0.0.0.0`，直接提供 TLS 服务。部署时提供证书和私钥，证书不可用时明确报告错误，不自动降级明文。固定密码 `1` 的访问风险和可选网络隔离措施见第 5 节。
+* **本地配置**：`/etc/pilotd/agent.toml` 保存 Hub 地址、信任根、节点 ID、Token 文件路径、本地策略及资源上限。私钥、Token 和状态文件仅授权服务账户读取。Hub 不覆盖本地策略。
+* **离线启动**：在 Agent 专属状态目录原子保存最后有效配置及版本，不保存租约、运行时会话或指标缓冲。每次启动重新应用本地限制。无有效快照时默认只启用低频 `sys` 和基础 `net_if`，离线采集使用同一有界缓冲。
+
+---
+
+## 10. 分阶段实施路线
+
+| 阶段 | 交付范围 | 进入下一阶段前的检查 |
+| :--- | :--- | :--- |
+| 0 · 技术验证 | Tonic/TLS 空载原型、SQLite 批写、Conntrack 扫描、Aya 构建与最小挂载、前端表格原型 | 记录弱机开销、转发影响、内核与工具链要求，确定初始资源预算 |
+| 1 · 基础监控 | Cargo Workspace、`pilotd.v1`、Hub 与 Agent、UDS 与远程接入、固定密码 `1`、节点 Token、`sys`、基础 `net_if`、10 秒存储、总览及基础 systemd 单元 | 在真实弱机及软路由上部署，验证采集到页面全链路。确定会话、缺口、ACK 和统计字段，完整恢复能力在阶段 2 验收 |
+| 2 · 可靠性与调度 | 有界缓冲、补传、幂等确认、配置热载、按模块提频、分层降采样、历史查询 | 通过断网溢出、进程重启、迟到数据、多标签页和弱网测试 |
+| 3 · 软路由观测 | 共享 Conntrack 数据源、终端估算及归档、连接明细、PPPoE、WireGuard、路由邻居、主动探测和详情页面 | 验证降级、短连接偏差、明细开销、隐私和权限边界 |
+| 4 · 深度网络分析 | 可选 eBPF、`fwmark` 与 cgroup 归属、域名估算和 30 天归档 | 报告卸载场景覆盖率、未知流量占比、Map 上限及转发性能影响 |
+
+---
+
+## 11. 容量预算与故障处理
+
+### 11.1 预算与观测
+
+下列参数作为原型测量起点。上线前记录机器型号、内核、CPU 数量、内存、磁盘、网络和软件版本，按实际规模修订。所有队列都要有上限和超限计数。
+
+| 资源 | 估算与限制 | 观测指标 |
+| :--- | :--- | :--- |
+| 弱机 Agent | 低频模式按需分配缓冲，比较单线程与多线程 Runtime。断网可保留时长取字节容量除以编码字节率和批次容量除以批次率两者较小值 | RSS、单核 CPU 百分比、唤醒次数、各队列高水位、最老批次年龄 |
+| 路由 Agent | 分开统计用户态 RSS、cgroup 内存和内核 Map 占用，限制并发扫描及每次扫描耗时 | 采集延迟、超时、事件丢失、转发吞吐和尾延迟 |
+| Hub 内存 | 指标按活跃序列数 × 保留点数 × 单点实测字节估算。初始连接快照上限每节点 2000 条且编码后不超过 512 KiB，WebSocket 每客户端待发上限 1 MiB。另设全局内存预算，超过时先回收过期数据、拒绝新增明细订阅 | 活跃节点、序列数、订阅数、快照截断、排队字节、峰值 RSS |
+| 网络 | 分开测量正常采集、提频、快照和补传。快照带宽按实际帧大小 × 频率估算，Web 出站还需乘订阅者数量 | 上下行字节率、ACK 延迟、补传耗时、过期帧替换数 |
+| SQLite | 先用每条活跃序列每天最多 8640 个 10 秒桶估算，另计上层桶、维度、索引、WAL 和维护空间。定期分批清理过期数据，监控 checkpoint | 日增长、剩余空间、WAL 大小、事务延迟、重算积压 |
+
+### 11.2 故障与恢复
+
+| 故障 | 预期行为 |
+| :--- | :--- |
+| Hub 离线或网络中断 | 清理租约，低频采集，指数退避重连。恢复后按第 7.1 节同步进度 |
+| Hub 进程退出或 ACK 丢失 | 以已提交进度去重。已提交且未回 ACK 的增量不重复计入小时表 |
+| Agent 重启 | 生成新会话，重新读取基线和有效配置，页面标注可能的数据缺口 |
+| 磁盘满、数据库繁忙或写失败 | 有限重试，失败时不确认未提交批次。达到待写上限时暂停接收或断流，暴露存储异常，恢复后重放 |
+| 时钟异常或计数器重置 | 用单调时钟维持租约和采样间隔。异常区间显示缺失，禁止产生负速率或跨重启尖峰 |
+| 特权模块不可用或内核事件溢出 | 模块独立降级，记录原因及丢失量，必要时重建基线，基础采集持续运行 |
+
+---
+
+## 12. 验收场景
+
+以下为计划执行的验收场景。性能目标须由实测报告确认。
+
+| 场景 | 操作与通过条件 |
+| :--- | :--- |
+| 弱机低频 | 发布构建，仅 `sys` 和基础 `net_if`，分别以 15 秒、60 秒联网采集。预热后各观察 30 分钟。记录 RSS 中位数和峰值，目标为 10 MB 量级。进程 CPU 时间增量除以墙钟时间，按单逻辑核心计，平均低于 0.5%。确认采集期间不派生外部命令 |
+| 真实接入 | 分别通过本机 UDS 和远端 TLS 接入。确认 Web 监听 `0.0.0.0`，密码 `1` 直接登录，无强制改密及提醒。错误密码、无效会话、异常 Origin、跨节点 Token 和已吊销 Token 均被拒绝。吊销后已有流关闭 |
+| 缓冲溢出与接管 | 断网至缓冲填满，模拟第 7.1 节的缺口、在途淘汰、ACK 丢失及新旧连接交叠。验证确认进度可继续推进，实际缺口有记录，内存有界，数据只累计一次 |
+| 故障恢复 | 分别在事务提交前和提交后回 ACK 前终止 Hub，模拟数据库写失败、Agent 重启和确认进度回退。核对数据库、缺口与在线快照 |
+| 时间序列 | 混合 1 秒、5 秒、60 秒采样，跨桶、延迟补传、计数器归零。用固定输入核对各级极值、时间加权均值、字节总量、丢包率和空白区间 |
+| 租约与慢客户端 | 两个标签页分别订阅图表和连接表。暂停连接页后停止明细传输，图表继续提频。关闭最后订阅、租约到期或断开控制流后恢复基准频率。慢客户端不导致队列无限增长 |
+| 容量与弱网 | 分别模拟 1、10、50 个节点同时提频和补传，测量吞吐、确认延迟、实时数据年龄、峰值内存和磁盘增长。记录可持续负载范围及超限降级行为 |
+| 软路由统计 | 使用已知字节数的长短连接，覆盖 IPv4 NAT、IPv6、地址重分配、关闭 `nf_conntrack_acct`、软硬件卸载、加密 DNS 与共享 IP。比较基准计数，报告偏差和未知占比，缺失能力不得造成零流量假象 |

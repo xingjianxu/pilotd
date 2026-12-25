@@ -11,6 +11,7 @@ fn main() -> ExitCode {
     let mut syntax_only = false;
     let mut show_version = false;
     let mut show_version_json = false;
+    let mut storage_action = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -19,6 +20,12 @@ fn main() -> ExitCode {
             "--version-json" => show_version_json = true,
             "--check-config" => check_config = true,
             "--syntax-only" => syntax_only = true,
+            "--storage-info" | "--prepare-storage" | "--restore-storage-backup" => {
+                if storage_action.replace(args[i].as_str()).is_some() {
+                    eprintln!("error: select only one storage action");
+                    return ExitCode::from(2);
+                }
+            }
             "--config" => {
                 i += 1;
                 if i >= args.len() {
@@ -29,7 +36,7 @@ fn main() -> ExitCode {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: pilotd-hub [--version | --version-json] [--config <path>] [--check-config [--syntax-only]]"
+                    "usage: pilotd-hub [--version | --version-json] [--config <path>] [--check-config [--syntax-only] | --storage-info | --prepare-storage | --restore-storage-backup]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -78,6 +85,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    if let Some(action) = storage_action {
+        return match storage_action_result(&cfg, action) {
+            Ok(info) => {
+                println!("{info}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -104,4 +124,29 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn storage_action_result(
+    cfg: &HubConfig,
+    action: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use pilotd_hub::storage::{
+        metric_series_backup_path, metric_series_migrated, restore_metric_series_backup, HubDb,
+    };
+
+    let path = cfg.effective_db_path();
+    if action == "--prepare-storage" {
+        HubDb::open(&path, &cfg.storage.sqlite_synchronous)?;
+    } else if action == "--restore-storage-backup" {
+        restore_metric_series_backup(&path)?;
+    }
+    let resolved = path.canonicalize().unwrap_or(path);
+    let backup = metric_series_backup_path(&resolved);
+    Ok(serde_json::json!({
+        "path": resolved,
+        "database_exists": resolved.exists(),
+        "metric_series": metric_series_migrated(&resolved)?,
+        "backup_path": backup,
+        "backup_exists": backup.exists(),
+    }))
 }

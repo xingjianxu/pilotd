@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pilotd_proto::v1::metric_sample::Value;
-use pilotd_proto::v1::{DataQuality, FlowSnapshot, MetricSample};
+use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, MetricSample, TopologySnapshot};
 use prost::Message;
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -62,9 +62,22 @@ pub enum RealtimeEvent {
     FlowCleared {
         node_id: String,
     },
+    TopologyUpdated {
+        node_id: String,
+    },
     LeaseChanged {
         node_id: String,
     },
+}
+
+const MAX_TOPOLOGY_CHUNKS: u32 = 256;
+const MAX_TOPOLOGY_BYTES_PER_NODE: usize = 4 * 1024 * 1024;
+
+struct PendingTopologyAssembly {
+    snapshot_seq: u64,
+    chunk_total: u32,
+    chunks: BTreeMap<u32, TopologySnapshot>,
+    total_bytes: usize,
 }
 
 struct RealtimeInner {
@@ -76,6 +89,9 @@ struct RealtimeInner {
     displaced: HashMap<(SeriesKey, i64, u64), RealtimePoint>,
     flows: HashMap<String, (FlowSnapshot, usize)>,
     flow_bytes: usize,
+    topologies: HashMap<String, (TopologySnapshot, usize)>,
+    topology_pending: HashMap<String, PendingTopologyAssembly>,
+    topology_bytes: usize,
 }
 
 #[derive(Clone)]
@@ -118,6 +134,9 @@ impl RealtimeStore {
                 displaced: HashMap::new(),
                 flows: HashMap::new(),
                 flow_bytes: 0,
+                topologies: HashMap::new(),
+                topology_pending: HashMap::new(),
+                topology_bytes: 0,
             })),
             events,
             peak_memory_bytes: Arc::new(AtomicU64::new(0)),
@@ -431,6 +450,181 @@ impl RealtimeStore {
             });
         }
     }
+
+    pub fn ingest_topology_chunk(&self, node_id: &str, mut snap: TopologySnapshot) -> bool {
+        if snap.chunk_total > MAX_TOPOLOGY_CHUNKS {
+            return false;
+        }
+        if snap.chunk_total > 0 && snap.chunk_index >= snap.chunk_total {
+            return false;
+        }
+        let chunk_bytes = snap.encoded_len();
+        if chunk_bytes > MAX_TOPOLOGY_BYTES_PER_NODE {
+            return false;
+        }
+
+        let assembled = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return false;
+            };
+            let complete = if snap.chunk_total <= 1 {
+                snap.chunk_index = 0;
+                snap.chunk_total = 1;
+                Some((snap, chunk_bytes))
+            } else {
+                let replace_pending = match guard.topology_pending.get(node_id) {
+                    Some(existing) => {
+                        if snap.snapshot_seq < existing.snapshot_seq {
+                            return false;
+                        }
+                        snap.snapshot_seq != existing.snapshot_seq
+                            || snap.chunk_total != existing.chunk_total
+                    }
+                    None => true,
+                };
+                if replace_pending {
+                    if let Some(old) = guard.topology_pending.remove(node_id) {
+                        guard.topology_bytes = guard.topology_bytes.saturating_sub(old.total_bytes);
+                    }
+                    guard.topology_pending.insert(
+                        node_id.to_string(),
+                        PendingTopologyAssembly {
+                            snapshot_seq: snap.snapshot_seq,
+                            chunk_total: snap.chunk_total,
+                            chunks: BTreeMap::new(),
+                            total_bytes: 0,
+                        },
+                    );
+                }
+                let (prev_chunk_bytes, next_pending_bytes, is_complete) = {
+                    let Some(pending) = guard.topology_pending.get_mut(node_id) else {
+                        return false;
+                    };
+                    let prev_chunk_bytes = pending
+                        .chunks
+                        .get(&snap.chunk_index)
+                        .map(|c| c.encoded_len())
+                        .unwrap_or(0);
+                    let next_pending_bytes = pending
+                        .total_bytes
+                        .saturating_sub(prev_chunk_bytes)
+                        .saturating_add(chunk_bytes);
+                    if next_pending_bytes > MAX_TOPOLOGY_BYTES_PER_NODE {
+                        return false;
+                    }
+                    pending.chunks.insert(snap.chunk_index, snap);
+                    pending.total_bytes = next_pending_bytes;
+                    let is_complete = pending.chunks.len() == pending.chunk_total as usize;
+                    (prev_chunk_bytes, next_pending_bytes, is_complete)
+                };
+                let _ = next_pending_bytes;
+                guard.topology_bytes = guard
+                    .topology_bytes
+                    .saturating_sub(prev_chunk_bytes)
+                    .saturating_add(chunk_bytes);
+
+                if is_complete {
+                    if let Some(done) = guard.topology_pending.remove(node_id) {
+                        guard.topology_bytes =
+                            guard.topology_bytes.saturating_sub(done.total_bytes);
+                        Some(merge_topology_chunks(done.chunks))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some((merged, merged_bytes)) = complete {
+                let prev_bytes = guard.topologies.get(node_id).map(|(_, b)| *b).unwrap_or(0);
+                let projected = guard
+                    .estimated_bytes()
+                    .saturating_sub(prev_bytes)
+                    .saturating_add(merged_bytes);
+                if projected > guard.memory_budget_bytes {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    guard.prune_expired(now_ms.saturating_sub(REALTIME_RETENTION_MS));
+                    let projected_after = guard
+                        .estimated_bytes()
+                        .saturating_sub(prev_bytes)
+                        .saturating_add(merged_bytes);
+                    if projected_after > guard.memory_budget_bytes {
+                        return false;
+                    }
+                }
+                guard
+                    .topologies
+                    .insert(node_id.to_string(), (merged, merged_bytes));
+                guard.topology_bytes = guard
+                    .topology_bytes
+                    .saturating_sub(prev_bytes)
+                    .saturating_add(merged_bytes);
+                self.record_peak(guard.estimated_bytes());
+                true
+            } else {
+                self.record_peak(guard.estimated_bytes());
+                false
+            }
+        };
+
+        if assembled {
+            self.publish_event(RealtimeEvent::TopologyUpdated {
+                node_id: node_id.to_string(),
+            });
+        }
+        assembled
+    }
+
+    pub fn latest_topology(&self, node_id: &str) -> Option<TopologySnapshot> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.topologies.get(node_id).map(|(s, _)| s.clone()))
+    }
+}
+
+fn merge_topology_chunks(chunks: BTreeMap<u32, TopologySnapshot>) -> (TopologySnapshot, usize) {
+    let mut merged = TopologySnapshot::default();
+    let mut first = true;
+    let mut reasons = Vec::new();
+    let mut partial = false;
+    for chunk in chunks.into_values() {
+        if first {
+            merged.collected_at_ms = chunk.collected_at_ms;
+            merged.iface = chunk.iface;
+            merged.snapshot_seq = chunk.snapshot_seq;
+            merged.coverage = chunk.coverage;
+            first = false;
+        } else {
+            merged.collected_at_ms = merged.collected_at_ms.max(chunk.collected_at_ms);
+        }
+        if chunk.coverage == CoverageState::Partial as i32
+            || chunk.coverage == CoverageState::Unavailable as i32
+        {
+            partial = true;
+        }
+        if !chunk.degraded_reason.is_empty() && !reasons.contains(&chunk.degraded_reason) {
+            reasons.push(chunk.degraded_reason);
+        }
+        merged.interfaces.extend(chunk.interfaces);
+        merged.routes.extend(chunk.routes);
+        merged.neighbors.extend(chunk.neighbors);
+        merged.wg_peers.extend(chunk.wg_peers);
+    }
+    merged.chunk_index = 0;
+    merged.chunk_total = 1;
+    if partial {
+        merged.coverage = CoverageState::Partial as i32;
+    } else if merged.coverage == CoverageState::Unspecified as i32 {
+        merged.coverage = CoverageState::Full as i32;
+    }
+    merged.degraded_reason = reasons.join("; ");
+    let bytes = merged.encoded_len();
+    (merged, bytes)
 }
 
 impl RealtimeInner {
@@ -439,6 +633,7 @@ impl RealtimeInner {
             .saturating_add(self.displaced.len())
             .saturating_mul(ESTIMATED_POINT_BYTES)
             .saturating_add(self.flow_bytes)
+            .saturating_add(self.topology_bytes)
     }
 
     fn prune_expired(&mut self, cutoff_ms: i64) {

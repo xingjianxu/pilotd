@@ -259,6 +259,67 @@ pub struct FlowSnapshotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct InterfaceInfoDto {
+    pub name: String,
+    pub ifindex: u32,
+    pub operstate: String,
+    pub mtu: u32,
+    pub kind: String,
+    pub parent_iface: String,
+    pub vlan_id: u32,
+    pub mac: String,
+    #[ts(type = "number | null")]
+    pub pppoe_uptime_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RouteEntryDto {
+    pub dst_ip: String,
+    pub prefix_len: u32,
+    pub gateway_ip: String,
+    pub out_iface: String,
+    pub metric: u32,
+    pub table_id: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NeighborEntryDto {
+    pub ip: String,
+    pub mac: String,
+    pub iface: String,
+    pub state: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WireGuardPeerDto {
+    pub iface: String,
+    pub public_key_b64: String,
+    pub endpoint_ip: String,
+    pub endpoint_port: u32,
+    #[ts(type = "number")]
+    pub latest_handshake_sec: i64,
+    #[ts(type = "number")]
+    pub rx_bytes: u64,
+    #[ts(type = "number")]
+    pub tx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeTopologyDto {
+    pub node_id: String,
+    #[ts(type = "number")]
+    pub collected_at_ms: i64,
+    #[ts(type = "number")]
+    pub snapshot_seq: u64,
+    pub coverage: String,
+    pub degraded_reason: String,
+    pub interfaces: Vec<InterfaceInfoDto>,
+    pub routes: Vec<RouteEntryDto>,
+    pub neighbors: Vec<NeighborEntryDto>,
+    pub wg_peers: Vec<WireGuardPeerDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeOverviewDto {
     pub node_id: String,
     pub online: bool,
@@ -515,6 +576,9 @@ pub enum WsServerMessage {
     FlowCleared {
         node_id: String,
     },
+    Topology {
+        topology: NodeTopologyDto,
+    },
     LeaseStatus {
         node_id: String,
         leases: Vec<ActiveLeaseDto>,
@@ -558,6 +622,11 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     TcpStateCountDto::export_all_to(out_dir)?;
     ClientActiveFlowsDto::export_all_to(out_dir)?;
     FlowSnapshotDto::export_all_to(out_dir)?;
+    InterfaceInfoDto::export_all_to(out_dir)?;
+    RouteEntryDto::export_all_to(out_dir)?;
+    NeighborEntryDto::export_all_to(out_dir)?;
+    WireGuardPeerDto::export_all_to(out_dir)?;
+    NodeTopologyDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;

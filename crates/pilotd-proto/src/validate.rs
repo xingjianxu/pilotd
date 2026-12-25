@@ -214,6 +214,18 @@ pub fn validate_metric_sample(sample: &MetricSample) -> Result<(), ProtocolError
 }
 
 pub fn validate_topology_snapshot(topo: &TopologySnapshot) -> Result<(), ProtocolError> {
+    if topo.chunk_total > 0 && topo.chunk_index >= topo.chunk_total {
+        return Err(ProtocolError::InvalidField {
+            field: "topology.chunk_index",
+            reason: format!(
+                "chunk_index {} must be < chunk_total {}",
+                topo.chunk_index, topo.chunk_total
+            ),
+        });
+    }
+    for iface in &topo.interfaces {
+        validate_mac("interface.mac", &iface.mac, true)?;
+    }
     for r in &topo.routes {
         validate_route(r)?;
     }

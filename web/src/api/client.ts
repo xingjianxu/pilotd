@@ -5,6 +5,7 @@ import type {
   LoginRequestDto,
   NodeConfigDetailDto,
   NodeConfigsListResponseDto,
+  NodeTopologyDto,
   OverviewSnapshotDto,
   RevokeTokenResponseDto,
   RotateTokenRequestDto,
@@ -167,6 +168,13 @@ export async function fetchNodeHistory(
   }
   return requestJson<HistoryQueryResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/history?${sp.toString()}`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto> {
+  return requestJson<NodeTopologyDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/topology`,
     { method: "GET" },
   );
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::telemetry_frame::Body as TelBody;
-use pilotd_proto::v1::{DataQuality, MetricSample, TelemetryFrame};
+use pilotd_proto::v1::{DataQuality, MetricSample, TelemetryFrame, TopologySnapshot};
 use pilotd_proto::validate::validate_telemetry_frame;
 use prost::Message;
 use serde::Serialize;
@@ -116,6 +116,7 @@ enum PendingPayload {
     Batch {
         seq: u64,
         samples: Vec<MetricSample>,
+        topologies: Vec<TopologySnapshot>,
     },
     Gap {
         first_seq: u64,
@@ -429,7 +430,10 @@ impl IngestService {
                         });
                     }
 
-                    let samples = batch_frame.batch.map(|b| b.samples).unwrap_or_default();
+                    let (samples, topologies) = match batch_frame.batch {
+                        Some(b) => (b.samples, b.topologies),
+                        None => (Vec::new(), Vec::new()),
+                    };
                     let commit_id = guard.next_commit_id;
                     guard.next_commit_id = guard.next_commit_id.saturating_add(1);
 
@@ -458,7 +462,11 @@ impl IngestService {
                         encoded_bytes,
                         enqueued_at: Instant::now(),
                         is_backfill,
-                        payload: PendingPayload::Batch { seq, samples },
+                        payload: PendingPayload::Batch {
+                            seq,
+                            samples,
+                            topologies,
+                        },
                         waiters: vec![tx],
                     });
                     guard.pending_bytes = guard.pending_bytes.saturating_add(encoded_bytes);
@@ -865,10 +873,20 @@ impl IngestService {
 
                 // Release cumulative ACKs ONLY after transaction commit succeeded.
                 for item in items {
+                    let fallback_seq = match &item.payload {
+                        PendingPayload::Batch { seq, .. } => *seq,
+                        PendingPayload::Gap { last_seq, .. } => *last_seq,
+                    };
+                    if let PendingPayload::Batch { topologies, .. } = item.payload {
+                        for topo in topologies {
+                            self.realtime
+                                .ingest_topology_chunk(&item.session.node_id, topo);
+                        }
+                    }
                     let acked = sess_updates
                         .get(&item.session)
                         .map(|u| u.acked_seq)
-                        .unwrap_or(item.end_seq());
+                        .unwrap_or(fallback_seq);
                     for w in item.waiters {
                         let _ = w.send(Ok(acked));
                     }

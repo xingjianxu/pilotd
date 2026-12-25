@@ -31,7 +31,7 @@ use crate::api::dto::{
 };
 use crate::api::overview::{
     active_lease_dtos, build_node_view, build_overview_snapshot, build_storage_summary,
-    flow_snapshot_to_dto,
+    empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -139,6 +139,7 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
         .route("/api/v1/nodes/{node_id}/history", get(get_node_history))
+        .route("/api/v1/nodes/{node_id}/topology", get(get_node_topology))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -805,6 +806,21 @@ async fn get_node_history(
         .into_response()
 }
 
+async fn get_node_topology(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = match state.realtime.latest_topology(&node_id) {
+        Some(snap) => topology_to_dto(&node_id, &snap),
+        None => empty_topology_dto(&node_id),
+    };
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
 async fn get_node_metrics(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -1020,6 +1036,8 @@ struct WsClientBuffer {
     p2_order: VecDeque<String>,
     p3_flows: HashMap<String, String>,
     p3_order: VecDeque<String>,
+    p3_topologies: HashMap<String, String>,
+    p3_topo_order: VecDeque<String>,
     pending_bytes: usize,
     over_limit_since: Option<tokio::time::Instant>,
 }
@@ -1034,6 +1052,8 @@ impl WsClientBuffer {
             p2_order: VecDeque::new(),
             p3_flows: HashMap::new(),
             p3_order: VecDeque::new(),
+            p3_topologies: HashMap::new(),
+            p3_topo_order: VecDeque::new(),
             pending_bytes: 0,
             over_limit_since: None,
         }
@@ -1045,6 +1065,12 @@ impl WsClientBuffer {
                 if let Some(old) = self.p3_flows.remove(&nid) {
                     self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
                     realtime.record_flow_snapshot_replacement();
+                    continue;
+                }
+            }
+            if let Some(nid) = self.p3_topo_order.pop_front() {
+                if let Some(old) = self.p3_topologies.remove(&nid) {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
                     continue;
                 }
             }
@@ -1102,6 +1128,26 @@ impl WsClientBuffer {
         self.enforce_budget(realtime)
     }
 
+    fn enqueue_topology(
+        &mut self,
+        node_id: String,
+        payload: String,
+        realtime: &RealtimeStore,
+    ) -> bool {
+        if let Some(old) = self.p3_topologies.insert(node_id.clone(), payload) {
+            self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
+        } else {
+            self.p3_topo_order.push_back(node_id.clone());
+        }
+        let added = self
+            .p3_topologies
+            .get(&node_id)
+            .map(|s| s.len())
+            .unwrap_or(0);
+        self.pending_bytes = self.pending_bytes.saturating_add(added);
+        self.enforce_budget(realtime)
+    }
+
     fn pop_next(&mut self) -> Option<String> {
         if let Some(p1) = self.p1_control.pop_front() {
             self.pending_bytes = self.pending_bytes.saturating_sub(p1.len());
@@ -1121,6 +1167,15 @@ impl WsClientBuffer {
         }
         while let Some(nid) = self.p3_order.pop_front() {
             if let Some(p3) = self.p3_flows.remove(&nid) {
+                self.pending_bytes = self.pending_bytes.saturating_sub(p3.len());
+                if self.pending_bytes <= self.max_bytes {
+                    self.over_limit_since = None;
+                }
+                return Some(p3);
+            }
+        }
+        while let Some(nid) = self.p3_topo_order.pop_front() {
+            if let Some(p3) = self.p3_topologies.remove(&nid) {
                 self.pending_bytes = self.pending_bytes.saturating_sub(p3.len());
                 if self.pending_bytes <= self.max_bytes {
                     self.over_limit_since = None;
@@ -1197,6 +1252,20 @@ fn queue_realtime_event(
             let msg = WsServerMessage::FlowCleared { node_id };
             if let Ok(json) = serde_json::to_string(&msg) {
                 return buf.enqueue_p1(json, &state.realtime);
+            }
+            true
+        }
+        RealtimeEvent::TopologyUpdated { node_id } => {
+            if !filter_nodes.contains(&node_id) && !detail_nodes.contains(&node_id) {
+                return true;
+            }
+            if let Some(snap) = state.realtime.latest_topology(&node_id) {
+                let msg = WsServerMessage::Topology {
+                    topology: topology_to_dto(&node_id, &snap),
+                };
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    return buf.enqueue_topology(node_id, json, &state.realtime);
+                }
             }
             true
         }
@@ -1419,6 +1488,18 @@ async fn handle_ws(
                                         };
                                         if let Ok(json) = serde_json::to_string(&msg) {
                                             let _ = buf.enqueue_flow(nid.clone(), json, &state.realtime);
+                                        }
+                                    }
+                                }
+                                if view.as_deref() != Some("history") {
+                                    for nid in &filter_nodes {
+                                        if let Some(snap) = state.realtime.latest_topology(nid) {
+                                            let msg = WsServerMessage::Topology {
+                                                topology: topology_to_dto(nid, &snap),
+                                            };
+                                            if let Ok(json) = serde_json::to_string(&msg) {
+                                                let _ = buf.enqueue_topology(nid.clone(), json, &state.realtime);
+                                            }
                                         }
                                     }
                                 }

@@ -5,10 +5,10 @@ use pilotd_proto::v1::metric_sample::Value as SampleValue;
 use pilotd_proto::v1::telemetry_frame::Body as TelBody;
 use pilotd_proto::v1::{
     BoostLease, BufferStats, ByteBasis, ClientActiveFlows, ConfigAck, ConfigAckStatus, ConfigPush,
-    CoverageState, DataQuality, FlowEntry, FlowSnapshot, HelloReq, Label, MetricBatch,
-    MetricBatchFrame, MetricKind, MetricSample, MetricUnit, ModuleCapability, ModuleConfig,
-    ModuleState, ModuleStatus, NeighborEntry, NodeStatusReport, ObservationPoint, RateValue,
-    RatioValue, RouteEntry, SequenceGap, StateValue, TcpStateCount, TelemetryFrame,
+    CoverageState, DataQuality, FlowEntry, FlowSnapshot, HelloReq, InterfaceInfo, Label,
+    MetricBatch, MetricBatchFrame, MetricKind, MetricSample, MetricUnit, ModuleCapability,
+    ModuleConfig, ModuleState, ModuleStatus, NeighborEntry, NodeStatusReport, ObservationPoint,
+    RateValue, RatioValue, RouteEntry, SequenceGap, StateValue, TcpStateCount, TelemetryFrame,
     TopologySnapshot, TrafficDelta, TrafficDirection, TrafficSource, WireGuardPeer,
 };
 use pilotd_proto::validate::{
@@ -214,7 +214,9 @@ fn sample_telemetry_batch() -> TelemetryFrame {
                         latest_handshake_sec: 1_798_171_190,
                         rx_bytes: 1024,
                         tx_bytes: 2048,
+                        ..Default::default()
                     }],
+                    ..Default::default()
                 }],
             }),
         })),
@@ -641,6 +643,23 @@ fn rejects_unsupported_versions_and_invalid_frames_and_ignores_unknown_fields() 
         ..Default::default()
     };
     assert!(validate_topology_snapshot(&bad_mac_topo).is_err());
+
+    let bad_chunk_topo = TopologySnapshot {
+        chunk_index: 2,
+        chunk_total: 2,
+        ..Default::default()
+    };
+    assert!(validate_topology_snapshot(&bad_chunk_topo).is_err());
+
+    let bad_iface_mac = TopologySnapshot {
+        interfaces: vec![InterfaceInfo {
+            name: "eth0".into(),
+            mac: vec![1, 2, 3],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(validate_topology_snapshot(&bad_iface_mac).is_err());
 
     // Metadata binding validation
     let mut meta = tonic::metadata::MetadataMap::new();

@@ -3,7 +3,8 @@ import type { ActiveLeaseDto } from "./ActiveLeaseDto";
 import type { FlowSnapshotDto } from "./FlowSnapshotDto";
 import type { NodeOverviewDto } from "./NodeOverviewDto";
 import type { NodeSeriesDto } from "./NodeSeriesDto";
+import type { NodeTopologyDto } from "./NodeTopologyDto";
 import type { OverviewSnapshotDto } from "./OverviewSnapshotDto";
 import type { StorageSummaryDto } from "./StorageSummaryDto";
 
-export type WsServerMessage = { "type": "snapshot", snapshot: OverviewSnapshotDto, } | { "type": "delta", server_time_ms: number, node: NodeOverviewDto, points: NodeSeriesDto, storage: StorageSummaryDto, } | { "type": "flow_snapshot", snapshot: FlowSnapshotDto, } | { "type": "flow_cleared", node_id: string, } | { "type": "lease_status", node_id: string, leases: Array<ActiveLeaseDto>, } | { "type": "pong", id: string, server_time_ms: number, } | { "type": "error", message: string, };
+export type WsServerMessage = { "type": "snapshot", snapshot: OverviewSnapshotDto, } | { "type": "delta", server_time_ms: number, node: NodeOverviewDto, points: NodeSeriesDto, storage: StorageSummaryDto, } | { "type": "flow_snapshot", snapshot: FlowSnapshotDto, } | { "type": "flow_cleared", node_id: string, } | { "type": "topology", topology: NodeTopologyDto, } | { "type": "lease_status", node_id: string, leases: Array<ActiveLeaseDto>, } | { "type": "pong", id: string, server_time_ms: number, } | { "type": "error", message: string, };

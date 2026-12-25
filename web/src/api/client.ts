@@ -7,6 +7,7 @@ import type {
   NodeConfigDetailDto,
   NodeConfigsListResponseDto,
   NodeDetailSeriesDto,
+  NodeLanClientsHistoryResponseDto,
   NodeLanClientsResponseDto,
   NodeProbesResponseDto,
   NodeTopologyDto,
@@ -216,6 +217,22 @@ export async function fetchNodeLanClients(
 ): Promise<NodeLanClientsResponseDto> {
   return requestJson<NodeLanClientsResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/lan_clients`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeLanClientsHistory(
+  nodeId: string,
+  params?: { startMs?: number; endMs?: number; scope?: string; limit?: number },
+): Promise<NodeLanClientsHistoryResponseDto> {
+  const sp = new URLSearchParams();
+  if (params?.startMs !== undefined) sp.set("start_ms", String(Math.floor(params.startMs)));
+  if (params?.endMs !== undefined) sp.set("end_ms", String(Math.ceil(params.endMs)));
+  if (params?.scope) sp.set("scope", params.scope);
+  if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return requestJson<NodeLanClientsHistoryResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/lan_clients/history${qs ? `?${qs}` : ""}`,
     { method: "GET" },
   );
 }

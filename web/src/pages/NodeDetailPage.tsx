@@ -6,6 +6,7 @@ import {
   fetchNodeDetailSeries,
   fetchNodeHistory,
   fetchNodeLanClients,
+  fetchNodeLanClientsHistory,
   fetchNodeProbes,
 } from "../api/client";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
@@ -17,10 +18,13 @@ import type {
   HistoryPointDto,
   HistoryQueryResponseDto,
   InterfaceInfoDto,
+  LanClientHourlyRankDto,
+  LanClientPolicyRankDto,
   LanClientRankDto,
   ModuleHealthDto,
   NeighborEntryDto,
   NodeDetailSeriesDto,
+  NodeLanClientsHistoryResponseDto,
   NodeLanClientsResponseDto,
   NodeTopologyDto,
   ProbeTargetSummaryDto,
@@ -76,11 +80,13 @@ type Props = {
   leases: ActiveLeaseDto[];
   theme: "light" | "dark";
   historyMode: boolean;
+  clientsHistoryMode: boolean;
   flowPaused: boolean;
   subTab: DetailSubTab;
   onBack: () => void;
   onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
+  onClientsHistoryModeChange: (history: boolean) => void;
   onSubTabChange: (tab: DetailSubTab) => void;
   onFlowPausedChange: (paused: boolean) => void;
 };
@@ -152,11 +158,13 @@ export function NodeDetailPage({
   leases,
   theme,
   historyMode,
+  clientsHistoryMode,
   flowPaused,
   subTab,
   onBack,
   onSelectNode,
   onHistoryModeChange,
+  onClientsHistoryModeChange,
   onSubTabChange,
   onFlowPausedChange,
 }: Props) {
@@ -167,6 +175,10 @@ export function NodeDetailPage({
   const [probesFallback, setProbesFallback] = useState<ProbeTargetSummaryDto[]>([]);
   const [conntrackFallback, setConntrackFallback] = useState<ConntrackSummaryDto | null>(null);
   const [lanClients, setLanClients] = useState<NodeLanClientsResponseDto | null>(null);
+  const [lanClientsHistory, setLanClientsHistory] =
+    useState<NodeLanClientsHistoryResponseDto | null>(null);
+  const [lanClientsRangeDays, setLanClientsRangeDays] = useState<1 | 7 | 30>(30);
+  const [lanClientsHistoryErr, setLanClientsHistoryErr] = useState<string | null>(null);
   const [cpuReadout, setCpuReadout] = useState("游标：—");
   const [softirqRateReadout, setSoftirqRateReadout] = useState("游标：—");
   const [netReadout, setNetReadout] = useState("游标：—");
@@ -191,6 +203,8 @@ export function NodeDetailPage({
     setProbesFallback([]);
     setConntrackFallback(null);
     setLanClients(null);
+    setLanClientsHistory(null);
+    setLanClientsHistoryErr(null);
     setFrozenFlow(null);
     setHistoryData(null);
     setHistoryError(null);
@@ -263,7 +277,7 @@ export function NodeDetailPage({
   }, [nodeId, activeCpu, activeIface, historyMode, overview.deltaCount, overview.snapshotCount]);
 
   useEffect(() => {
-    if (subTab !== "clients") return;
+    if (subTab !== "clients" || clientsHistoryMode) return;
     let alive = true;
     fetchNodeLanClients(nodeId)
       .then((res) => {
@@ -273,7 +287,27 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, overview.deltaCount, overview.snapshotCount]);
+  }, [nodeId, subTab, clientsHistoryMode, overview.deltaCount, overview.snapshotCount]);
+
+  useEffect(() => {
+    if (subTab !== "clients" || !clientsHistoryMode) return;
+    let alive = true;
+    setLanClientsHistoryErr(null);
+    const endMs = Date.now() + 3_600_000;
+    const startMs = endMs - lanClientsRangeDays * 24 * 3_600_000;
+    fetchNodeLanClientsHistory(nodeId, { startMs, endMs, limit: 200 })
+      .then((res) => {
+        if (alive) setLanClientsHistory(res);
+      })
+      .catch((err) => {
+        if (alive) {
+          setLanClientsHistoryErr(err instanceof Error ? err.message : "历史排行查询失败");
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [nodeId, subTab, clientsHistoryMode, lanClientsRangeDays]);
 
   useEffect(() => {
     let alive = true;
@@ -642,6 +676,116 @@ export function NodeDetailPage({
         dataIndex: "policy",
         width: 105,
         render: (_v, r) => <Tag>{r.policy}</Tag>,
+      },
+      {
+        key: "upload",
+        title: "上行",
+        dataIndex: "upload_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
+      },
+      {
+        key: "download",
+        title: "下行",
+        dataIndex: "download_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
+      },
+      {
+        key: "total",
+        title: "合计",
+        dataIndex: "total_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
+      },
+    ],
+    [],
+  );
+
+  const lanClientHistoryColumns: DataTableColumn<LanClientHourlyRankDto>[] = useMemo(
+    () => [
+      { key: "scope", title: "网络范围", dataIndex: "scope", width: 95 },
+      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 105 },
+      {
+        key: "ip",
+        title: "终端 IP",
+        dataIndex: "ip",
+        width: 150,
+        render: (_v, r) => <span className="tabular">{r.is_overflow ? "other（溢出归并）" : r.ip}</span>,
+      },
+      {
+        key: "mac",
+        title: "MAC",
+        dataIndex: "mac",
+        width: 150,
+        render: (_v, r) => <span className="tabular">{r.mac}</span>,
+      },
+      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 120 },
+      {
+        key: "evidence",
+        title: "证据",
+        dataIndex: "evidence",
+        width: 115,
+        render: (_v, r) => <Tag>{r.evidence}</Tag>,
+      },
+      {
+        key: "policy",
+        title: "策略标记",
+        dataIndex: "policy",
+        width: 100,
+        render: (_v, r) => <Tag>{r.policy}</Tag>,
+      },
+      {
+        key: "upload",
+        title: "上行",
+        dataIndex: "upload_bytes",
+        width: 105,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
+      },
+      {
+        key: "download",
+        title: "下行",
+        dataIndex: "download_bytes",
+        width: 105,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
+      },
+      {
+        key: "total",
+        title: "合计",
+        dataIndex: "total_bytes",
+        width: 105,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
+      },
+      {
+        key: "flags",
+        title: "质量",
+        dataIndex: "quality_flags",
+        width: 90,
+        render: (_v, r) => (
+          <Tag>{r.is_overflow ? "已归并" : r.quality_flags > 0 ? `部分/0x${r.quality_flags.toString(16)}` : "完整"}</Tag>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const lanPolicyColumns: DataTableColumn<LanClientPolicyRankDto>[] = useMemo(
+    () => [
+      { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
+      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
+      {
+        key: "policy",
+        title: "策略标记",
+        dataIndex: "policy",
+        width: 120,
+        render: (_v, r) => <Tag>{r.policy}</Tag>,
+      },
+      {
+        key: "client_count",
+        title: "终端数",
+        dataIndex: "client_count",
+        width: 90,
+        render: (_v, r) => <span className="tabular">{String(r.client_count)}</span>,
       },
       {
         key: "upload",
@@ -1269,6 +1413,35 @@ export function NodeDetailPage({
               />
             </div>
           )}
+          {subTab === "clients" && (
+            <div className="topbar-group">
+              <Button
+                size="small"
+                aria-pressed={!clientsHistoryMode}
+                onClick={() => onClientsHistoryModeChange(false)}
+              >
+                实时排行
+              </Button>
+              <Button
+                size="small"
+                aria-pressed={clientsHistoryMode}
+                onClick={() => onClientsHistoryModeChange(true)}
+              >
+                30 天历史排行
+              </Button>
+              {clientsHistoryMode &&
+                ([1, 7, 30] as const).map((days) => (
+                  <Button
+                    key={days}
+                    size="small"
+                    aria-pressed={lanClientsRangeDays === days}
+                    onClick={() => setLanClientsRangeDays(days)}
+                  >
+                    {`${days}天`}
+                  </Button>
+                ))}
+            </div>
+          )}
           {subTab === "topology" && (
             <Input
               aria-label="筛选路由"
@@ -1330,27 +1503,77 @@ export function NodeDetailPage({
             />
           </div>
         ) : subTab === "clients" ? (
-          <div style={{ display: "grid", gap: 10 }}>
-            {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
-            <div className="module-badges tabular">
-              <Tag>
-                {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
-              </Tag>
-              <Tag>
-                {`覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
-              </Tag>
-              <Tag>{`终端数 ${lanClients?.clients.length ?? 0}`}</Tag>
-              {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
+          clientsHistoryMode ? (
+            <div style={{ display: "grid", gap: 12 }}>
+              {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
+              {lanClientsHistory?.truncated && (
+                <Alert
+                  tone="info"
+                  title={`已触发维度归并或返回截断：归并 ${lanClientsHistory.merged_rows} 项（${formatBytes(lanClientsHistory.merged_bytes)}），返回 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。`}
+                />
+              )}
+              <div className="module-badges tabular">
+                <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
+                <Tag>{`归档终端 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
+                <Tag>{`策略数 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
+                <Tag>{`小时桶 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
+                {lanClientsHistory?.truncated && <Tag>已截断/归并</Tag>}
+                <span className="muted">
+                  {lanClientsHistory?.source_note ?? "只读查询小时归档，不产生提频租约。"}
+                </span>
+              </div>
+              <div>
+                <h3 className="section-title" style={{ marginBottom: 6 }}>
+                  终端历史排行
+                </h3>
+                <DataTable<LanClientHourlyRankDto>
+                  rowKey={(r) =>
+                    `${r.scope}-${r.observation_point}-${r.source}-${r.ip}-${r.mac}-${r.hostname}-${r.evidence}-${r.policy}-${r.is_overflow ? "ov" : "n"}`
+                  }
+                  size="small"
+                  pagination={false}
+                  columns={lanClientHistoryColumns}
+                  dataSource={lanClientsHistory?.clients ?? []}
+                  scroll={{ x: 1220 }}
+                />
+              </div>
+              <div>
+                <h3 className="section-title" style={{ marginBottom: 6 }}>
+                  策略流量排行
+                </h3>
+                <DataTable<LanClientPolicyRankDto>
+                  rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}-${r.policy}`}
+                  size="small"
+                  pagination={false}
+                  columns={lanPolicyColumns}
+                  dataSource={lanClientsHistory?.policies ?? []}
+                  scroll={{ x: 760 }}
+                />
+              </div>
             </div>
-            <DataTable<LanClientRankDto>
-              rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
-              size="small"
-              pagination={false}
-              columns={lanClientColumns}
-              dataSource={lanClients?.clients ?? []}
-              scroll={{ x: 1080 }}
-            />
-          </div>
+          ) : (
+            <div style={{ display: "grid", gap: 10 }}>
+              {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
+              <div className="module-badges tabular">
+                <Tag>
+                  {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
+                </Tag>
+                <Tag>
+                  {`覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
+                </Tag>
+                <Tag>{`终端数 ${lanClients?.clients.length ?? 0}`}</Tag>
+                {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
+              </div>
+              <DataTable<LanClientRankDto>
+                rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
+                size="small"
+                pagination={false}
+                columns={lanClientColumns}
+                dataSource={lanClients?.clients ?? []}
+                scroll={{ x: 1080 }}
+              />
+            </div>
+          )
         ) : (
           <div style={{ display: "grid", gap: 12 }}>
             {topology && (topology.coverage !== "full" || topology.degraded_reason) && (

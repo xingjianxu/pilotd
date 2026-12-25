@@ -23,11 +23,12 @@ use tracing::{info, warn};
 use crate::api::assets::serve_embedded_path;
 use crate::api::dto::{
     BufferStatsDto, HistoryPointDto, HistoryQueryResponseDto, HistorySeriesDto,
-    IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto, ModuleCapabilityDto,
-    ModuleConfigDto, ModuleHealthDto, NodeConfigDetailDto, NodeConfigsListResponseDto,
-    NodeIngestStatsDto, RevokeTokenResponseDto, RotateTokenRequestDto, RotateTokenResponseDto,
-    SequenceGapDto, SessionResponseDto, TokenListResponseDto, TokenMetadataDto,
-    UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
+    IssueTokenRequestDto, IssuedTokenResponseDto, LanClientHourlyBucketDto, LanClientHourlyRankDto,
+    LanClientPolicyRankDto, LoginRequestDto, ModuleCapabilityDto, ModuleConfigDto, ModuleHealthDto,
+    NodeConfigDetailDto, NodeConfigsListResponseDto, NodeIngestStatsDto,
+    NodeLanClientsHistoryResponseDto, RevokeTokenResponseDto, RotateTokenRequestDto,
+    RotateTokenResponseDto, SequenceGapDto, SessionResponseDto, TokenListResponseDto,
+    TokenMetadataDto, UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{
     active_lease_dtos, build_conntrack_summary_dto, build_node_detail_series,
@@ -107,6 +108,14 @@ struct NodeDetailSeriesQuery {
     iface: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct NodeLanClientsHistoryQuery {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    scope: Option<String>,
+    limit: Option<usize>,
+}
+
 const MAX_HISTORY_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 const MAX_HISTORY_METRICS: usize = 16;
 const DEFAULT_HISTORY_MAX_POINTS: usize = 300;
@@ -157,6 +166,10 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/lan_clients",
             get(get_node_lan_clients),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/lan_clients/history",
+            get(get_node_lan_clients_history),
         )
         .route(
             "/api/v1/nodes/{node_id}/series",
@@ -906,6 +919,103 @@ async fn get_node_lan_clients(
     }
     let dto = build_node_lan_clients_dto(&node_id, &state.nodes, &state.realtime);
     (StatusCode::OK, Json(dto)).into_response()
+}
+
+async fn get_node_lan_clients_history(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeLanClientsHistoryQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let now = now_ms();
+    let end_ms = query.end_ms.unwrap_or(now);
+    let start_ms = query.start_ms.unwrap_or_else(|| {
+        end_ms.saturating_sub(crate::storage::lan_client_hourly::RETENTION_30D_MS)
+    });
+    if end_ms < start_ms {
+        return json_error(StatusCode::BAD_REQUEST, "end_ms must be >= start_ms");
+    }
+    let limit = query
+        .limit
+        .unwrap_or(crate::storage::lan_client_hourly::DEFAULT_RANKING_LIMIT);
+    match crate::storage::lan_client_hourly::query_lan_client_ranking(
+        &state.db,
+        &node_id,
+        start_ms,
+        end_ms,
+        query.scope.as_deref(),
+        limit,
+    ) {
+        Ok(res) => {
+            let dto = NodeLanClientsHistoryResponseDto {
+                node_id: res.node_id,
+                window_start_ms: res.window_start_ms,
+                window_end_ms: res.window_end_ms,
+                retention_days: res.retention_days,
+                truncated: res.truncated,
+                merged_rows: res.merged_rows,
+                merged_bytes: res.merged_bytes,
+                total_clients: res.total_clients,
+                returned_clients: res.returned_clients,
+                source_note: "仅基于已归档的 LAN eBPF TC 增量（保留 30 天，不产生提频租约）；跨小时按覆盖时长守恒拆分，地址变更保留历史身份，不与 WAN/cgroup 叠加。".to_string(),
+                clients: res
+                    .clients
+                    .into_iter()
+                    .map(|c| LanClientHourlyRankDto {
+                        scope: c.scope,
+                        observation_point: c.observation_point,
+                        source: c.source,
+                        ip: c.ip,
+                        mac: c.mac,
+                        hostname: c.hostname,
+                        evidence: c.evidence,
+                        policy: c.policy,
+                        upload_bytes: c.upload_bytes,
+                        download_bytes: c.download_bytes,
+                        total_bytes: c.total_bytes,
+                        covered_duration_ms: c.covered_duration_ms,
+                        sample_count: c.sample_count,
+                        quality_flags: c.quality_flags,
+                        is_overflow: c.is_overflow,
+                    })
+                    .collect(),
+                policies: res
+                    .policies
+                    .into_iter()
+                    .map(|p| LanClientPolicyRankDto {
+                        scope: p.scope,
+                        observation_point: p.observation_point,
+                        source: p.source,
+                        policy: p.policy,
+                        upload_bytes: p.upload_bytes,
+                        download_bytes: p.download_bytes,
+                        total_bytes: p.total_bytes,
+                        client_count: p.client_count,
+                        quality_flags: p.quality_flags,
+                    })
+                    .collect(),
+                hourly: res
+                    .hourly
+                    .into_iter()
+                    .map(|h| LanClientHourlyBucketDto {
+                        bucket_start_ms: h.bucket_start_ms,
+                        upload_bytes: h.upload_bytes,
+                        download_bytes: h.download_bytes,
+                        total_bytes: h.total_bytes,
+                        covered_duration_ms: h.covered_duration_ms,
+                        quality_flags: h.quality_flags,
+                        merged_rows: h.merged_rows,
+                        merged_bytes: h.merged_bytes,
+                    })
+                    .collect(),
+            };
+            (StatusCode::OK, Json(dto)).into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
 }
 
 async fn get_node_detail_series(

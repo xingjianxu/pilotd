@@ -659,6 +659,8 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         tables,
         vec![
             "ingest_sessions",
+            "lan_client_hourly",
+            "lan_client_hourly_meta",
             "metrics_10s",
             "metrics_1h",
             "metrics_5m",

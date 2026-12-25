@@ -47,6 +47,7 @@ export default function App() {
   const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
   const [detailHistoryMode, setDetailHistoryMode] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
+  const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
   const [flowPaused, setFlowPaused] = useState(false);
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
@@ -165,7 +166,7 @@ export default function App() {
           include_details: true,
         });
       }
-      if (detailSubTab === "clients") {
+      if (detailSubTab === "clients" && !clientsHistoryMode) {
         requests.push({
           node_id: detailNodeId,
           module_id: "lan_clients",
@@ -197,7 +198,7 @@ export default function App() {
       requests: [],
       view: activeTab,
     };
-  }, [activeTab, detailHistoryMode, detailNodeId, detailSubTab, flowPaused, pageHidden]);
+  }, [activeTab, clientsHistoryMode, detailHistoryMode, detailNodeId, detailSubTab, flowPaused, pageHidden]);
 
   useEffect(() => {
     if (!session) {
@@ -377,11 +378,13 @@ export default function App() {
             leases={leasesByNode[detailNodeId] ?? []}
             theme={theme}
             historyMode={detailHistoryMode}
+            clientsHistoryMode={clientsHistoryMode}
             flowPaused={flowPaused}
             subTab={detailSubTab}
             onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
+            onClientsHistoryModeChange={setClientsHistoryMode}
             onSubTabChange={(t) => {
               setDetailSubTab(t);
               if (t !== "flows") {

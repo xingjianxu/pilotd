@@ -8,11 +8,11 @@ use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, To
 
 use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, FlowEntryDto,
-    FlowSnapshotDto, InterfaceInfoDto, MetricDatumDto, ModuleCapabilityDto, ModuleHealthDto,
-    NeighborEntryDto, NodeDetailSeriesDto, NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto,
-    NodeTopologyDto, NodeTrafficSummaryDto, OverviewSnapshotDto, PrimaryInterfaceDto,
-    ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto,
-    TrafficSourceBucketDto, WireGuardPeerDto,
+    FlowSnapshotDto, InterfaceInfoDto, LanClientRankDto, MetricDatumDto, ModuleCapabilityDto,
+    ModuleHealthDto, NeighborEntryDto, NodeDetailSeriesDto, NodeLanClientsResponseDto,
+    NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, NodeTrafficSummaryDto,
+    OverviewSnapshotDto, PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto,
+    StorageSummaryDto, TcpStateCountDto, TrafficSourceBucketDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -810,5 +810,137 @@ pub fn build_node_traffic_summary_dto(
         note: "ebpf_tc (L2_NO_FCS) and ebpf_cgroup (L3_IP) are distinct observation scopes; do not sum across sources or interfaces.".to_string(),
         tc_observations,
         cgroup_services,
+    }
+}
+
+/// Aggregates LAN client upload/download traffic strictly from `lan_clients.*` series
+/// (sourced from LAN-side eBPF TC only; never falls back to Conntrack bytes or sums WAN/cgroup).
+pub fn build_node_lan_clients_dto(
+    node_id: &str,
+    nodes: &NodeRegistry,
+    realtime: &RealtimeStore,
+) -> NodeLanClientsResponseDto {
+    let latest = realtime.latest_for_node(node_id);
+    let (module_state, coverage, reason) = nodes
+        .get(node_id)
+        .and_then(|rec| {
+            rec.modules
+                .into_iter()
+                .find(|s| s.module_id == "lan_clients")
+                .map(|s| {
+                    (
+                        module_state_str(s.state),
+                        coverage_str(s.coverage),
+                        s.reason,
+                    )
+                })
+                .or_else(|| {
+                    nodes.get(node_id).and_then(|r| {
+                        r.capabilities
+                            .into_iter()
+                            .find(|c| c.module_id == "lan_clients")
+                            .map(|c| {
+                                (
+                                    module_state_str(c.state),
+                                    "unavailable".to_string(),
+                                    c.reason,
+                                )
+                            })
+                    })
+                })
+        })
+        .unwrap_or_else(|| {
+            (
+                "no_data".to_string(),
+                "unavailable".to_string(),
+                String::new(),
+            )
+        });
+
+    // Preserve distinct (scope, ip, mac, hostname, evidence, policy) tuples so DHCP reassignment
+    // retains historical traffic on the old identity rather than rewriting past records.
+    type ClientKey = (String, String, String, String, String, String);
+    let mut agg: BTreeMap<ClientKey, (u64, u64, Option<i64>, String)> = BTreeMap::new();
+
+    for (metric_id, labels_json) in latest.keys() {
+        let is_up = metric_id == "lan_clients.upload_bytes_delta";
+        let is_down = metric_id == "lan_clients.download_bytes_delta";
+        if !is_up && !is_down {
+            continue;
+        }
+        let lbls: BTreeMap<String, String> = serde_json::from_str(labels_json).unwrap_or_default();
+        let key = (
+            lbls.get("scope").cloned().unwrap_or_default(),
+            lbls.get("ip").cloned().unwrap_or_default(),
+            lbls.get("mac")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            lbls.get("hostname")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            lbls.get("evidence")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+            lbls.get("policy")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string()),
+        );
+        let pts = realtime.series_points(node_id, metric_id, labels_json);
+        let sum_bytes: u64 = pts.iter().filter_map(|p| p.delta).sum();
+        let last_ts = pts.iter().map(|p| p.collected_at_ms).max();
+        let q = pts
+            .last()
+            .map(|p| quality_str(p.quality))
+            .unwrap_or_else(|| "no_data".to_string());
+
+        let entry = agg
+            .entry(key)
+            .or_insert((0, 0, None, "no_data".to_string()));
+        if is_up {
+            entry.0 = entry.0.saturating_add(sum_bytes);
+        } else {
+            entry.1 = entry.1.saturating_add(sum_bytes);
+        }
+        entry.2 = match (entry.2, last_ts) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        entry.3 = q;
+    }
+
+    let mut clients: Vec<LanClientRankDto> = agg
+        .into_iter()
+        .map(
+            |((scope, ip, mac, hostname, evidence, policy), (up, down, ts, quality))| {
+                LanClientRankDto {
+                    scope,
+                    ip,
+                    mac,
+                    hostname,
+                    evidence,
+                    policy,
+                    upload_bytes: up,
+                    download_bytes: down,
+                    total_bytes: up.saturating_add(down),
+                    last_collected_at_ms: ts,
+                    quality,
+                }
+            },
+        )
+        .collect();
+    clients.sort_by(|a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then_with(|| a.scope.cmp(&b.scope))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+
+    NodeLanClientsResponseDto {
+        node_id: node_id.to_string(),
+        module_state,
+        coverage,
+        reason,
+        source_note: "仅基于 LAN 侧 eBPF TC 增量与采集时刻邻居/租约证据归属；不使用 Conntrack 字节估算，不与 WAN/cgroup 叠加。".to_string(),
+        clients,
     }
 }

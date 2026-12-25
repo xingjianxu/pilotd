@@ -21,6 +21,7 @@ use crate::source::ebpf::{
 use crate::source::ebpf_cgroup::{
     CgroupAttachPlan, CgroupAttachmentBackend, CgroupDeltaEngine, UnavailableCgroupBackend,
 };
+use crate::source::lan_clients::{LanClientObservation, SharedLanObsQueue};
 use crate::source::SourceError;
 
 fn obs_and_dir(hook_id: u8) -> (ObservationPoint, TrafficDirection, &'static str) {
@@ -83,6 +84,7 @@ pub struct EbpfNetCollector {
     cg_total_evictions: u64,
     cg_total_insert_failed: u64,
     cg_total_counter_resets: u64,
+    lan_obs_queue: Option<SharedLanObsQueue>,
     cap_eff_mask: u64,
     initialized: bool,
 }
@@ -120,9 +122,15 @@ impl EbpfNetCollector {
             cg_total_evictions: 0,
             cg_total_insert_failed: 0,
             cg_total_counter_resets: 0,
+            lan_obs_queue: None,
             cap_eff_mask: 0,
             initialized: false,
         }
+    }
+
+    pub fn with_lan_obs_queue(mut self, queue: SharedLanObsQueue) -> Self {
+        self.lan_obs_queue = Some(queue);
+        self
     }
 
     pub fn with_cgroup(
@@ -447,6 +455,51 @@ impl Collector for EbpfNetCollector {
                                 tc_cov
                             };
 
+                            let client_ip_bytes = d.key.client_ip_bytes();
+                            if !d.counter_reset
+                                && matches!(
+                                    dir,
+                                    TrafficDirection::Upload | TrafficDirection::Download
+                                )
+                            {
+                                if let Some(ref queue) = self.lan_obs_queue {
+                                    let ip_str = match client_ip_bytes.len() {
+                                        4 => Some(
+                                            std::net::Ipv4Addr::from(
+                                                <[u8; 4]>::try_from(client_ip_bytes.as_slice())
+                                                    .unwrap(),
+                                            )
+                                            .to_string(),
+                                        ),
+                                        16 => Some(
+                                            std::net::Ipv6Addr::from(
+                                                <[u8; 16]>::try_from(client_ip_bytes.as_slice())
+                                                    .unwrap(),
+                                            )
+                                            .to_string(),
+                                        ),
+                                        _ => None,
+                                    };
+                                    if let (Some(ip), Ok(mut q)) = (ip_str, queue.lock()) {
+                                        q.push(LanClientObservation {
+                                            collected_at_ms: ctx.collected_at_ms,
+                                            scope: d.iface.clone(),
+                                            ip,
+                                            ip_version: d.key.ip_version,
+                                            direction: dir,
+                                            bytes_delta: d.bytes_delta,
+                                            packets_delta: d.packets_delta,
+                                            fwmark: (d.key.mark != 0).then_some(d.key.mark),
+                                        });
+                                        // Bound memory in case lan_clients is disabled or slow.
+                                        if q.len() > 8192 {
+                                            let drain = q.len() - 8192;
+                                            q.drain(0..drain);
+                                        }
+                                    }
+                                }
+                            }
+
                             samples.push(make_sample(
                                 ctx.collected_at_ms,
                                 metrics::EBPF_TC_TRAFFIC_BYTES,
@@ -470,7 +523,7 @@ impl Collector for EbpfNetCollector {
                                         observation_point: obs as i32,
                                         direction: dir as i32,
                                         byte_basis: ByteBasis::L2NoFcs as i32,
-                                        client_ip: d.key.client_ip_bytes(),
+                                        client_ip: client_ip_bytes,
                                         client_mac: Vec::new(),
                                         fwmark: (d.key.mark != 0).then_some(d.key.mark),
                                         ctmark: None,

@@ -3,6 +3,7 @@ pub mod dbus;
 pub mod ebpf;
 pub mod ebpf_cgroup;
 pub mod hwmon;
+pub mod lan_clients;
 pub mod netlink;
 pub mod probe;
 pub mod procfs;

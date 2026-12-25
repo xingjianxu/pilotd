@@ -7,6 +7,7 @@ import type {
   NodeConfigDetailDto,
   NodeConfigsListResponseDto,
   NodeDetailSeriesDto,
+  NodeLanClientsResponseDto,
   NodeProbesResponseDto,
   NodeTopologyDto,
   OverviewSnapshotDto,
@@ -206,6 +207,15 @@ export async function fetchNodeDetailSeries(
   const qs = sp.toString();
   return requestJson<NodeDetailSeriesDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/series${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeLanClients(
+  nodeId: string,
+): Promise<NodeLanClientsResponseDto> {
+  return requestJson<NodeLanClientsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/lan_clients`,
     { method: "GET" },
   );
 }

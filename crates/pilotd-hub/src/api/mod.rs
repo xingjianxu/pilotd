@@ -31,9 +31,9 @@ use crate::api::dto::{
 };
 use crate::api::overview::{
     active_lease_dtos, build_conntrack_summary_dto, build_node_detail_series,
-    build_node_probes_dto, build_node_traffic_summary_dto, build_node_view,
-    build_overview_snapshot, build_storage_summary, empty_topology_dto, flow_snapshot_to_dto,
-    topology_to_dto,
+    build_node_lan_clients_dto, build_node_probes_dto, build_node_traffic_summary_dto,
+    build_node_view, build_overview_snapshot, build_storage_summary, empty_topology_dto,
+    flow_snapshot_to_dto, topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -153,6 +153,10 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/traffic_summary",
             get(get_node_traffic_summary),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/lan_clients",
+            get(get_node_lan_clients),
         )
         .route(
             "/api/v1/nodes/{node_id}/series",
@@ -889,6 +893,18 @@ async fn get_node_traffic_summary(
         return resp;
     }
     let dto = build_node_traffic_summary_dto(&node_id, &state.realtime);
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
+async fn get_node_lan_clients(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = build_node_lan_clients_dto(&node_id, &state.nodes, &state.realtime);
     (StatusCode::OK, Json(dto)).into_response()
 }
 

@@ -1,5 +1,6 @@
 pub mod conntrack;
 pub mod ebpf_net;
+pub mod lan_clients;
 pub mod mock_flow;
 pub mod net_if;
 pub mod probe;
@@ -17,6 +18,7 @@ use crate::source::SystemSources;
 
 pub use conntrack::ConntrackCollector;
 pub use ebpf_net::EbpfNetCollector;
+pub use lan_clients::LanClientsCollector;
 pub use net_if::NetIfCollector;
 pub use probe::ProbeCollector;
 pub use sys::SysCollector;
@@ -71,6 +73,9 @@ pub mod metrics {
     pub const EBPF_MAP_INSERT_FAILED: &str = "ebpf.map.insert_failed";
     pub const EBPF_MAP_EVICTIONS: &str = "ebpf.map.evictions";
     pub const EBPF_COUNTER_RESETS: &str = "ebpf.counter_resets";
+
+    pub const LAN_CLIENTS_UPLOAD_BYTES_DELTA: &str = "lan_clients.upload_bytes_delta";
+    pub const LAN_CLIENTS_DOWNLOAD_BYTES_DELTA: &str = "lan_clients.download_bytes_delta";
 }
 
 #[derive(Debug, Error)]

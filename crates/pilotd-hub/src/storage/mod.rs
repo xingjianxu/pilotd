@@ -1,3 +1,5 @@
+pub mod rollup;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -16,6 +18,8 @@ const MIGRATION_0001_NODE_TOKENS: &str = include_str!("../../migrations/0001_nod
 const MIGRATION_0002_METRICS_10S_AND_INGEST: &str =
     include_str!("../../migrations/0002_metrics_10s_and_ingest.sql");
 const MIGRATION_0003_NODE_CONFIGS: &str = include_str!("../../migrations/0003_node_configs.sql");
+const MIGRATION_0004_DOWNSAMPLING_TIERS: &str =
+    include_str!("../../migrations/0004_downsampling_tiers.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -235,8 +239,18 @@ impl HubDb {
         self.with_conn(|conn| {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
+            let mark_ts = sessions.first().map(|s| s.now_ms).unwrap_or(0);
             for (key, delta) in buckets {
                 upsert_bucket(&tx, key, delta)?;
+                rollup::mark_dirty_bucket(
+                    &tx,
+                    "5m",
+                    &key.node_id,
+                    &key.metric_id,
+                    &key.labels_json,
+                    rollup::bucket_start_5m(key.bucket_start_ms),
+                    mark_ts,
+                )?;
             }
 
             for gap in gaps {
@@ -283,7 +297,17 @@ impl HubDb {
             if let Some(cutoff_ms) = prune_before_ms {
                 pruned = tx.execute(
                     "DELETE FROM metrics_10s WHERE rowid IN (
-                        SELECT rowid FROM metrics_10s WHERE bucket_start_ms < ?1 LIMIT 5000
+                        SELECT m.rowid FROM metrics_10s m
+                        WHERE m.bucket_start_ms < ?1
+                          AND NOT EXISTS (
+                              SELECT 1 FROM rollup_dirty_buckets d
+                              WHERE d.tier = '5m'
+                                AND d.node_id = m.node_id
+                                AND d.metric_id = m.metric_id
+                                AND d.labels_json = m.labels_json
+                                AND d.bucket_start_ms = ((m.bucket_start_ms / 300000) * 300000)
+                          )
+                        LIMIT 5000
                      )",
                     params![cutoff_ms],
                 )?;
@@ -561,7 +585,7 @@ fn map_node_config_row(r: &rusqlite::Row<'_>) -> Result<StoredNodeConfig, rusqli
     })
 }
 
-fn map_metric_row(r: &rusqlite::Row<'_>) -> Result<Metric10sRow, rusqlite::Error> {
+pub(crate) fn map_metric_row(r: &rusqlite::Row<'_>) -> Result<Metric10sRow, rusqlite::Error> {
     Ok(Metric10sRow {
         node_id: r.get(0)?,
         metric_id: r.get(1)?,
@@ -784,6 +808,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
             MIGRATION_0002_METRICS_10S_AND_INGEST,
         ),
         ("0003_node_configs", MIGRATION_0003_NODE_CONFIGS),
+        ("0004_downsampling_tiers", MIGRATION_0004_DOWNSAMPLING_TIERS),
     ];
     for (version, sql) in migrations {
         let applied: bool = conn.query_row(

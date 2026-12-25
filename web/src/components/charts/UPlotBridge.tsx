@@ -14,6 +14,7 @@ type Props = {
   syncKey: string;
   initialData: uPlot.AlignedData;
   onCursorReadout?: (ts: number | null, v1: number | null, v2: number | null) => void;
+  onZoomRange?: (startMs: number, endMs: number) => void;
 };
 
 function readTokens(el: HTMLElement) {
@@ -28,12 +29,14 @@ function readTokens(el: HTMLElement) {
 }
 
 export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
-  { title, labels, unit, height = 180, themeKey, syncKey, initialData, onCursorReadout },
+  { title, labels, unit, height = 180, themeKey, syncKey, initialData, onCursorReadout, onZoomRange },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
   const dataRef = useRef<uPlot.AlignedData>(initialData);
+  const zoomCbRef = useRef(onZoomRange);
+  zoomCbRef.current = onZoomRange;
 
   useImperativeHandle(ref, () => ({
     setData(data: uPlot.AlignedData) {
@@ -56,6 +59,7 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
       legend: { show: false },
       cursor: {
         sync: { key: sync.key, setSeries: false },
+        drag: { x: Boolean(onZoomRange), y: false },
       },
       axes: [
         {
@@ -96,6 +100,18 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
               typeof v1 === "number" ? v1 : null,
               typeof v2 === "number" ? v2 : null,
             );
+          },
+        ],
+        setSelect: [
+          (u) => {
+            const cb = zoomCbRef.current;
+            if (!cb || u.select.width < 6) return;
+            const s = u.posToVal(u.select.left, "x");
+            const e = u.posToVal(u.select.left + u.select.width, "x");
+            u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
+            if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+              cb(Math.floor(s * 1000), Math.ceil(e * 1000));
+            }
           },
         ],
       },

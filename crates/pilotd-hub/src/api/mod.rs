@@ -22,11 +22,12 @@ use tracing::{info, warn};
 
 use crate::api::assets::serve_embedded_path;
 use crate::api::dto::{
-    BufferStatsDto, IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto,
-    ModuleCapabilityDto, ModuleConfigDto, ModuleHealthDto, NodeConfigDetailDto,
-    NodeConfigsListResponseDto, NodeIngestStatsDto, RevokeTokenResponseDto, RotateTokenRequestDto,
-    RotateTokenResponseDto, SequenceGapDto, SessionResponseDto, TokenListResponseDto,
-    TokenMetadataDto, UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
+    BufferStatsDto, HistoryPointDto, HistoryQueryResponseDto, HistorySeriesDto,
+    IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto, ModuleCapabilityDto,
+    ModuleConfigDto, ModuleHealthDto, NodeConfigDetailDto, NodeConfigsListResponseDto,
+    NodeIngestStatsDto, RevokeTokenResponseDto, RotateTokenRequestDto, RotateTokenResponseDto,
+    SequenceGapDto, SessionResponseDto, TokenListResponseDto, TokenMetadataDto,
+    UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{
     active_lease_dtos, build_node_view, build_overview_snapshot, build_storage_summary,
@@ -89,6 +90,20 @@ struct NodeMetricsQuery {
     end_ms: Option<i64>,
 }
 
+#[derive(Deserialize)]
+struct NodeHistoryQuery {
+    metric_ids: String,
+    labels_json: Option<String>,
+    start_ms: i64,
+    end_ms: i64,
+    max_points: Option<usize>,
+}
+
+const MAX_HISTORY_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
+const MAX_HISTORY_METRICS: usize = 16;
+const DEFAULT_HISTORY_MAX_POINTS: usize = 300;
+const MAX_HISTORY_POINTS_CAP: usize = 2_000;
+
 #[derive(Serialize)]
 struct MetricBucketDto {
     bucket_start_ms: i64,
@@ -123,6 +138,7 @@ pub fn build_router(state: WebState) -> Router {
             get(get_node_config).put(update_node_config),
         )
         .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
+        .route("/api/v1/nodes/{node_id}/history", get(get_node_history))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -593,6 +609,200 @@ async fn get_overview(State(state): State<WebState>, headers: HeaderMap) -> Resp
         &[],
     );
     (StatusCode::OK, Json(snap)).into_response()
+}
+
+async fn get_node_history(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeHistoryQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let metric_ids: Vec<String> = query
+        .metric_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if metric_ids.is_empty() || metric_ids.len() > MAX_HISTORY_METRICS {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "metric_ids must contain 1..=16 entries",
+        );
+    }
+    if query.end_ms <= query.start_ms {
+        return json_error(StatusCode::BAD_REQUEST, "end_ms must be > start_ms");
+    }
+    let span_ms = query.end_ms.saturating_sub(query.start_ms);
+    if span_ms > MAX_HISTORY_SPAN_MS {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "history time range cannot exceed 366 days",
+        );
+    }
+    let max_points = query.max_points.unwrap_or(DEFAULT_HISTORY_MAX_POINTS);
+    if max_points == 0 || max_points > MAX_HISTORY_POINTS_CAP {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "max_points must be between 1 and 2000",
+        );
+    }
+
+    use crate::ingest::aggregate::BucketDelta;
+    use crate::storage::rollup::{
+        has_pending_dirty_in_range, query_tier_metrics, row_to_delta, BUCKET_1H_MS, BUCKET_5M_MS,
+        RETENTION_10S_MS, RETENTION_5M_MS,
+    };
+
+    let now = now_ms();
+    let (source_tier, base_ms) =
+        if span_ms <= 6 * 3_600_000 && query.start_ms >= now.saturating_sub(RETENTION_10S_MS) {
+            ("10s", 10_000i64)
+        } else if span_ms <= RETENTION_5M_MS
+            && query.start_ms >= now.saturating_sub(RETENTION_5M_MS)
+            && (span_ms / BUCKET_5M_MS) <= (max_points as i64 * 4)
+        {
+            ("5m", BUCKET_5M_MS)
+        } else {
+            ("1h", BUCKET_1H_MS)
+        };
+
+    let raw_buckets = (span_ms + base_ms - 1) / base_ms;
+    let factor = ((raw_buckets + max_points as i64 - 1) / max_points as i64).max(1);
+    let granularity_ms = base_ms.saturating_mul(factor);
+
+    let mut series = Vec::new();
+    for mid in &metric_ids {
+        let rows = match query_tier_metrics(
+            &state.db,
+            source_tier,
+            &node_id,
+            mid,
+            query.labels_json.as_deref(),
+            query.start_ms,
+            query.end_ms,
+        ) {
+            Ok(r) => r,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        };
+
+        let mut grouped: std::collections::BTreeMap<(String, i64), BucketDelta> =
+            std::collections::BTreeMap::new();
+        for row in &rows {
+            let super_ts = row.bucket_start_ms.div_euclid(granularity_ms) * granularity_ms;
+            let delta = row_to_delta(row);
+            grouped
+                .entry((row.labels_json.clone(), super_ts))
+                .and_modify(|acc| acc.merge_from(&delta))
+                .or_insert(delta);
+        }
+
+        let mut by_label: std::collections::BTreeMap<String, Vec<HistoryPointDto>> =
+            std::collections::BTreeMap::new();
+        for ((labels_json, bucket_start_ms), d) in grouped {
+            let cov = d.covered_duration_ms as i64;
+            let sc = d.sample_count as i64;
+            let weighted_mean = if cov > 0 && sc > 0 {
+                Some(d.weighted_sum / (cov as f64))
+            } else {
+                None
+            };
+            let effective_rate_per_sec = if cov > 0 && sc > 0 {
+                Some((d.delta_sum as f64) / ((cov as f64) / 1000.0))
+            } else {
+                None
+            };
+            let loss_ppm = if d.ratio_den > 0 {
+                let ppm = ((d.ratio_num as u128) * 1_000_000 + (d.ratio_den as u128) / 2)
+                    / (d.ratio_den as u128);
+                Some(ppm.min(1_000_000) as u32)
+            } else {
+                None
+            };
+            let state_durations_json = if d.state_durations.is_empty() {
+                None
+            } else {
+                serde_json::to_string(&d.state_durations).ok()
+            };
+            let coverage_ratio = ((cov as f64) / (granularity_ms as f64)).clamp(0.0, 1.0);
+            by_label
+                .entry(labels_json)
+                .or_default()
+                .push(HistoryPointDto {
+                    bucket_start_ms,
+                    sample_count: sc,
+                    covered_duration_ms: cov,
+                    coverage_ratio,
+                    min_val: d.min_val,
+                    max_val: d.max_val,
+                    weighted_mean,
+                    delta_sum: d.delta_sum as i64,
+                    effective_rate_per_sec,
+                    peak_rate: d.peak_rate,
+                    ratio_num: d.ratio_num as i64,
+                    ratio_den: d.ratio_den as i64,
+                    loss_ppm,
+                    quality_flags: d.quality_flags as i64,
+                    last_state: d.last_state,
+                    state_durations_json,
+                });
+        }
+
+        if by_label.is_empty() {
+            series.push(HistorySeriesDto {
+                metric_id: mid.clone(),
+                labels_json: query.labels_json.clone().unwrap_or_else(|| "{}".into()),
+                points: Vec::new(),
+            });
+        } else {
+            for (labels_json, points) in by_label {
+                series.push(HistorySeriesDto {
+                    metric_id: mid.clone(),
+                    labels_json,
+                    points,
+                });
+            }
+        }
+    }
+
+    let pending_recompute = has_pending_dirty_in_range(
+        &state.db,
+        &node_id,
+        &metric_ids,
+        query.start_ms,
+        query.end_ms,
+    );
+    let gaps = state
+        .db
+        .query_sequence_gaps(Some(&node_id))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|g| g.recorded_at_ms >= query.start_ms && g.recorded_at_ms <= query.end_ms)
+        .map(|g| SequenceGapDto {
+            first_seq: g.first_seq,
+            last_seq: g.last_seq,
+            reason: g.reason,
+            recorded_at_ms: g.recorded_at_ms,
+        })
+        .collect();
+
+    (
+        StatusCode::OK,
+        Json(HistoryQueryResponseDto {
+            node_id,
+            source_tier: source_tier.to_string(),
+            granularity_ms,
+            start_ms: query.start_ms,
+            end_ms: query.end_ms,
+            pending_recompute,
+            gaps,
+            series,
+        }),
+    )
+        .into_response()
 }
 
 async fn get_node_metrics(

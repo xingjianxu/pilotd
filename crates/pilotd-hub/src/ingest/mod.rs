@@ -18,6 +18,9 @@ use tracing::{debug, warn};
 use crate::ingest::aggregate::{aggregate_sample, BucketDelta, BucketKey};
 use crate::node::NodeRegistry;
 use crate::realtime::RealtimeStore;
+use crate::storage::rollup::{
+    count_pending_dirty, run_retention_cleanup_once, run_rollup_once, RetentionReport, RollupReport,
+};
 use crate::storage::{GapRecord, HubDb, SessionCommitUpdate, StorageError};
 
 pub const DEFAULT_RETENTION_MS: i64 = 24 * 3600 * 1000;
@@ -88,6 +91,7 @@ pub struct IngestHealthSnapshot {
     pub write_errors: u64,
     pub dropped_expired_samples: u64,
     pub dropped_anomaly_samples: u64,
+    pub pending_recompute_buckets: u64,
     pub last_write_error: Option<String>,
 }
 
@@ -575,7 +579,28 @@ impl IngestService {
         self.flush_pending_once().await
     }
 
+    pub async fn rollup_now(&self) -> Result<RollupReport, StorageError> {
+        let db = self.db.clone();
+        let now = (self.cfg.clock)();
+        tokio::task::spawn_blocking(move || run_rollup_once(&db, now, 1_000))
+            .await
+            .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?
+    }
+
+    pub async fn cleanup_retention_now(&self) -> Result<RetentionReport, StorageError> {
+        let db = self.db.clone();
+        let now = (self.cfg.clock)();
+        tokio::task::spawn_blocking(move || run_retention_cleanup_once(&db, now, 5_000))
+            .await
+            .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?
+    }
+
+    pub fn pending_recompute_buckets(&self) -> u64 {
+        count_pending_dirty(&self.db)
+    }
+
     pub fn health(&self) -> IngestHealthSnapshot {
+        let pending_recompute_buckets = count_pending_dirty(&self.db);
         if let Ok(guard) = self.state.lock() {
             IngestHealthSnapshot {
                 storage_ok: guard.last_write_error.is_none(),
@@ -588,6 +613,7 @@ impl IngestService {
                 write_errors: guard.write_errors,
                 dropped_expired_samples: guard.dropped_expired_samples,
                 dropped_anomaly_samples: guard.dropped_anomaly_samples,
+                pending_recompute_buckets,
                 last_write_error: guard.last_write_error.clone(),
             }
         } else {
@@ -602,6 +628,7 @@ impl IngestService {
                 write_errors: 1,
                 dropped_expired_samples: 0,
                 dropped_anomaly_samples: 0,
+                pending_recompute_buckets,
                 last_write_error: Some("ingest lock poisoned".into()),
             }
         }
@@ -622,6 +649,8 @@ impl IngestService {
     async fn writer_loop(&self) {
         let interval = Duration::from_millis(self.cfg.flush_interval_ms.max(10));
         let backfill_max_wait = Duration::from_secs(1);
+        let mut last_rollup = Instant::now();
+        let rollup_every = Duration::from_secs(15);
         loop {
             let sleep_dur = {
                 let oldest_backfill_wait = self.state.lock().ok().and_then(|g| {
@@ -650,6 +679,11 @@ impl IngestService {
                 _ = tokio::time::sleep(sleep_dur) => {
                     let _ = self.flush_pending_once().await;
                 }
+            }
+            if last_rollup.elapsed() >= rollup_every {
+                last_rollup = Instant::now();
+                let _ = self.rollup_now().await;
+                let _ = self.cleanup_retention_now().await;
             }
         }
     }
@@ -770,7 +804,23 @@ impl IngestService {
         let prune_cutoff = Some(retention_cutoff);
 
         let commit_res = tokio::task::spawn_blocking(move || {
-            db.commit_ingest_batch(&buckets, &gaps, &updates_vec, prune_cutoff)
+            let pruned = db.commit_ingest_batch(&buckets, &gaps, &updates_vec, prune_cutoff)?;
+            let has_expired_dirty: bool = db
+                .with_read_conn(|conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM metrics_10s WHERE bucket_start_ms < ?1
+                         )",
+                        [retention_cutoff],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap_or(false);
+            if has_expired_dirty {
+                let _ = run_rollup_once(&db, now, 1_000);
+                let _ = run_retention_cleanup_once(&db, now, 5_000);
+            }
+            Ok::<usize, StorageError>(pruned)
         })
         .await;
 

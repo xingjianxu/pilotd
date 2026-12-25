@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type uPlot from "uplot";
 import { Alert, Button, Card, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { fetchNodeHistory } from "../api/client";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
-import type { ActiveLeaseDto, FlowEntryDto, FlowSnapshotDto } from "../generated";
+import type {
+  ActiveLeaseDto,
+  FlowEntryDto,
+  FlowSnapshotDto,
+  HistoryPointDto,
+  HistoryQueryResponseDto,
+} from "../generated";
 import {
   buildAlignedPair,
   formatBytes,
@@ -14,6 +22,16 @@ const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
 type DetailSubTab = "metrics" | "flows";
+type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
+
+const RANGE_OPTIONS: { key: RangePreset; label: string; spanMs: number }[] = [
+  { key: "live", label: "实时", spanMs: 0 },
+  { key: "1h", label: "1小时", spanMs: 3_600_000 },
+  { key: "24h", label: "24小时", spanMs: 24 * 3_600_000 },
+  { key: "7d", label: "7天", spanMs: 7 * 24 * 3_600_000 },
+  { key: "30d", label: "30天", spanMs: 30 * 24 * 3_600_000 },
+  { key: "1y", label: "1年", spanMs: 365 * 24 * 3_600_000 },
+];
 
 type Props = {
   nodeId: string;
@@ -29,6 +47,49 @@ type Props = {
   onSubTabChange: (tab: DetailSubTab) => void;
   onFlowPausedChange: (paused: boolean) => void;
 };
+
+function buildHistoryPair(
+  p1: HistoryPointDto[],
+  p2: HistoryPointDto[],
+  field: "weighted_mean" | "effective_rate_per_sec",
+  scale: number,
+  granularityMs: number,
+): uPlot.AlignedData {
+  const m1 = new Map<number, number | null>();
+  const m2 = new Map<number, number | null>();
+  const tsSet = new Set<number>();
+
+  for (const p of p1) {
+    const sec = Math.floor(p.bucket_start_ms / 1000);
+    tsSet.add(sec);
+    const v = p[field];
+    m1.set(sec, v !== null && p.sample_count > 0 ? v * scale : null);
+  }
+  for (const p of p2) {
+    const sec = Math.floor(p.bucket_start_ms / 1000);
+    tsSet.add(sec);
+    const v = p[field];
+    m2.set(sec, v !== null && p.sample_count > 0 ? v * scale : null);
+  }
+  if (tsSet.size === 0) return [[], [], []];
+  const sorted = Array.from(tsSet).sort((a, b) => a - b);
+  const stepSec = Math.max(1, Math.floor(granularityMs / 1000));
+  const xs: number[] = [];
+  const y1: (number | null)[] = [];
+  const y2: (number | null)[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const t = sorted[i];
+    if (i > 0 && t - sorted[i - 1] > stepSec * 1.5) {
+      xs.push(sorted[i - 1] + stepSec);
+      y1.push(null);
+      y2.push(null);
+    }
+    xs.push(t);
+    y1.push(m1.has(t) ? m1.get(t)! : null);
+    y2.push(m2.has(t) ? m2.get(t)! : null);
+  }
+  return [xs, y1, y2];
+}
 
 export function NodeDetailPage({
   nodeId,
@@ -49,6 +110,10 @@ export function NodeDetailPage({
   const [netReadout, setNetReadout] = useState("游标：—");
   const [flowFilter, setFlowFilter] = useState("");
   const [frozenFlow, setFrozenFlow] = useState<FlowSnapshotDto | null>(null);
+  const [rangePreset, setRangePreset] = useState<RangePreset>("live");
+  const [customRange, setCustomRange] = useState<{ startMs: number; endMs: number } | null>(null);
+  const [historyData, setHistoryData] = useState<HistoryQueryResponseDto | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const cpuChartRef = useRef<ChartHandle | null>(null);
   const netChartRef = useRef<ChartHandle | null>(null);
@@ -58,6 +123,50 @@ export function NodeDetailPage({
     return () => window.clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    if (!historyMode && rangePreset !== "live") {
+      setRangePreset("live");
+      setCustomRange(null);
+    } else if (historyMode && rangePreset === "live") {
+      setRangePreset("1h");
+    }
+  }, [historyMode, rangePreset]);
+
+  const loadHistory = useCallback(
+    async (startMs: number, endMs: number) => {
+      setHistoryError(null);
+      try {
+        const res = await fetchNodeHistory(nodeId, {
+          metricIds: [
+            "sys.cpu.utilization",
+            "sys.cpu.softirq_pct",
+            "net_if.rx_bytes_rate",
+            "net_if.tx_bytes_rate",
+          ],
+          startMs,
+          endMs,
+          maxPoints: 300,
+        });
+        setHistoryData(res);
+      } catch (err) {
+        setHistoryError(err instanceof Error ? err.message : "历史查询失败");
+      }
+    },
+    [nodeId],
+  );
+
+  useEffect(() => {
+    if (!historyMode) return;
+    if (customRange) {
+      void loadHistory(customRange.startMs, customRange.endMs);
+      return;
+    }
+    const opt = RANGE_OPTIONS.find((r) => r.key === rangePreset && r.spanMs > 0);
+    const span = opt?.spanMs ?? 3_600_000;
+    const endMs = Date.now() + 10_000;
+    void loadHistory(endMs - span, endMs);
+  }, [historyMode, rangePreset, customRange, loadHistory]);
+
   const node = useMemo(
     () => overview.nodes.find((n) => n.node_id === nodeId) ?? null,
     [overview.nodes, nodeId],
@@ -66,14 +175,43 @@ export function NodeDetailPage({
   const estimatedServerNowMs = overview.serverTimeMs + Math.max(0, clockTick - overview.receivedAtMs);
 
   const cpuChartData = useMemo(() => {
+    if (historyMode) {
+      if (!historyData) return [[], [], []] as [number[], number[], number[]];
+      const s1 =
+        historyData.series.find((s) => s.metric_id === "sys.cpu.utilization")?.points ?? [];
+      const s2 =
+        historyData.series.find((s) => s.metric_id === "sys.cpu.softirq_pct")?.points ?? [];
+      return buildHistoryPair(s1, s2, "weighted_mean", 1, historyData.granularity_ms);
+    }
     if (!selectedSeries) return [[], [], []] as [number[], number[], number[]];
     return buildAlignedPair(selectedSeries.cpu, selectedSeries.softirq, 1);
-  }, [selectedSeries]);
+  }, [historyMode, historyData, selectedSeries]);
 
   const netChartData = useMemo(() => {
+    if (historyMode) {
+      if (!historyData) return [[], [], []] as [number[], number[], number[]];
+      const rxList = historyData.series.filter((s) => s.metric_id === "net_if.rx_bytes_rate");
+      const txList = historyData.series.filter((s) => s.metric_id === "net_if.tx_bytes_rate");
+      const iface = selectedSeries?.primary_iface;
+      const rx =
+        (iface
+          ? rxList.find((s) => s.labels_json.includes(`"${iface}"`))
+          : rxList.find((s) => !s.labels_json.includes('"lo"'))) ?? rxList[0];
+      const tx =
+        (iface
+          ? txList.find((s) => s.labels_json.includes(`"${iface}"`))
+          : txList.find((s) => !s.labels_json.includes('"lo"'))) ?? txList[0];
+      return buildHistoryPair(
+        rx?.points ?? [],
+        tx?.points ?? [],
+        "effective_rate_per_sec",
+        1 / 1024,
+        historyData.granularity_ms,
+      );
+    }
     if (!selectedSeries) return [[], [], []] as [number[], number[], number[]];
     return buildAlignedPair(selectedSeries.net_rx, selectedSeries.net_tx, 1 / 1024);
-  }, [selectedSeries]);
+  }, [historyMode, historyData, selectedSeries]);
 
   useEffect(() => {
     cpuChartRef.current?.setData(cpuChartData);
@@ -82,6 +220,21 @@ export function NodeDetailPage({
   useEffect(() => {
     netChartRef.current?.setData(netChartData);
   }, [netChartData]);
+
+  const handleSelectRange = (preset: RangePreset) => {
+    setCustomRange(null);
+    setRangePreset(preset);
+    onHistoryModeChange(preset !== "live");
+  };
+
+  const handleZoomRange = useCallback(
+    (startMs: number, endMs: number) => {
+      if (endMs - startMs < 10_000) return;
+      onHistoryModeChange(true);
+      setCustomRange({ startMs, endMs });
+    },
+    [onHistoryModeChange],
+  );
 
   const onCpuCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
     if (ts == null) {
@@ -204,14 +357,14 @@ export function NodeDetailPage({
             <Button
               size="small"
               aria-pressed={!historyMode}
-              onClick={() => onHistoryModeChange(false)}
+              onClick={() => handleSelectRange("live")}
             >
               实时图表
             </Button>
             <Button
               size="small"
               aria-pressed={historyMode}
-              onClick={() => onHistoryModeChange(true)}
+              onClick={() => handleSelectRange(rangePreset === "live" ? "1h" : rangePreset)}
             >
               历史查询（不提频）
             </Button>
@@ -219,6 +372,21 @@ export function NodeDetailPage({
         </div>
 
         <div className="module-badges tabular">
+          {RANGE_OPTIONS.map((opt) => (
+            <Button
+              key={opt.key}
+              size="small"
+              aria-pressed={!customRange && rangePreset === opt.key}
+              onClick={() => handleSelectRange(opt.key)}
+            >
+              {opt.label}
+            </Button>
+          ))}
+          {customRange && (
+            <Button size="small" onClick={() => setCustomRange(null)}>
+              重置缩放
+            </Button>
+          )}
           {effectiveLeases.length === 0 ? (
             <span className="muted">当前无活跃提频租约</span>
           ) : (
@@ -230,6 +398,14 @@ export function NodeDetailPage({
               </Tag>
             ))
           )}
+          {historyMode && historyData && (
+            <>
+              <Tag>{`数据源 ${historyData.source_tier}`}</Tag>
+              <Tag>{`粒度 ${Math.round(historyData.granularity_ms / 1000)}s`}</Tag>
+              {historyData.pending_recompute && <Tag>待修正重算</Tag>}
+              {historyData.gaps.length > 0 && <Tag>{`缺口 ${historyData.gaps.length}`}</Tag>}
+            </>
+          )}
           {memStats && (
             <Tag>
               {`Hub 内存 ${formatBytes(memStats.realtime_memory_bytes)} / 峰值 ${formatBytes(memStats.realtime_peak_memory_bytes)}`}
@@ -239,12 +415,17 @@ export function NodeDetailPage({
             <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
           )}
         </div>
+        {historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
       </Card>
 
       <div className="charts-grid">
         <Card>
           <div className="cursor-bar tabular">
-            <span>{historyMode ? "历史查询模式（未申请租约）" : "实时提频模式"}</span>
+            <span>
+              {historyMode && historyData
+                ? `历史趋势（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s · 未申请租约）`
+                : "实时提频模式"}
+            </span>
             <span>{cpuReadout}</span>
           </div>
           <UPlotBridge
@@ -256,6 +437,7 @@ export function NodeDetailPage({
             syncKey={SYNC_KEY}
             initialData={cpuChartData}
             onCursorReadout={onCpuCursor}
+            onZoomRange={handleZoomRange}
           />
         </Card>
 
@@ -266,13 +448,14 @@ export function NodeDetailPage({
           </div>
           <UPlotBridge
             ref={netChartRef}
-            title="主网卡实时吞吐 (KiB/s)"
+            title="主网卡吞吐 (KiB/s)"
             labels={["RX", "TX"]}
             unit=" KiB/s"
             themeKey={theme}
             syncKey={SYNC_KEY}
             initialData={netChartData}
             onCursorReadout={onNetCursor}
+            onZoomRange={handleZoomRange}
           />
         </Card>
       </div>

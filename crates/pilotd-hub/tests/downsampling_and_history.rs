@@ -1,0 +1,515 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::TokioIo;
+use pilotd_hub::config::{AuthConfig, HubConfig, ServerConfig, StorageConfig};
+use pilotd_hub::ingest::aggregate::{
+    aggregate_sample, BucketDelta, BucketKey, QUALITY_FLAG_COUNTER_RESET,
+};
+use pilotd_hub::start_server;
+use pilotd_hub::storage::rollup::{
+    bucket_start_1h, bucket_start_5m, query_tier_metrics, run_retention_cleanup_once,
+    run_rollup_once, BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_1H_MS,
+    RETENTION_5M_MS,
+};
+use pilotd_hub::storage::{HubDb, SessionCommitUpdate};
+use pilotd_proto::v1::metric_sample::Value;
+use pilotd_proto::v1::{
+    CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, RateValue, RatioValue,
+    StateValue,
+};
+use rcgen::generate_simple_self_signed;
+use tokio::net::TcpStream;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pilotd-i18-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn tls_client(ca_pem: &[u8]) -> ClientConfig {
+    let mut roots = RootCertStore::empty();
+    for c in rustls_pemfile::certs(&mut &ca_pem[..]).map(|r| r.unwrap()) {
+        roots.add(c).unwrap();
+    }
+    #[allow(deprecated)]
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+async fn https_get(
+    addr: std::net::SocketAddr,
+    ca_pem: &[u8],
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> (u16, Option<String>, serde_json::Value) {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
+    let tls = connector
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let mut b = hyper::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", format!("127.0.0.1:{}", addr.port()))
+        .header("content-type", "application/json");
+    if let Some(c) = cookie {
+        b = b.header("cookie", c);
+    }
+    let resp = sender
+        .send_request(
+            b.body(Full::new(Bytes::from(body.unwrap_or("").to_string())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let set_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or("").to_string());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, set_cookie, json)
+}
+
+fn lbl(k: &str, v: &str) -> Label {
+    Label {
+        key: k.into(),
+        value: v.into(),
+    }
+}
+
+#[test]
+fn rollup_mixed_intervals_late_correction_dirty_guard_and_retention() {
+    let dir = temp_dir("rollup");
+    let db = HubDb::open(&dir.join("pilotd.db"), "NORMAL").unwrap();
+    let base_1h = 1_700_002_800_000i64; // aligned to 3_600_000
+    assert_eq!(base_1h % BUCKET_1H_MS, 0);
+    let sess = vec![0xAA; 16];
+
+    let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
+    let samples = vec![
+        // Mixed 1s, 5s, 60s CPU samples across 10s/5m/1h boundaries.
+        MetricSample {
+            collected_at_ms: base_1h + 1_000,
+            metric_id: "sys.cpu.utilization".into(),
+            unit: MetricUnit::Percent as i32,
+            kind: MetricKind::Gauge as i32,
+            labels: vec![lbl("cpu", "total")],
+            covered_duration_ms: Some(1_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::GaugeValue(20.0)),
+        },
+        MetricSample {
+            collected_at_ms: base_1h + 6_000,
+            metric_id: "sys.cpu.utilization".into(),
+            unit: MetricUnit::Percent as i32,
+            kind: MetricKind::Gauge as i32,
+            labels: vec![lbl("cpu", "total")],
+            covered_duration_ms: Some(5_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::GaugeValue(50.0)),
+        },
+        // 60s rate sample crossing a 5m boundary at base_1h + 300_000 (30s in each 5m bucket!).
+        MetricSample {
+            collected_at_ms: base_1h + BUCKET_5M_MS + 30_000,
+            metric_id: "net_if.rx_bytes_rate".into(),
+            unit: MetricUnit::BytesPerSec as i32,
+            kind: MetricKind::Rate as i32,
+            labels: vec![lbl("iface", "eth0")],
+            covered_duration_ms: Some(60_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::RateValue(RateValue {
+                value_per_sec: 100.0,
+                delta: 1001,
+                peak_per_sec: 150.0,
+            })),
+        },
+        // Ratio with denominator == 0 -> loss_ppm must stay None!
+        MetricSample {
+            collected_at_ms: base_1h + 10_000,
+            metric_id: "probe.loss".into(),
+            unit: MetricUnit::Ppm as i32,
+            kind: MetricKind::Ratio as i32,
+            labels: vec![lbl("target", "gw")],
+            covered_duration_ms: Some(5_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::RatioValue(RatioValue {
+                numerator: 0,
+                denominator: 0,
+                loss_ppm: None,
+            })),
+        },
+        // State duration tracking.
+        MetricSample {
+            collected_at_ms: base_1h + 5_000,
+            metric_id: "sys.systemd.unit_state".into(),
+            unit: MetricUnit::State as i32,
+            kind: MetricKind::State as i32,
+            labels: vec![lbl("unit", "sshd")],
+            covered_duration_ms: Some(5_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::StateValue(StateValue {
+                current_state: "active".into(),
+                restart_count: 1,
+                state_since_ms: base_1h,
+            })),
+        },
+        // Counter reset flag without fabricating zero.
+        MetricSample {
+            collected_at_ms: base_1h + 20_000,
+            metric_id: "net_if.tx_bytes_rate".into(),
+            unit: MetricUnit::BytesPerSec as i32,
+            kind: MetricKind::Rate as i32,
+            labels: vec![lbl("iface", "eth0")],
+            covered_duration_ms: Some(5_000),
+            quality: DataQuality::CounterReset as i32,
+            coverage: CoverageState::Partial as i32,
+            value: None,
+        },
+    ];
+    for s in &samples {
+        aggregate_sample(&mut buckets, "n1", s);
+    }
+
+    db.commit_ingest_batch(
+        &buckets,
+        &[],
+        &[SessionCommitUpdate {
+            node_id: "n1".into(),
+            session_id: sess.clone(),
+            acked_seq: 1,
+            now_ms: base_1h + 60_000,
+            dropped_expired_delta: 0,
+            dropped_anomaly_delta: 0,
+            gap_count_delta: 0,
+        }],
+        None,
+    )
+    .unwrap();
+
+    // Dirty guard: even if clock jumps past 24h BEFORE rollup runs, 10s rows MUST NOT be pruned!
+    let past_24h = base_1h + RETENTION_10S_MS + 10_000_000;
+    let rep_blocked = run_retention_cleanup_once(&db, past_24h, 5_000).unwrap();
+    assert_eq!(rep_blocked.deleted_10s, 0);
+
+    // Run rollup: 10s -> 5m -> 1h.
+    let rr = run_rollup_once(&db, base_1h + 60_000, 100).unwrap();
+    assert!(rr.processed_5m > 0 && rr.processed_1h > 0);
+    assert_eq!(rr.pending_after, 0);
+
+    // Check 1h CPU weighted mean = (20*1000 + 50*5000)/6000 = 45.0, min=20, max=50.
+    let cpu_1h = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "sys.cpu.utilization",
+        Some(r#"{"cpu":"total"}"#),
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(cpu_1h.len(), 1);
+    assert!((cpu_1h[0].weighted_mean().unwrap() - 45.0).abs() < 1e-6);
+    assert_eq!(
+        (cpu_1h[0].min_val, cpu_1h[0].max_val),
+        (Some(20.0), Some(50.0))
+    );
+
+    // Check integer delta conservation across two 5m buckets and into 1h.
+    let net_5m = query_tier_metrics(
+        &db,
+        "5m",
+        "n1",
+        "net_if.rx_bytes_rate",
+        Some(r#"{"iface":"eth0"}"#),
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(net_5m.len(), 2);
+    assert_eq!(net_5m[0].delta_sum + net_5m[1].delta_sum, 1001);
+    let net_1h = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "net_if.rx_bytes_rate",
+        Some(r#"{"iface":"eth0"}"#),
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(net_1h[0].delta_sum, 1001);
+    assert_eq!(net_1h[0].peak_rate, Some(150.0));
+
+    // Check ratio denominator==0 yields loss_ppm == None.
+    let loss_1h = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "probe.loss",
+        None,
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(loss_1h[0].loss_ppm(), None);
+
+    // Check state duration preserved.
+    let st_1h = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "sys.systemd.unit_state",
+        None,
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(st_1h[0].last_state.as_deref(), Some("active"));
+    assert_eq!(
+        st_1h[0].state_durations_json.as_deref(),
+        Some(r#"{"active":5000}"#)
+    );
+
+    // Check counter reset flag preserved without fabricating values.
+    let tx_1h = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "net_if.tx_bytes_rate",
+        None,
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    assert_eq!(tx_1h[0].sample_count, 0);
+    assert_ne!(
+        tx_1h[0].quality_flags & (QUALITY_FLAG_COUNTER_RESET as i64),
+        0
+    );
+
+    // Late backfill correction: add late CPU sample (80% for 4000ms) -> overwrites 5m & 1h cleanly!
+    let mut late: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
+    aggregate_sample(
+        &mut late,
+        "n1",
+        &MetricSample {
+            collected_at_ms: base_1h + 15_000,
+            metric_id: "sys.cpu.utilization".into(),
+            unit: MetricUnit::Percent as i32,
+            kind: MetricKind::Gauge as i32,
+            labels: vec![lbl("cpu", "total")],
+            covered_duration_ms: Some(4_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::GaugeValue(80.0)),
+        },
+    );
+    db.commit_ingest_batch(&late, &[], &[], None).unwrap();
+    assert_eq!(bucket_start_5m(base_1h + 15_000), base_1h);
+    assert_eq!(bucket_start_1h(base_1h + 15_000), base_1h);
+    run_rollup_once(&db, base_1h + 120_000, 100).unwrap();
+
+    let cpu_1h_after = query_tier_metrics(
+        &db,
+        "1h",
+        "n1",
+        "sys.cpu.utilization",
+        Some(r#"{"cpu":"total"}"#),
+        base_1h,
+        base_1h + BUCKET_1H_MS,
+    )
+    .unwrap();
+    // (20*1000 + 50*5000 + 80*4000) / 10000 = 59.0
+    assert!((cpu_1h_after[0].weighted_mean().unwrap() - 59.0).abs() < 1e-6);
+    assert_eq!(cpu_1h_after[0].max_val, Some(80.0));
+
+    // Retention cleanup: 24h deletes 10s (now that rollup finished), keeps 5m & 1h!
+    let rep_24h = run_retention_cleanup_once(&db, past_24h, 5_000).unwrap();
+    assert!(rep_24h.deleted_10s > 0);
+    assert_eq!(rep_24h.deleted_5m, 0);
+    assert_eq!(rep_24h.deleted_1h, 0);
+
+    // 30d deletes 5m, keeps 1h.
+    let rep_30d =
+        run_retention_cleanup_once(&db, base_1h + RETENTION_5M_MS + 10_000_000, 5_000).unwrap();
+    assert!(rep_30d.deleted_5m > 0);
+    assert_eq!(rep_30d.deleted_1h, 0);
+
+    // 365d deletes 1h.
+    let rep_365d =
+        run_retention_cleanup_once(&db, base_1h + RETENTION_1H_MS + 10_000_000, 5_000).unwrap();
+    assert!(rep_365d.deleted_1h > 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_leases() {
+    let dir = temp_dir("api");
+    let cert = generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+    let cert_pem = cert.cert.pem();
+    let key_pem = cert.key_pair.serialize_pem();
+    let cert_path = dir.join("server.pem");
+    let key_path = dir.join("server.key");
+    std::fs::write(&cert_path, &cert_pem).unwrap();
+    std::fs::write(&key_path, &key_pem).unwrap();
+
+    let (hub, hub_task) = start_server(HubConfig {
+        server: ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            uds_path: None,
+            uds_mode: "0660".into(),
+            tls_cert: cert_path,
+            tls_key: key_path,
+            ..ServerConfig::default()
+        },
+        storage: StorageConfig {
+            data_dir: dir.join("hub-data"),
+            commit_interval_ms: 100,
+            ..StorageConfig::default()
+        },
+        auth: AuthConfig::default(),
+        ws: Default::default(),
+        runtime: Default::default(),
+    })
+    .await
+    .unwrap();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let base = (now / 3_600_000) * 3_600_000;
+    let mut b = BTreeMap::new();
+    aggregate_sample(
+        &mut b,
+        "node-h",
+        &MetricSample {
+            collected_at_ms: base - 60_000,
+            metric_id: "sys.cpu.utilization".into(),
+            unit: MetricUnit::Percent as i32,
+            kind: MetricKind::Gauge as i32,
+            labels: vec![lbl("cpu", "total")],
+            covered_duration_ms: Some(10_000),
+            quality: DataQuality::Ok as i32,
+            coverage: CoverageState::Full as i32,
+            value: Some(Value::GaugeValue(42.0)),
+        },
+    );
+    hub.db.commit_ingest_batch(&b, &[], &[], None).unwrap();
+    hub.ingest.rollup_now().await.unwrap();
+
+    let (st_login, cookie, _) = https_get(
+        hub.listen_addr,
+        cert_pem.as_bytes(),
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(r#"{"password":"1"}"#),
+    )
+    .await;
+    assert_eq!(st_login, 200);
+    let cookie = cookie.unwrap();
+
+    // Validation errors -> 400.
+    let (st_bad_span, _, _) = https_get(
+        hub.listen_addr,
+        cert_pem.as_bytes(),
+        "GET",
+        &format!(
+            "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}",
+            base,
+            base + 400 * 86_400_000i64
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st_bad_span, 400);
+
+    let (st_bad_pts, _, _) = https_get(
+        hub.listen_addr,
+        cert_pem.as_bytes(),
+        "GET",
+        &format!(
+            "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=5000",
+            base - 3_600_000,
+            base
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st_bad_pts, 400);
+
+    // Valid 1h query -> 10s tier, returns 42.0, zero boost leases acquired!
+    let (st_ok, _, body) = https_get(
+        hub.listen_addr,
+        cert_pem.as_bytes(),
+        "GET",
+        &format!(
+            "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=400",
+            base - 3_600_000,
+            base
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+    assert_eq!(body["source_tier"], "10s");
+    assert_eq!(body["pending_recompute"], false);
+    assert_eq!(body["series"][0]["points"][0]["weighted_mean"], 42.0);
+    assert_eq!(hub.leases.all_active_count(), 0);
+
+    // Valid 30d query -> 1h tier when max_points=300.
+    let (st_30d, _, body30) = https_get(
+        hub.listen_addr,
+        cert_pem.as_bytes(),
+        "GET",
+        &format!(
+            "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=300",
+            base - 30 * 86_400_000i64,
+            base
+        ),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st_30d, 200);
+    assert_eq!(body30["source_tier"], "1h");
+    assert_eq!(hub.leases.all_active_count(), 0);
+
+    let _ = hub.shutdown_tx.send(true);
+    let _ = hub_task.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2,7 +2,446 @@ syntax = "proto3";
 
 package pilotd.v1;
 
-// Workspace bootstrap placeholder; full contract is defined in Issue #8.
-message ProtocolMetadata {
-  uint32 protocol_version = 1;
+// Strictly 3 RPC streams; no generic command execution RPC is permitted.
+service PilotdService {
+  rpc ControlStream(stream AgentControl) returns (stream HubControl);
+  rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
+  rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_UNSUPPORTED_PROTOCOL_VERSION = 1;
+  ERROR_CODE_INVALID_FRAME = 2;
+  ERROR_CODE_RESYNC_REQUIRED = 3;
+  ERROR_CODE_SESSION_SUPERSEDED = 4;
+  ERROR_CODE_TOKEN_REVOKED = 5;
+}
+
+enum ModuleState {
+  MODULE_STATE_UNSPECIFIED = 0;
+  MODULE_STATE_OK = 1;
+  MODULE_STATE_DISABLED = 2;
+  MODULE_STATE_UNAUTHORIZED = 3;
+  MODULE_STATE_UNSUPPORTED = 4;
+  MODULE_STATE_PERMISSION_DENIED = 5;
+  MODULE_STATE_DEGRADED = 6;
+  MODULE_STATE_ERROR = 7;
+}
+
+enum CoverageState {
+  COVERAGE_STATE_UNSPECIFIED = 0;
+  COVERAGE_STATE_FULL = 1;
+  COVERAGE_STATE_PARTIAL = 2;
+  COVERAGE_STATE_UNKNOWN = 3;
+  COVERAGE_STATE_UNAVAILABLE = 4;
+}
+
+enum DataQuality {
+  DATA_QUALITY_UNSPECIFIED = 0;
+  DATA_QUALITY_OK = 1;
+  DATA_QUALITY_NO_DATA = 2;
+  DATA_QUALITY_PARTIAL = 3;
+  DATA_QUALITY_ESTIMATED = 4;
+  DATA_QUALITY_GAP = 5;
+  DATA_QUALITY_CLOCK_ANOMALY = 6;
+  DATA_QUALITY_COUNTER_RESET = 7;
+}
+
+enum ConfigAckStatus {
+  CONFIG_ACK_STATUS_UNSPECIFIED = 0;
+  CONFIG_ACK_STATUS_APPLIED = 1;
+  CONFIG_ACK_STATUS_CLAMPED = 2;
+  CONFIG_ACK_STATUS_REJECTED_POLICY = 3;
+  CONFIG_ACK_STATUS_REJECTED_STALE = 4;
+  CONFIG_ACK_STATUS_REJECTED_INVALID = 5;
+}
+
+enum MetricUnit {
+  METRIC_UNIT_UNSPECIFIED = 0;
+  METRIC_UNIT_RATIO = 1;
+  METRIC_UNIT_PERCENT = 2;
+  METRIC_UNIT_BYTES = 3;
+  METRIC_UNIT_BYTES_PER_SEC = 4;
+  METRIC_UNIT_PACKETS = 5;
+  METRIC_UNIT_PACKETS_PER_SEC = 6;
+  METRIC_UNIT_COUNT = 7;
+  METRIC_UNIT_COUNT_PER_SEC = 8;
+  METRIC_UNIT_MILLICELSIUS = 9;
+  METRIC_UNIT_PPM = 10;
+  METRIC_UNIT_MILLISECONDS = 11;
+  METRIC_UNIT_SECONDS = 12;
+  METRIC_UNIT_STATE = 13;
+}
+
+enum MetricKind {
+  METRIC_KIND_UNSPECIFIED = 0;
+  METRIC_KIND_GAUGE = 1;
+  METRIC_KIND_COUNTER_DELTA = 2;
+  METRIC_KIND_RATE = 3;
+  METRIC_KIND_RATIO = 4;
+  METRIC_KIND_TEMPERATURE = 5;
+  METRIC_KIND_STATE = 6;
+  METRIC_KIND_TRAFFIC_DELTA = 7;
+}
+
+enum TrafficSource {
+  TRAFFIC_SOURCE_UNSPECIFIED = 0;
+  TRAFFIC_SOURCE_EBPF_TC = 1;
+  TRAFFIC_SOURCE_EBPF_CGROUP = 2;
+  TRAFFIC_SOURCE_DOMAIN_ATTR = 3;
+}
+
+enum ObservationPoint {
+  OBSERVATION_POINT_UNSPECIFIED = 0;
+  OBSERVATION_POINT_LAN_INGRESS = 1;
+  OBSERVATION_POINT_LAN_EGRESS = 2;
+  OBSERVATION_POINT_WAN_INGRESS = 3;
+  OBSERVATION_POINT_WAN_EGRESS = 4;
+  OBSERVATION_POINT_CGROUP_INGRESS = 5;
+  OBSERVATION_POINT_CGROUP_EGRESS = 6;
+}
+
+enum TrafficDirection {
+  TRAFFIC_DIRECTION_UNSPECIFIED = 0;
+  TRAFFIC_DIRECTION_UPLOAD = 1;
+  TRAFFIC_DIRECTION_DOWNLOAD = 2;
+  TRAFFIC_DIRECTION_INGRESS = 3;
+  TRAFFIC_DIRECTION_EGRESS = 4;
+}
+
+enum ByteBasis {
+  BYTE_BASIS_UNSPECIFIED = 0;
+  BYTE_BASIS_L2_NO_FCS = 1;
+  BYTE_BASIS_L3_IP = 2;
+  BYTE_BASIS_L4_PAYLOAD = 3;
+}
+
+message AgentControl {
+  oneof body {
+    HelloReq hello = 1;
+    ConfigAck config_ack = 2;
+    NodeStatusReport status_report = 3;
+    ControlPing ping = 4;
+    LeaseAck lease_ack = 5;
+  }
+}
+
+message HubControl {
+  oneof body {
+    HelloAck hello_ack = 1;
+    ConfigPush config_push = 2;
+    BoostLeaseUpdate lease_update = 3;
+    BoostLeaseRelease lease_release = 4;
+    ControlPong pong = 5;
+    ErrorNotice error = 6;
+  }
+}
+
+message ModuleCapability {
+  string module_id = 1;
+  ModuleState state = 2;
+  uint32 min_interval_ms = 3;
+  bool supports_details = 4;
+  string reason = 5;
+}
+
+message HelloReq {
+  string node_id = 1;
+  bytes session_id = 2; // 16-byte process session id
+  uint32 protocol_version = 3;
+  string agent_version = 4;
+  repeated ModuleCapability capabilities = 5;
+  uint64 config_version = 6;
+  uint64 last_assigned_seq = 7;
+  uint64 local_first_seq = 8;
+  uint64 local_last_seq = 9;
+  uint32 max_in_flight_batches = 10;
+  uint64 max_in_flight_bytes = 11;
+  string hostname = 12;
+  string kernel_release = 13;
+  string arch = 14;
+}
+
+message HelloAck {
+  string conn_id = 1;
+  uint64 acked_seq = 2;
+  uint32 negotiated_in_flight_batches = 3;
+  uint64 negotiated_in_flight_bytes = 4;
+  uint32 protocol_version = 5;
+  int64 server_time_ms = 6;
+  bool resync_required = 7;
+}
+
+message ErrorNotice {
+  ErrorCode code = 1;
+  string message = 2;
+  uint32 min_supported_protocol_version = 3;
+  uint32 max_supported_protocol_version = 4;
+}
+
+message ControlPing {
+  uint64 id = 1;
+  int64 sent_ns = 2;
+}
+
+message ControlPong {
+  uint64 id = 1;
+  int64 sent_ns = 2;
+  int64 server_ns = 3;
+}
+
+message ModuleConfig {
+  string module_id = 1;
+  bool enabled = 2;
+  uint32 interval_ms = 3;
+  uint32 topology_every_n = 4;
+  bool details_allowed = 5;
+}
+
+message ConfigPush {
+  uint64 version = 1;
+  repeated ModuleConfig modules = 2;
+}
+
+message ConfigAck {
+  uint64 version = 1;
+  ConfigAckStatus status = 2;
+  repeated ModuleConfig effective_modules = 3;
+  string reason = 4;
+}
+
+message BoostLease {
+  string lease_id = 1;
+  string module_id = 2;
+  uint32 interval_ms = 3;
+  uint32 ttl_ms = 4;
+  bool include_details = 5;
+}
+
+message BoostLeaseUpdate {
+  BoostLease lease = 1;
+}
+
+message BoostLeaseRelease {
+  string lease_id = 1;
+}
+
+message LeaseAck {
+  string lease_id = 1;
+  bool accepted = 2;
+  uint32 effective_interval_ms = 3;
+  uint32 effective_ttl_ms = 4;
+  bool effective_include_details = 5;
+  string reason = 6;
+}
+
+message ModuleStatus {
+  string module_id = 1;
+  ModuleState state = 2;
+  CoverageState coverage = 3;
+  uint32 active_interval_ms = 4;
+  uint64 samples_emitted = 5;
+  uint64 errors = 6;
+  uint64 drops = 7;
+  uint64 kernel_ring_drops = 8;
+  uint64 map_entries_used = 9;
+  uint64 map_entries_max = 10;
+  uint64 map_evictions = 11;
+  string reason = 12;
+}
+
+message BufferStats {
+  uint64 buffered_batches = 1;
+  uint64 buffered_bytes = 2;
+  uint64 in_flight_batches = 3;
+  uint64 oldest_batch_age_ms = 4;
+  uint64 evicted_batches = 5;
+  uint64 dropped_oversize_samples = 6;
+}
+
+message NodeStatusReport {
+  int64 reported_at_ms = 1;
+  uint64 config_version = 2;
+  repeated ModuleStatus modules = 3;
+  BufferStats buffer = 4;
+  uint64 active_leases = 5;
+}
+
+message TelemetryFrame {
+  bytes session_id = 1;
+  oneof body {
+    MetricBatchFrame batch = 2;
+    SequenceGap gap = 3;
+  }
+  // Tag 4 reserved from Phase 0 flat payload field.
+  reserved 4;
+}
+
+message MetricBatchFrame {
+  uint64 seq = 1;
+  MetricBatch batch = 2;
+}
+
+message SequenceGap {
+  uint64 first_seq = 1;
+  uint64 last_seq = 2; // closed interval [first_seq, last_seq]
+  string reason = 3;
+}
+
+message MetricAck {
+  bytes session_id = 1;
+  uint64 acked_seq = 2;
+}
+
+message MetricBatch {
+  int64 created_at_ms = 1;
+  repeated MetricSample samples = 2;
+  repeated TopologySnapshot topologies = 3;
+}
+
+message Label {
+  string key = 1;
+  string value = 2;
+}
+
+message RateValue {
+  double value_per_sec = 1;
+  uint64 delta = 2;
+  double peak_per_sec = 3;
+}
+
+message RatioValue {
+  uint64 numerator = 1;
+  uint64 denominator = 2;
+  // Omitted when denominator == 0 (no data, distinct from real 0 ppm).
+  optional uint32 loss_ppm = 3;
+}
+
+message StateValue {
+  string current_state = 1;
+  uint64 restart_count = 2;
+  int64 state_since_ms = 3;
+}
+
+message TrafficDelta {
+  TrafficSource source = 1;
+  ObservationPoint observation_point = 2;
+  TrafficDirection direction = 3;
+  ByteBasis byte_basis = 4;
+  bytes client_ip = 5; // 4 (IPv4) or 16 (IPv6) bytes, or empty if N/A
+  bytes client_mac = 6; // 6 bytes, or empty if unknown
+  optional uint32 fwmark = 7;
+  optional uint32 ctmark = 8;
+  string cgroup_path = 9;
+  string domain = 10;
+  uint64 bytes_delta = 11;
+  uint64 packets_delta = 12;
+  string iface = 13;
+  bool vlan_tagged = 14;
+}
+
+message MetricSample {
+  int64 collected_at_ms = 1;
+  string metric_id = 2;
+  MetricUnit unit = 3;
+  MetricKind kind = 4;
+  repeated Label labels = 5;
+  optional uint64 covered_duration_ms = 6;
+  DataQuality quality = 7;
+  CoverageState coverage = 8;
+  // When quality == DATA_QUALITY_NO_DATA, value must be unset.
+  // Real zero sets quality == DATA_QUALITY_OK and an explicit zero value.
+  oneof value {
+    double gauge_value = 9;
+    uint64 counter_delta = 10;
+    RateValue rate_value = 11;
+    RatioValue ratio_value = 12;
+    int64 temp_millicelsius = 13;
+    StateValue state_value = 14;
+    TrafficDelta traffic_delta = 15;
+  }
+}
+
+message RouteEntry {
+  bytes dst_ip = 1; // 4 or 16 bytes
+  uint32 prefix_len = 2;
+  bytes gateway_ip = 3; // 0, 4, or 16 bytes
+  string out_iface = 4;
+  uint32 metric = 5;
+  uint32 table_id = 6;
+}
+
+message NeighborEntry {
+  bytes ip = 1; // 4 or 16 bytes
+  bytes mac = 2; // 0 or 6 bytes
+  string iface = 3;
+  uint32 state = 4;
+}
+
+message WireGuardPeer {
+  bytes public_key = 1; // 32 bytes
+  bytes endpoint_ip = 2; // 0, 4, or 16 bytes
+  uint32 endpoint_port = 3;
+  int64 latest_handshake_sec = 4;
+  uint64 rx_bytes = 5;
+  uint64 tx_bytes = 6;
+}
+
+message TopologySnapshot {
+  int64 collected_at_ms = 1;
+  string iface = 2;
+  repeated RouteEntry routes = 3;
+  repeated NeighborEntry neighbors = 4;
+  repeated WireGuardPeer wg_peers = 5;
+}
+
+message FlowEntry {
+  bytes src_ip = 1; // 4 or 16 bytes
+  bytes dst_ip = 2; // 4 or 16 bytes
+  uint32 src_port = 3;
+  uint32 dst_port = 4;
+  uint32 proto = 5;
+  bytes nat_src_ip = 6; // 0, 4, or 16 bytes
+  bytes nat_dst_ip = 7; // 0, 4, or 16 bytes
+  uint32 nat_src_port = 8;
+  uint32 nat_dst_port = 9;
+  string tcp_state = 10;
+  optional uint32 fwmark = 11;
+  optional uint32 ctmark = 12;
+  uint64 packets_orig = 13;
+  uint64 packets_reply = 14;
+  bool acct_available = 15;
+  uint64 bytes_orig = 16;
+  uint64 bytes_reply = 17;
+}
+
+message TcpStateCount {
+  string state = 1;
+  uint32 count = 2;
+}
+
+message ClientActiveFlows {
+  bytes client_ip = 1; // 4 or 16 bytes
+  uint32 active_flows = 2;
+  bool truncated = 3;
+}
+
+message FlowSnapshot {
+  bytes session_id = 1;
+  uint64 snapshot_id = 2;
+  int64 collected_at_ms = 3;
+  CoverageState aggregation_coverage = 4;
+  bool display_truncated = 5;
+  bool scan_incomplete = 6;
+  string filter_scope = 7;
+  uint32 total_scanned = 8;
+  repeated FlowEntry entries = 9;
+  repeated TcpStateCount tcp_state_counts = 10;
+  repeated ClientActiveFlows client_active_flows = 11;
+}
+
+message FlowStreamAck {
+  uint64 received_snapshots = 1;
+  uint64 received_bytes = 2;
 }

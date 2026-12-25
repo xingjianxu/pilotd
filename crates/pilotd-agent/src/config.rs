@@ -231,6 +231,8 @@ impl Default for LimitsConfig {
 #[serde(deny_unknown_fields)]
 pub struct CollectorSection {
     #[serde(default)]
+    pub enable_all_by_default: bool,
+    #[serde(default)]
     pub default_interval_ms: Option<u32>,
     #[serde(default)]
     pub systemd_units: Vec<String>,

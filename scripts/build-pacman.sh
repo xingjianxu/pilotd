@@ -11,13 +11,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/env.sh
 source "$SCRIPT_DIR/lib/env.sh"
 
-PKG_DIR="$PILOTD_REPO_ROOT/packaging/archlinux"
+PKG_SOURCE_DIR="packaging/archlinux"
 OUT_DIR="${PILOTD_PKG_OUT_DIR:-$PILOTD_DEV_ROOT/packages/archlinux}"
 STAGE_DIR="$PILOTD_BUILD_DIR/pacman/stage"
 PACMAN_CACHE_DIR="${PILOTD_PACMAN_CACHE_DIR:-$PILOTD_CACHE_DIR/pacman}"
 REF="HEAD"
 PKGVER=""
-PKGREL="1"
+PKGREL=""
 SOURCE_ONLY=0
 NO_CHECK=0
 SYNCDEPS=0
@@ -85,7 +85,7 @@ Options:
   --stage-dir <dir>      Isolated staging directory for tarball and PKGBUILD
   --ref <git-ref>        Git ref to archive (default: HEAD)
   --pkgver <ver>         Override pkgver (default: Cargo.toml workspace version)
-  --pkgrel <rel>         Override pkgrel (default: 1)
+  --pkgrel <rel>         Override pkgrel (default: packaging/archlinux/PKGBUILD)
   --source-only          Generate staged source archive, PKGBUILD, and real checksums only
   --no-check             Pass --nocheck to makepkg
   --syncdeps             Pass --syncdeps to native makepkg (ignored in container mode)
@@ -104,8 +104,10 @@ EOF
   shift
 done
 
+COMMIT_SHA="$(git -C "$PILOTD_REPO_ROOT" rev-parse --verify "${REF}^{commit}")"
 if [[ -z "$PKGVER" ]]; then
-  PKGVER="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' "$PILOTD_REPO_ROOT/Cargo.toml" | head -n 1)"
+  PKGVER="$(git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:Cargo.toml" |
+    sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' | head -n 1)"
 fi
 if [[ -z "$PKGVER" ]]; then
   echo "error: could not determine workspace version from Cargo.toml" >&2
@@ -114,6 +116,10 @@ fi
 if [[ ! "$PKGVER" =~ ^[A-Za-z0-9._]+$ ]]; then
   echo "error: invalid Arch pkgver: $PKGVER" >&2
   exit 1
+fi
+if [[ -z "$PKGREL" ]]; then
+  PKGREL="$(git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:$PKG_SOURCE_DIR/PKGBUILD" |
+    sed -n 's/^pkgrel=//p')"
 fi
 if [[ ! "$PKGREL" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "error: invalid Arch pkgrel: $PKGREL" >&2
@@ -124,7 +130,6 @@ if [[ -n "$CONTAINER_ENGINE" && "$CONTAINER_ENGINE" != "podman" && "$CONTAINER_E
   exit 2
 fi
 
-COMMIT_SHA="$(git -C "$PILOTD_REPO_ROOT" rev-parse --verify "${REF}^{commit}")"
 SOURCE_EPOCH="$(git -C "$PILOTD_REPO_ROOT" show -s --format=%ct "$COMMIT_SHA")"
 BUILD_TIME="$(date -u -d "@$SOURCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -150,7 +155,7 @@ for f in \
   pilotd-agent.sysusers \
   pilotd-hub.tmpfiles \
   pilotd-agent.tmpfiles; do
-  cp "$PKG_DIR/$f" "$STAGE_DIR/$f"
+  git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:$PKG_SOURCE_DIR/$f" > "$STAGE_DIR/$f"
 done
 
 sum_tar="$(sha256sum "$STAGE_DIR/$TARBALL" | awk '{print $1}')"

@@ -39,8 +39,8 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 
 - `--out-dir <dir>`：指定输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`）
 - `--stage-dir <dir>`：指定源码归档与暂存 `PKGBUILD` 目录（默认 `/data/pilotd/dev/tmp/<task>/build/pacman/stage`）
-- `--pkgver <ver>` / `--pkgrel <rel>`：覆盖版本号或修订号（默认读取 `Cargo.toml` 的 `[workspace.package].version`）
-- `--ref <git-ref>`：指定要归档打包的 Git 提交（默认 `HEAD`）
+- `--pkgver <ver>` / `--pkgrel <rel>`：覆盖版本号或修订号，默认分别读取 `Cargo.toml` 的工作区版本和 `PKGBUILD` 的 `pkgrel`
+- `--ref <git-ref>`：指定打包所用的源码、配方和默认版本号对应的 Git 提交（默认 `HEAD`）
 - `--source-only`：仅在隔离暂存目录生成源码归档、真实 `sha256sums` 的 `PKGBUILD`、`build.env` 及配套文件
 - `--container` / `--engine <podman|docker>` / `--image <ref>`：显式指定容器构建方式与镜像
 - `--keep-old`：保留输出目录中的旧版本 `.pkg.tar.*`
@@ -86,7 +86,11 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 
 1. 编辑 `/etc/pilotd/agent.toml`（设置 `node_id` 及 Hub 连接方式：本机 UDS 或远端 TLS）。
 2. 写入节点 Token 到 `/etc/pilotd/agent.token`（建议权限 `0640 root:pilotd-agent`）。
-3. 默认 `basic` 模式不授予额外 Capabilities；如需增强能力，可参考 `/usr/share/doc/pilotd-agent/systemd/` 下的示例复制到 `/etc/systemd/system/pilotd-agent.service.d/`。
+3. 包内配置通过 `collector.enable_all_by_default = true` 默认请求运行 `sys`、`net_if`、`conntrack`、`probe`、`ebpf_net`、`lan_clients` 和 `domain_attr`。已有有效快照中的模块设置优先。Hub 显示 Agent 上报的实际状态。
+   - Conntrack 基础统计取决于内核数据源。连接明细还需要本机授权、系统权限和获准订阅。
+   - 主动探测需要在 `policy.probe_targets` 配置获准目标。原始 ICMP 另需 `CAP_NET_RAW`。
+   - eBPF 计量需要启用 eBPF 特性的 Agent、字节码、本机授权、权限和观测点。默认 Arch 构建提供基础 Agent。LAN 流量和域名归属依赖可用的观测数据。域名分析及 DHCP 租约读取分别需要本机授权。
+   - 默认服务使用 `basic` 权限。需要额外权限时，可从 `/usr/share/doc/pilotd-agent/systemd/` 选择对应示例放入 `/etc/systemd/system/pilotd-agent.service.d/`。
 4. 校验配置并启动：
    ```bash
    sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml

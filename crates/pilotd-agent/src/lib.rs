@@ -330,6 +330,7 @@ pub async fn run_with_shutdown(
         policy: cfg.policy.clone(),
         state_dir: cfg.node.state_dir.clone(),
         default_interval_ms,
+        enable_all_by_default: cfg.collector.enable_all_by_default,
         systemd_units: cfg.collector.systemd_units.clone(),
         ..SchedulerConfig::default()
     };

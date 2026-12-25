@@ -104,6 +104,7 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
+| `enable_all_by_default` | bool | `false`，Arch 包配置设为 `true` | 对有效快照中未记录的模块请求启用，仍须通过本机策略和能力检查 |
 | `default_interval_ms` | u32 \| none | 按档位推导（`basic` `15000` / 其他 `5000`） | 实际生效不低于 `max(limits.min_interval_ms, 1000)` |
 | `systemd_units` | string[] | `[]` | 需观测状态与重启次数的 systemd 服务单元列表 |
 | `dbus_socket` | path \| none | `"/run/dbus/system_bus_socket"` | 可选 D-Bus 套接字路径 |

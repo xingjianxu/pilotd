@@ -20,12 +20,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::collector::{
-    Collector, ConntrackCollector, EbpfNetCollector, LanClientsCollector, NetIfCollector,
-    ProbeCollector, SysCollector,
+    Collector, ConntrackCollector, DomainAttrCollector, EbpfNetCollector, LanClientsCollector,
+    NetIfCollector, ProbeCollector, SysCollector,
 };
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
 use crate::source::conntrack::SysfsCtnetlinkStatsSource;
+use crate::source::domain_attr::new_shared_domain_obs_queue;
 use crate::source::ebpf::{default_tc_backend, TcAttachPlan};
 use crate::source::ebpf_cgroup::{default_cgroup_backend, CgroupAttachPlan};
 use crate::source::lan_clients::new_shared_lan_obs_queue;
@@ -235,6 +236,14 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         lan_scope,
         lan_obs_queue,
     );
+    let domain_obs_available = cfg.policy.allow_ebpf_tc && !cfg.ebpf.tc_lan_ifaces.is_empty();
+    let domain_attr_collector = DomainAttrCollector::new(
+        cfg.node.node_id.clone(),
+        interval,
+        cfg.policy.allow_domain_tracking,
+        domain_obs_available,
+        new_shared_domain_obs_queue(),
+    );
     vec![
         Box::new(SysCollector::new(interval)),
         Box::new(NetIfCollector::new(interval)),
@@ -246,6 +255,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         )),
         Box::new(ebpf_collector),
         Box::new(lan_clients_collector),
+        Box::new(domain_attr_collector),
     ]
 }
 

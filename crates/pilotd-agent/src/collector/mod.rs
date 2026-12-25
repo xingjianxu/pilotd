@@ -1,4 +1,5 @@
 pub mod conntrack;
+pub mod domain_attr;
 pub mod ebpf_net;
 pub mod lan_clients;
 pub mod mock_flow;
@@ -17,6 +18,7 @@ use thiserror::Error;
 use crate::source::SystemSources;
 
 pub use conntrack::ConntrackCollector;
+pub use domain_attr::DomainAttrCollector;
 pub use ebpf_net::EbpfNetCollector;
 pub use lan_clients::LanClientsCollector;
 pub use net_if::NetIfCollector;
@@ -76,6 +78,9 @@ pub mod metrics {
 
     pub const LAN_CLIENTS_UPLOAD_BYTES_DELTA: &str = "lan_clients.upload_bytes_delta";
     pub const LAN_CLIENTS_DOWNLOAD_BYTES_DELTA: &str = "lan_clients.download_bytes_delta";
+
+    pub const DOMAIN_ATTR_TRAFFIC_BYTES_DELTA: &str = "domain_attr.traffic_bytes_delta";
+    pub const DOMAIN_ATTR_ATTRIBUTION_COVERAGE: &str = "domain_attr.attribution_coverage";
 }
 
 #[derive(Debug, Error)]

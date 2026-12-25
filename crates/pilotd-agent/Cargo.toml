@@ -4,9 +4,15 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+ebpf = ["dep:aya"]
+
 [dependencies]
+aya = { workspace = true, optional = true }
 hyper-util.workspace = true
 libc.workspace = true
+pilotd-ebpf-common.workspace = true
 pilotd-proto.workspace = true
 prost.workspace = true
 rand.workspace = true

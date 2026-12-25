@@ -13,6 +13,12 @@ EBPF_TARGET_DIR="${PILOTD_EBPF_TARGET_DIR:-$PILOTD_BUILD_DIR/ebpf-target}"
 mkdir -p "$EBPF_TARGET_DIR"
 
 if ! command -v bpf-linker >/dev/null 2>&1; then
+  _nix_bpf_linker="$(ls -1 /nix/store/*-bpf-linker-*/bin/bpf-linker 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$_nix_bpf_linker" ]]; then
+    export PATH="$(dirname "$_nix_bpf_linker"):$PATH"
+  fi
+fi
+if ! command -v bpf-linker >/dev/null 2>&1; then
   echo "error: bpf-linker not found in PATH; install bpf-linker for optional eBPF builds" >&2
   exit 1
 fi

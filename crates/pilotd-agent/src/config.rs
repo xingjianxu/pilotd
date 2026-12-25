@@ -30,6 +30,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub probe: ProbeConfig,
     #[serde(default)]
+    pub ebpf: EbpfConfig,
+    #[serde(default)]
     pub collector: CollectorSection,
     #[serde(default)]
     pub transport: TransportBufferConfig,
@@ -72,6 +74,44 @@ fn default_probe_count_per_cycle() -> u32 {
 }
 fn default_probe_max_targets() -> usize {
     16
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EbpfConfig {
+    #[serde(default)]
+    pub obj_path: Option<PathBuf>,
+    #[serde(default)]
+    pub tc_lan_ifaces: Vec<String>,
+    #[serde(default)]
+    pub tc_wan_ifaces: Vec<String>,
+    #[serde(default = "default_ebpf_max_map_entries")]
+    pub max_map_entries: u32,
+    #[serde(default = "default_ebpf_max_map_bytes")]
+    pub max_map_bytes: u64,
+    #[serde(default)]
+    pub software_offload_active: Option<bool>,
+}
+
+impl Default for EbpfConfig {
+    fn default() -> Self {
+        Self {
+            obj_path: None,
+            tc_lan_ifaces: Vec::new(),
+            tc_wan_ifaces: Vec::new(),
+            max_map_entries: default_ebpf_max_map_entries(),
+            max_map_bytes: default_ebpf_max_map_bytes(),
+            software_offload_active: None,
+        }
+    }
+}
+
+fn default_ebpf_max_map_entries() -> u32 {
+    pilotd_ebpf_common::MAX_FLOW_KEYS
+}
+
+fn default_ebpf_max_map_bytes() -> u64 {
+    16 * 1024 * 1024
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -516,6 +556,11 @@ impl AgentConfig {
         if self.limits.max_flow_entries == 0 {
             return Err(ConfigError::Invalid(
                 "limits.max_flow_entries must be > 0".into(),
+            ));
+        }
+        if self.ebpf.max_map_entries == 0 || self.ebpf.max_map_bytes < 64 * 1024 {
+            return Err(ConfigError::Invalid(
+                "ebpf.max_map_entries must be > 0 and ebpf.max_map_bytes >= 65536".into(),
             ));
         }
         if self.probe.max_concurrency == 0 || self.probe.max_concurrency > 32 {

@@ -162,6 +162,18 @@ pub struct ModuleHealthDto {
     pub errors: u64,
     #[ts(type = "number")]
     pub drops: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub kernel_ring_drops: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub map_entries_used: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub map_entries_max: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub map_evictions: u64,
     pub reason: String,
 }
 

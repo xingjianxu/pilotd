@@ -548,6 +548,10 @@ pub fn build_node_view(
                 samples_emitted: m.samples_emitted,
                 errors: m.errors,
                 drops: m.drops,
+                kernel_ring_drops: m.kernel_ring_drops,
+                map_entries_used: m.map_entries_used,
+                map_entries_max: m.map_entries_max,
+                map_evictions: m.map_evictions,
                 reason: m.reason.clone(),
             })
             .collect()
@@ -563,6 +567,10 @@ pub fn build_node_view(
                 samples_emitted: 0,
                 errors: 0,
                 drops: 0,
+                kernel_ring_drops: 0,
+                map_entries_used: 0,
+                map_entries_max: 0,
+                map_evictions: 0,
                 reason: c.reason.clone(),
             })
             .collect()

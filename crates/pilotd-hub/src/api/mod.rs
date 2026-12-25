@@ -441,6 +441,10 @@ fn build_node_config_detail(state: &WebState, node_id: &str) -> NodeConfigDetail
                 samples_emitted: m.samples_emitted,
                 errors: m.errors,
                 drops: m.drops,
+                kernel_ring_drops: m.kernel_ring_drops,
+                map_entries_used: m.map_entries_used,
+                map_entries_max: m.map_entries_max,
+                map_evictions: m.map_evictions,
                 reason: m.reason,
             })
             .collect();

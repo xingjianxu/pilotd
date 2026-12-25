@@ -1070,6 +1070,10 @@ fn spawn_module_worker(
                                 .samples_emitted
                                 .saturating_add(sample_count.saturating_sub(dropped));
                             entry.status.drops = entry.status.drops.saturating_add(dropped);
+                            entry.status.map_entries_used = output.map_entries_used;
+                            entry.status.map_entries_max = output.map_entries_max;
+                            entry.status.map_evictions = output.map_evictions;
+                            entry.status.kernel_ring_drops = output.kernel_ring_drops;
                             entry.status.reason = output.reason;
                         }
                     }

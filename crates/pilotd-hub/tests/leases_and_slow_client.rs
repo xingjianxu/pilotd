@@ -160,6 +160,10 @@ impl Collector for SlowCollector {
             state: ModuleState::Ok,
             coverage: CoverageState::Full,
             reason: String::new(),
+            map_entries_used: 0,
+            map_entries_max: 0,
+            map_evictions: 0,
+            kernel_ring_drops: 0,
         })
     }
 
@@ -401,6 +405,7 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
             http2_keepalive_timeout_secs: 45,
         },
         probe: Default::default(),
+        ebpf: Default::default(),
         policy: PolicyConfig {
             allow_conntrack_details: true,
             ..PolicyConfig::default()

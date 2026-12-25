@@ -463,6 +463,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
         policy: PolicyConfig::default(),
         limits: LimitsConfig::default(),
         probe: Default::default(),
+        ebpf: Default::default(),
         collector: CollectorSection::default(),
         transport: TransportBufferConfig {
             flush_window_ms: 20,

@@ -1,4 +1,5 @@
 pub mod conntrack;
+pub mod ebpf_net;
 pub mod mock_flow;
 pub mod net_if;
 pub mod probe;
@@ -15,6 +16,7 @@ use thiserror::Error;
 use crate::source::SystemSources;
 
 pub use conntrack::ConntrackCollector;
+pub use ebpf_net::EbpfNetCollector;
 pub use net_if::NetIfCollector;
 pub use probe::ProbeCollector;
 pub use sys::SysCollector;
@@ -61,6 +63,13 @@ pub mod metrics {
     pub const CONNTRACK_INSERT_FAILED: &str = "conntrack.insert_failed";
     pub const CONNTRACK_DROP: &str = "conntrack.drop";
     pub const CONNTRACK_EARLY_DROP: &str = "conntrack.early_drop";
+
+    pub const EBPF_TC_TRAFFIC_BYTES: &str = "ebpf.tc.traffic_bytes";
+    pub const EBPF_MAP_ENTRIES_USED: &str = "ebpf.map.entries_used";
+    pub const EBPF_MAP_ENTRIES_MAX: &str = "ebpf.map.entries_max";
+    pub const EBPF_MAP_INSERT_FAILED: &str = "ebpf.map.insert_failed";
+    pub const EBPF_MAP_EVICTIONS: &str = "ebpf.map.evictions";
+    pub const EBPF_COUNTER_RESETS: &str = "ebpf.counter_resets";
 }
 
 #[derive(Debug, Error)]
@@ -112,6 +121,10 @@ pub struct CollectOutput {
     pub state: ModuleState,
     pub coverage: CoverageState,
     pub reason: String,
+    pub map_entries_used: u64,
+    pub map_entries_max: u64,
+    pub map_evictions: u64,
+    pub kernel_ring_drops: u64,
 }
 
 impl CollectOutput {
@@ -122,6 +135,10 @@ impl CollectOutput {
             state: ModuleState::Ok,
             coverage: CoverageState::Full,
             reason: String::new(),
+            map_entries_used: 0,
+            map_entries_max: 0,
+            map_evictions: 0,
+            kernel_ring_drops: 0,
         }
     }
 
@@ -132,11 +149,29 @@ impl CollectOutput {
             state: ModuleState::Degraded,
             coverage: CoverageState::Partial,
             reason,
+            map_entries_used: 0,
+            map_entries_max: 0,
+            map_evictions: 0,
+            kernel_ring_drops: 0,
         }
     }
 
     pub fn with_topologies(mut self, topologies: Vec<TopologySnapshot>) -> Self {
         self.topologies = topologies;
+        self
+    }
+
+    pub fn with_map_stats(
+        mut self,
+        entries_used: u64,
+        entries_max: u64,
+        evictions: u64,
+        kernel_ring_drops: u64,
+    ) -> Self {
+        self.map_entries_used = entries_used;
+        self.map_entries_max = entries_max;
+        self.map_evictions = evictions;
+        self.kernel_ring_drops = kernel_ring_drops;
         self
     }
 }

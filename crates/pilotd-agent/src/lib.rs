@@ -20,11 +20,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::collector::{
-    Collector, ConntrackCollector, NetIfCollector, ProbeCollector, SysCollector,
+    Collector, ConntrackCollector, EbpfNetCollector, NetIfCollector, ProbeCollector, SysCollector,
 };
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
 use crate::source::conntrack::SysfsCtnetlinkStatsSource;
+use crate::source::ebpf::{default_tc_backend, TcAttachPlan};
 use crate::source::probe::ProbeBudget;
 use crate::source::SystemSources;
 use crate::transport::{TransportRunner, TransportStatus};
@@ -191,6 +192,13 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
     let ct_interval = interval.max(15_000);
     let ct_source =
         std::sync::Arc::new(SysfsCtnetlinkStatsSource::from_proc_root(&cfg.proc_root()));
+    let tc_plan = TcAttachPlan {
+        obj_path: cfg.ebpf.obj_path.clone(),
+        lan_ifaces: cfg.ebpf.tc_lan_ifaces.clone(),
+        wan_ifaces: cfg.ebpf.tc_wan_ifaces.clone(),
+        max_map_entries: cfg.ebpf.max_map_entries,
+        max_map_bytes: cfg.ebpf.max_map_bytes,
+    };
     vec![
         Box::new(SysCollector::new(interval)),
         Box::new(NetIfCollector::new(interval)),
@@ -199,6 +207,13 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
             interval,
             cfg.policy.probe_targets.clone(),
             probe_budget,
+        )),
+        Box::new(EbpfNetCollector::new(
+            interval,
+            cfg.policy.allow_ebpf_tc,
+            tc_plan,
+            cfg.ebpf.software_offload_active,
+            default_tc_backend(),
         )),
     ]
 }

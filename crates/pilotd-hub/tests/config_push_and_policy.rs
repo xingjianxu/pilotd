@@ -146,6 +146,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
         },
         policy: PolicyConfig::default(),
         probe: Default::default(),
+        ebpf: Default::default(),
         limits: LimitsConfig {
             min_interval_ms: 4_000,
             max_boost_ttl_secs: 60,

@@ -352,6 +352,24 @@ pub struct NodeProbesResponseDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TrafficSourceBucketDto {
+    pub source: String,
+    pub obs: String,
+    pub target: String,
+    pub ip_version: String,
+    pub policy: String,
+    pub latest_bytes_delta: MetricDatumDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeTrafficSummaryDto {
+    pub node_id: String,
+    pub note: String,
+    pub tc_observations: Vec<TrafficSourceBucketDto>,
+    pub cgroup_services: Vec<TrafficSourceBucketDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConntrackSummaryDto {
     pub node_id: String,
     pub count: MetricDatumDto,
@@ -708,6 +726,8 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeTopologyDto::export_all_to(out_dir)?;
     ProbeTargetSummaryDto::export_all_to(out_dir)?;
     NodeProbesResponseDto::export_all_to(out_dir)?;
+    TrafficSourceBucketDto::export_all_to(out_dir)?;
+    NodeTrafficSummaryDto::export_all_to(out_dir)?;
     ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;

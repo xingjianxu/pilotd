@@ -2,12 +2,13 @@
 #![no_main]
 
 use aya_ebpf::bindings::TC_ACT_OK;
-use aya_ebpf::macros::{classifier, map};
+use aya_ebpf::macros::{cgroup_skb, classifier, map};
 use aya_ebpf::maps::{PerCpuArray, PerCpuHashMap};
-use aya_ebpf::programs::TcContext;
+use aya_ebpf::programs::{SkBuffContext, TcContext};
 use pilotd_ebpf_common::{
-    FlowKey, FlowStats, TcMetaStats, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS,
-    HOOK_WAN_INGRESS, MAX_FLOW_KEYS,
+    CgroupFlowKey, CgroupMetaStats, FlowKey, FlowStats, TcMetaStats, HOOK_CGROUP_EGRESS,
+    HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS, HOOK_WAN_INGRESS,
+    MAX_CGROUP_KEYS, MAX_FLOW_KEYS,
 };
 
 #[map]
@@ -16,6 +17,16 @@ static FLOW_MAP: PerCpuHashMap<FlowKey, FlowStats> =
 
 #[map]
 static TC_META: PerCpuArray<TcMetaStats> = PerCpuArray::with_max_entries(1, 0);
+
+#[map]
+static CGROUP_FLOW_MAP: PerCpuHashMap<CgroupFlowKey, FlowStats> =
+    PerCpuHashMap::with_max_entries(MAX_CGROUP_KEYS, 0);
+
+#[map]
+static CGROUP_META: PerCpuArray<CgroupMetaStats> = PerCpuArray::with_max_entries(1, 0);
+
+#[no_mangle]
+static PILOTD_CGROUP_ID: u64 = 0;
 
 const ETH_HLEN: usize = 14;
 const ETH_P_IP: u16 = 0x0800;
@@ -148,6 +159,76 @@ pub fn pilotd_tc_wan_ingress(ctx: TcContext) -> i32 {
 pub fn pilotd_tc_wan_egress(ctx: TcContext) -> i32 {
     let _ = account(&ctx, HOOK_WAN_EGRESS);
     TC_ACT_OK
+}
+
+#[inline(always)]
+fn bump_cg_meta(field: u8) {
+    if let Some(meta) = CGROUP_META.get_ptr_mut(0) {
+        unsafe {
+            match field {
+                0 => (*meta).insert_failed += 1,
+                1 => (*meta).parse_errors += 1,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn account_cgroup(ctx: &SkBuffContext, direction: u8) -> Result<(), ()> {
+    let first: u8 = ctx.load(0).map_err(|_| {
+        bump_cg_meta(1);
+    })?;
+    let ip_version = first >> 4;
+    let proto: u8 = match ip_version {
+        4 => ctx.load(9).map_err(|_| {
+            bump_cg_meta(1);
+        })?,
+        6 => ctx.load(6).map_err(|_| {
+            bump_cg_meta(1);
+        })?,
+        _ => return Ok(()),
+    };
+    let cgroup_id = unsafe { core::ptr::read_volatile(&PILOTD_CGROUP_ID) };
+    let key = CgroupFlowKey {
+        cgroup_id,
+        direction,
+        ip_version,
+        proto,
+        _pad: [0u8; 5],
+    };
+    let pkt_len = ctx.len() as u64;
+    if let Some(stats) = CGROUP_FLOW_MAP.get_ptr_mut(&key) {
+        unsafe {
+            (*stats).packets += 1;
+            (*stats).bytes += pkt_len;
+        }
+    } else if CGROUP_FLOW_MAP
+        .insert(
+            &key,
+            &FlowStats {
+                packets: 1,
+                bytes: pkt_len,
+            },
+            0,
+        )
+        .is_err()
+    {
+        bump_cg_meta(0);
+    }
+    Ok(())
+}
+
+#[cgroup_skb]
+pub fn pilotd_cgroup_ingress(ctx: SkBuffContext) -> i32 {
+    let _ = account_cgroup(&ctx, HOOK_CGROUP_INGRESS);
+    1
+}
+
+#[cgroup_skb]
+pub fn pilotd_cgroup_egress(ctx: SkBuffContext) -> i32 {
+    let _ = account_cgroup(&ctx, HOOK_CGROUP_EGRESS);
+    1
 }
 
 #[cfg(not(test))]

@@ -1,6 +1,9 @@
 use std::time::Instant;
 
-use pilotd_ebpf_common::{HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS, HOOK_WAN_INGRESS};
+use pilotd_ebpf_common::{
+    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS,
+    HOOK_WAN_INGRESS,
+};
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
     ByteBasis, CoverageState, DataQuality, MetricKind, MetricUnit, ModuleCapability, ModuleState,
@@ -14,6 +17,9 @@ use crate::collector::{
 use crate::source::ebpf::{
     btf_available, has_tc_capabilities, read_possible_cpus, EbpfMapBudget, FlowDeltaEngine,
     TcAttachPlan, TcAttachmentBackend, CAP_BPF_BIT, CAP_NET_ADMIN_BIT,
+};
+use crate::source::ebpf_cgroup::{
+    CgroupAttachPlan, CgroupAttachmentBackend, CgroupDeltaEngine, UnavailableCgroupBackend,
 };
 use crate::source::SourceError;
 
@@ -39,6 +45,16 @@ fn obs_and_dir(hook_id: u8) -> (ObservationPoint, TrafficDirection, &'static str
             TrafficDirection::Egress,
             "wan_egress",
         ),
+        HOOK_CGROUP_INGRESS => (
+            ObservationPoint::CgroupIngress,
+            TrafficDirection::Ingress,
+            "cgroup_ingress",
+        ),
+        HOOK_CGROUP_EGRESS => (
+            ObservationPoint::CgroupEgress,
+            TrafficDirection::Egress,
+            "cgroup_egress",
+        ),
         _ => (
             ObservationPoint::Unspecified,
             TrafficDirection::Unspecified,
@@ -50,16 +66,23 @@ fn obs_and_dir(hook_id: u8) -> (ObservationPoint, TrafficDirection, &'static str
 pub struct EbpfNetCollector {
     default_interval_ms: u32,
     allow_ebpf_tc: bool,
+    allow_ebpf_cgroup: bool,
     enabled: bool,
     plan: TcAttachPlan,
+    cgroup_plan: Option<CgroupAttachPlan>,
     budget: EbpfMapBudget,
     software_offload_active: Option<bool>,
     backend: Box<dyn TcAttachmentBackend>,
+    cgroup_backend: Box<dyn CgroupAttachmentBackend>,
     engine: FlowDeltaEngine,
+    cgroup_engine: CgroupDeltaEngine,
     last_attach_error: Option<(ModuleState, String)>,
     total_evictions: u64,
     total_insert_failed: u64,
     total_counter_resets: u64,
+    cg_total_evictions: u64,
+    cg_total_insert_failed: u64,
+    cg_total_counter_resets: u64,
     cap_eff_mask: u64,
     initialized: bool,
 }
@@ -78,19 +101,43 @@ impl EbpfNetCollector {
         Self {
             default_interval_ms: default_interval_ms.max(1_000),
             allow_ebpf_tc,
+            allow_ebpf_cgroup: false,
             enabled: allow_ebpf_tc && plan.obj_path.is_some(),
             plan,
+            cgroup_plan: None,
             budget,
             software_offload_active,
             backend,
+            cgroup_backend: Box::new(UnavailableCgroupBackend::new(
+                "cgroup backend not configured",
+            )),
             engine: FlowDeltaEngine::new(),
+            cgroup_engine: CgroupDeltaEngine::new(),
             last_attach_error: None,
             total_evictions: 0,
             total_insert_failed: 0,
             total_counter_resets: 0,
+            cg_total_evictions: 0,
+            cg_total_insert_failed: 0,
+            cg_total_counter_resets: 0,
             cap_eff_mask: 0,
             initialized: false,
         }
+    }
+
+    pub fn with_cgroup(
+        mut self,
+        allow_ebpf_cgroup: bool,
+        plan: CgroupAttachPlan,
+        backend: Box<dyn CgroupAttachmentBackend>,
+    ) -> Self {
+        self.allow_ebpf_cgroup = allow_ebpf_cgroup;
+        if allow_ebpf_cgroup && plan.obj_path.is_some() {
+            self.enabled = true;
+        }
+        self.cgroup_plan = Some(plan);
+        self.cgroup_backend = backend;
+        self
     }
 
     pub fn set_allow_ebpf_tc(&mut self, allowed: bool) {
@@ -102,23 +149,32 @@ impl EbpfNetCollector {
         }
     }
 
+    pub fn set_allow_ebpf_cgroup(&mut self, allowed: bool) {
+        self.allow_ebpf_cgroup = allowed;
+        if !allowed {
+            self.cgroup_backend.detach_all();
+            self.cgroup_engine.reset();
+        }
+    }
+
     pub fn is_attached(&self) -> bool {
         self.backend.is_attached()
+    }
+
+    pub fn cgroup_attached_count(&self) -> usize {
+        self.cgroup_backend.attached_count()
     }
 
     pub fn map_budget(&self) -> &EbpfMapBudget {
         &self.budget
     }
 
-    fn try_attach_if_needed(&mut self) -> Result<(), (ModuleState, String)> {
+    fn try_attach_tc(&mut self) -> Result<(), (ModuleState, String)> {
         if self.backend.is_attached() {
             return Ok(());
         }
         if !self.allow_ebpf_tc {
-            return Err((
-                ModuleState::Unauthorized,
-                "ebpf_net TC denied by local policy (allow_ebpf_tc=false)".into(),
-            ));
+            return Err((ModuleState::Unauthorized, "allow_ebpf_tc=false".into()));
         }
         if !btf_available() {
             return Err((
@@ -161,13 +217,13 @@ impl Collector for EbpfNetCollector {
         self.cap_eff_mask = ctx.cap_eff_mask;
         self.initialized = true;
 
-        if !self.allow_ebpf_tc {
+        if !self.allow_ebpf_tc && !self.allow_ebpf_cgroup {
             return ModuleCapability {
                 module_id: "ebpf_net".into(),
                 state: ModuleState::Unauthorized as i32,
                 min_interval_ms: 1_000,
                 supports_details: false,
-                reason: "allow_ebpf_tc=false in local policy".into(),
+                reason: "allow_ebpf_tc=false, allow_ebpf_cgroup=false in local policy".into(),
             };
         }
         if !btf_available() {
@@ -179,18 +235,28 @@ impl Collector for EbpfNetCollector {
                 reason: "kernel BTF (/sys/kernel/btf/vmlinux) unavailable".into(),
             };
         }
-        if !has_tc_capabilities(ctx.cap_eff_mask) && unsafe { libc::geteuid() } != 0 {
+        let has_bpf = (ctx.cap_eff_mask & (1u64 << CAP_BPF_BIT)) != 0;
+        let is_root = unsafe { libc::geteuid() } == 0;
+        let tc_cap_ok = self.allow_ebpf_tc && (has_tc_capabilities(ctx.cap_eff_mask) || is_root);
+        let cg_cap_ok = self.allow_ebpf_cgroup && (has_bpf || is_root);
+        if !tc_cap_ok && !cg_cap_ok {
             return ModuleCapability {
                 module_id: "ebpf_net".into(),
                 state: ModuleState::PermissionDenied as i32,
                 min_interval_ms: 1_000,
                 supports_details: false,
-                reason: "missing CAP_BPF and/or CAP_NET_ADMIN for TC eBPF".into(),
+                reason: "missing CAP_BPF/CAP_NET_ADMIN for authorized eBPF sources".into(),
             };
         }
         #[cfg(not(feature = "ebpf"))]
         {
-            if self.plan.obj_path.is_some() {
+            let has_obj = self.plan.obj_path.is_some()
+                || self
+                    .cgroup_plan
+                    .as_ref()
+                    .and_then(|p| p.obj_path.as_ref())
+                    .is_some();
+            if has_obj {
                 return ModuleCapability {
                     module_id: "ebpf_net".into(),
                     state: ModuleState::Unsupported as i32,
@@ -201,26 +267,44 @@ impl Collector for EbpfNetCollector {
             }
         }
 
+        let mut notes = Vec::new();
+        if self.allow_ebpf_tc {
+            notes.push(format!(
+                "tc={} entries (~{} KiB/{} CPUs)",
+                self.budget.max_entries,
+                self.budget.estimated_bytes / 1024,
+                self.budget.possible_cpus
+            ));
+        }
+        if self.allow_ebpf_cgroup {
+            let count = self
+                .cgroup_plan
+                .as_ref()
+                .map(|p| p.cgroup_paths.len())
+                .unwrap_or(0);
+            notes.push(format!("cgroup_targets={count}"));
+        }
         ModuleCapability {
             module_id: "ebpf_net".into(),
             state: ModuleState::Ok as i32,
             min_interval_ms: 1_000,
             supports_details: false,
-            reason: format!(
-                "tc map budget: {} entries (~{} KiB for {} possible CPUs)",
-                self.budget.max_entries,
-                self.budget.estimated_bytes / 1024,
-                self.budget.possible_cpus
-            ),
+            reason: notes.join("; "),
         }
     }
 
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
-        let next_enabled = cfg.enabled && self.allow_ebpf_tc;
-        if !next_enabled && self.backend.is_attached() {
-            self.backend.detach();
-            self.engine.reset();
-            self.last_attach_error = None;
+        let next_enabled = cfg.enabled && (self.allow_ebpf_tc || self.allow_ebpf_cgroup);
+        if !next_enabled {
+            if self.backend.is_attached() {
+                self.backend.detach();
+                self.engine.reset();
+                self.last_attach_error = None;
+            }
+            if self.cgroup_backend.attached_count() > 0 {
+                self.cgroup_backend.detach_all();
+                self.cgroup_engine.reset();
+            }
         }
         self.enabled = next_enabled;
         Ok(())
@@ -228,232 +312,357 @@ impl Collector for EbpfNetCollector {
 
     fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError> {
         let _started = Instant::now();
-        if !self.allow_ebpf_tc {
+        if !self.allow_ebpf_tc && !self.allow_ebpf_cgroup {
             self.backend.detach();
+            self.cgroup_backend.detach_all();
             return Ok(CollectOutput {
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
                 coverage: CoverageState::Unavailable,
-                reason: "allow_ebpf_tc=false in local policy".into(),
+                reason: "allow_ebpf_tc=false, allow_ebpf_cgroup=false in local policy".into(),
                 map_entries_used: 0,
                 map_entries_max: self.budget.max_entries as u64,
-                map_evictions: self.total_evictions,
+                map_evictions: self.total_evictions + self.cg_total_evictions,
                 kernel_ring_drops: 0,
             });
         }
         if !self.enabled {
-            if self.backend.is_attached() {
-                self.backend.detach();
-                self.engine.reset();
-            }
+            self.backend.detach();
+            self.engine.reset();
+            self.cgroup_backend.detach_all();
+            self.cgroup_engine.reset();
             return Ok(CollectOutput {
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
                 coverage: CoverageState::Unavailable,
-                reason: "ebpf_net TC disabled".into(),
+                reason: "ebpf_net disabled".into(),
                 map_entries_used: 0,
                 map_entries_max: self.budget.max_entries as u64,
-                map_evictions: self.total_evictions,
+                map_evictions: self.total_evictions + self.cg_total_evictions,
                 kernel_ring_drops: 0,
             });
         }
 
-        if let Err((state, reason)) = self.try_attach_if_needed() {
-            return Ok(CollectOutput {
-                samples: Vec::new(),
-                topologies: Vec::new(),
-                state,
-                coverage: CoverageState::Unavailable,
-                reason,
-                map_entries_used: 0,
-                map_entries_max: self.budget.max_entries as u64,
-                map_evictions: self.total_evictions,
-                kernel_ring_drops: 0,
-            });
-        }
+        let mut samples = Vec::new();
+        let mut issues: Vec<String> = Vec::new();
+        let mut any_ok = false;
+        let mut any_partial = false;
+        let mut total_entries_used = 0u64;
+        let mut total_entries_max = 0u64;
 
-        let snap = match self.backend.read_snapshot() {
-            Ok(s) => s,
-            Err(err) => {
-                return Ok(CollectOutput {
-                    samples: Vec::new(),
-                    topologies: Vec::new(),
-                    state: ModuleState::Degraded,
-                    coverage: CoverageState::Unknown,
-                    reason: format!("TC map read failed: {err}"),
-                    map_entries_used: 0,
-                    map_entries_max: self.budget.max_entries as u64,
-                    map_evictions: self.total_evictions,
-                    kernel_ring_drops: 0,
-                });
-            }
-        };
+        // 1. Independent TC metering source.
+        if self.allow_ebpf_tc {
+            match self.try_attach_tc() {
+                Err((_, reason)) => {
+                    any_partial = true;
+                    issues.push(format!("tc: {reason}"));
+                }
+                Ok(()) => match self.backend.read_snapshot() {
+                    Err(err) => {
+                        any_partial = true;
+                        issues.push(format!("tc read failed: {err}"));
+                    }
+                    Ok(snap) => {
+                        any_ok = true;
+                        let delta = self.engine.process(&snap);
+                        self.total_insert_failed = self
+                            .total_insert_failed
+                            .saturating_add(delta.insert_failed_delta);
+                        self.total_evictions =
+                            self.total_evictions.saturating_add(delta.disappeared_keys);
+                        self.total_counter_resets = self
+                            .total_counter_resets
+                            .saturating_add(delta.counter_resets);
+                        total_entries_used = total_entries_used.saturating_add(delta.entries_used);
+                        total_entries_max = total_entries_max.saturating_add(delta.entries_max);
 
-        let delta = self.engine.process(&snap);
-        self.total_insert_failed = self
-            .total_insert_failed
-            .saturating_add(delta.insert_failed_delta);
-        self.total_evictions = self.total_evictions.saturating_add(delta.disappeared_keys);
-        self.total_counter_resets = self
-            .total_counter_resets
-            .saturating_add(delta.counter_resets);
+                        let mut tc_cov = CoverageState::Full;
+                        if delta.generation_rebuilt {
+                            tc_cov = CoverageState::Partial;
+                            any_partial = true;
+                            issues.push("tc: map rebuilt; baseline reset (gap)".into());
+                        }
+                        if delta.insert_failed_delta > 0 {
+                            tc_cov = CoverageState::Partial;
+                            any_partial = true;
+                            issues.push(format!(
+                                "tc: map insert_failed +{}",
+                                delta.insert_failed_delta
+                            ));
+                        }
+                        if delta.disappeared_keys > 0 {
+                            tc_cov = CoverageState::Partial;
+                            any_partial = true;
+                            issues.push(format!(
+                                "tc: map evicted/removed {} keys",
+                                delta.disappeared_keys
+                            ));
+                        }
+                        if delta.counter_resets > 0 {
+                            tc_cov = CoverageState::Partial;
+                            any_partial = true;
+                            issues.push(format!("tc: counter resets {}", delta.counter_resets));
+                        }
+                        if self.software_offload_active == Some(true)
+                            || (delta.total_egress_bytes > 0 && delta.unmarked_egress_bytes > 0)
+                        {
+                            tc_cov = CoverageState::Partial;
+                            any_partial = true;
+                            if delta.total_egress_bytes > 0 {
+                                let pct = (delta.unmarked_egress_bytes as f64
+                                    / delta.total_egress_bytes as f64)
+                                    * 100.0;
+                                issues.push(format!(
+                                    "fwmark missing on {pct:.1}% of wan_egress bytes (policy=unknown)"
+                                ));
+                            } else {
+                                issues.push(
+                                    "tc: software flow offload active; fwmark coverage partial"
+                                        .into(),
+                                );
+                            }
+                        }
 
-        let mut degraded_reasons: Vec<String> = Vec::new();
-        let mut coverage = CoverageState::Full;
+                        for d in &delta.deltas {
+                            let (obs, dir, hook_label) = obs_and_dir(d.key.hook_id);
+                            let policy_label = if d.key.mark == 0 {
+                                "unknown".to_string()
+                            } else {
+                                format!("0x{:x}", d.key.mark)
+                            };
+                            let ip_ver = if d.key.ip_version == 4 { "4" } else { "6" };
+                            let quality = if d.counter_reset {
+                                DataQuality::CounterReset
+                            } else if delta.generation_rebuilt {
+                                DataQuality::Gap
+                            } else {
+                                DataQuality::Ok
+                            };
+                            let sample_cov = if d.key.hook_id == HOOK_WAN_EGRESS && d.key.mark == 0
+                            {
+                                CoverageState::Partial
+                            } else {
+                                tc_cov
+                            };
 
-        if delta.generation_rebuilt {
-            coverage = CoverageState::Partial;
-            degraded_reasons.push("map rebuilt; baseline reset (gap)".into());
-        }
-        if delta.insert_failed_delta > 0 {
-            coverage = CoverageState::Partial;
-            degraded_reasons.push(format!("map insert_failed +{}", delta.insert_failed_delta));
-        }
-        if delta.disappeared_keys > 0 {
-            coverage = CoverageState::Partial;
-            degraded_reasons.push(format!(
-                "map evicted/removed {} keys",
-                delta.disappeared_keys
-            ));
-        }
-        if delta.counter_resets > 0 {
-            coverage = CoverageState::Partial;
-            degraded_reasons.push(format!("counter resets {}", delta.counter_resets));
-        }
-        if self.software_offload_active == Some(true)
-            || (delta.total_egress_bytes > 0 && delta.unmarked_egress_bytes > 0)
-        {
-            coverage = CoverageState::Partial;
-            if delta.total_egress_bytes > 0 {
-                let pct =
-                    (delta.unmarked_egress_bytes as f64 / delta.total_egress_bytes as f64) * 100.0;
-                degraded_reasons.push(format!(
-                    "fwmark missing on {pct:.1}% of wan_egress bytes (policy=unknown)"
-                ));
-            } else {
-                degraded_reasons
-                    .push("software flow offload active; fwmark coverage partial".into());
-            }
-        }
+                            samples.push(make_sample(
+                                ctx.collected_at_ms,
+                                metrics::EBPF_TC_TRAFFIC_BYTES,
+                                MetricUnit::Bytes,
+                                MetricKind::TrafficDelta,
+                                vec![
+                                    label("source", "ebpf_tc"),
+                                    label("obs", hook_label),
+                                    label("iface", &d.iface),
+                                    label("ip_version", ip_ver),
+                                    label("policy", policy_label),
+                                ],
+                                Some(ctx.expected_interval_ms),
+                                quality,
+                                sample_cov,
+                                if d.counter_reset {
+                                    None
+                                } else {
+                                    Some(Value::TrafficDelta(TrafficDelta {
+                                        source: TrafficSource::EbpfTc as i32,
+                                        observation_point: obs as i32,
+                                        direction: dir as i32,
+                                        byte_basis: ByteBasis::L2NoFcs as i32,
+                                        client_ip: d.key.client_ip_bytes(),
+                                        client_mac: Vec::new(),
+                                        fwmark: (d.key.mark != 0).then_some(d.key.mark),
+                                        ctmark: None,
+                                        cgroup_path: String::new(),
+                                        domain: String::new(),
+                                        bytes_delta: d.bytes_delta,
+                                        packets_delta: d.packets_delta,
+                                        iface: d.iface.clone(),
+                                        vlan_tagged: d.key.vlan_tagged != 0,
+                                    }))
+                                },
+                            ));
+                        }
 
-        let mut samples = Vec::with_capacity(delta.deltas.len() + 5);
-        for d in &delta.deltas {
-            let (obs, dir, hook_label) = obs_and_dir(d.key.hook_id);
-            let policy_label = if d.key.mark == 0 {
-                "unknown".to_string()
-            } else {
-                format!("0x{:x}", d.key.mark)
-            };
-            let ip_ver = if d.key.ip_version == 4 { "4" } else { "6" };
-            let quality = if d.counter_reset {
-                DataQuality::CounterReset
-            } else if delta.generation_rebuilt {
-                DataQuality::Gap
-            } else {
-                DataQuality::Ok
-            };
-            let sample_cov = if d.key.hook_id == HOOK_WAN_EGRESS && d.key.mark == 0 {
-                CoverageState::Partial
-            } else {
-                coverage
-            };
-
-            samples.push(make_sample(
-                ctx.collected_at_ms,
-                metrics::EBPF_TC_TRAFFIC_BYTES,
-                MetricUnit::Bytes,
-                MetricKind::TrafficDelta,
-                vec![
-                    label("source", "ebpf_tc"),
-                    label("obs", hook_label),
-                    label("iface", &d.iface),
-                    label("ip_version", ip_ver),
-                    label("policy", policy_label),
-                ],
-                Some(ctx.expected_interval_ms),
-                quality,
-                sample_cov,
-                if d.counter_reset {
-                    None
-                } else {
-                    Some(Value::TrafficDelta(TrafficDelta {
-                        source: TrafficSource::EbpfTc as i32,
-                        observation_point: obs as i32,
-                        direction: dir as i32,
-                        byte_basis: ByteBasis::L2NoFcs as i32,
-                        client_ip: d.key.client_ip_bytes(),
-                        client_mac: Vec::new(),
-                        // fwmark == 0 means missing/unknown packet mark; never conflated with ctmark.
-                        fwmark: (d.key.mark != 0).then_some(d.key.mark),
-                        ctmark: None,
-                        cgroup_path: String::new(),
-                        domain: String::new(),
-                        bytes_delta: d.bytes_delta,
-                        packets_delta: d.packets_delta,
-                        iface: d.iface.clone(),
-                        vlan_tagged: d.key.vlan_tagged != 0,
-                    }))
+                        for (mid, val) in [
+                            (metrics::EBPF_MAP_ENTRIES_USED, delta.entries_used as f64),
+                            (metrics::EBPF_MAP_ENTRIES_MAX, delta.entries_max as f64),
+                            (
+                                metrics::EBPF_MAP_INSERT_FAILED,
+                                self.total_insert_failed as f64,
+                            ),
+                            (metrics::EBPF_MAP_EVICTIONS, self.total_evictions as f64),
+                            (
+                                metrics::EBPF_COUNTER_RESETS,
+                                self.total_counter_resets as f64,
+                            ),
+                        ] {
+                            samples.push(make_sample(
+                                ctx.collected_at_ms,
+                                mid,
+                                MetricUnit::Count,
+                                MetricKind::Gauge,
+                                vec![label("source", "ebpf_tc")],
+                                Some(ctx.expected_interval_ms),
+                                DataQuality::Ok,
+                                tc_cov,
+                                Some(Value::GaugeValue(val)),
+                            ));
+                        }
+                    }
                 },
-            ));
-        }
-
-        for (mid, unit, val) in [
-            (
-                metrics::EBPF_MAP_ENTRIES_USED,
-                MetricUnit::Count,
-                delta.entries_used as f64,
-            ),
-            (
-                metrics::EBPF_MAP_ENTRIES_MAX,
-                MetricUnit::Count,
-                delta.entries_max as f64,
-            ),
-            (
-                metrics::EBPF_MAP_INSERT_FAILED,
-                MetricUnit::Count,
-                self.total_insert_failed as f64,
-            ),
-            (
-                metrics::EBPF_MAP_EVICTIONS,
-                MetricUnit::Count,
-                self.total_evictions as f64,
-            ),
-            (
-                metrics::EBPF_COUNTER_RESETS,
-                MetricUnit::Count,
-                self.total_counter_resets as f64,
-            ),
-        ] {
-            samples.push(make_sample(
-                ctx.collected_at_ms,
-                mid,
-                unit,
-                MetricKind::Gauge,
-                vec![label("source", "ebpf_tc")],
-                Some(ctx.expected_interval_ms),
-                DataQuality::Ok,
-                coverage,
-                Some(Value::GaugeValue(val)),
-            ));
-        }
-
-        let state = if degraded_reasons.is_empty() {
-            ModuleState::Ok
+            }
         } else {
-            ModuleState::Degraded
+            self.backend.detach();
+        }
+
+        // 2. Independent cgroup_skb metering source (never summed with TC totals).
+        if self.allow_ebpf_cgroup {
+            if let Some(ref cg_plan) = self.cgroup_plan {
+                let target_errors = self.cgroup_backend.sync_targets(cg_plan);
+                for (path, err) in &target_errors {
+                    any_partial = true;
+                    issues.push(format!("cgroup {path}: {err}"));
+                }
+
+                if self.cgroup_backend.attached_count() > 0 {
+                    match self.cgroup_backend.read_snapshot() {
+                        Err(err) => {
+                            any_partial = true;
+                            issues.push(format!("cgroup read failed: {err}"));
+                        }
+                        Ok(snap) => {
+                            any_ok = true;
+                            let delta = self.cgroup_engine.process(&snap);
+                            self.cg_total_insert_failed = self
+                                .cg_total_insert_failed
+                                .saturating_add(delta.insert_failed_delta);
+                            self.cg_total_evictions = self
+                                .cg_total_evictions
+                                .saturating_add(delta.disappeared_keys);
+                            self.cg_total_counter_resets = self
+                                .cg_total_counter_resets
+                                .saturating_add(delta.counter_resets);
+                            total_entries_used =
+                                total_entries_used.saturating_add(delta.entries_used);
+                            total_entries_max = total_entries_max.saturating_add(delta.entries_max);
+
+                            let mut cg_cov = if target_errors.is_empty() {
+                                CoverageState::Full
+                            } else {
+                                CoverageState::Partial
+                            };
+                            if !delta.rebuilt_cgroups.is_empty() {
+                                cg_cov = CoverageState::Partial;
+                                any_partial = true;
+                                issues.push(format!(
+                                    "cgroup rebuilt baseline (gap): {}",
+                                    delta.rebuilt_cgroups.join(", ")
+                                ));
+                            }
+                            if delta.counter_resets > 0 {
+                                cg_cov = CoverageState::Partial;
+                                any_partial = true;
+                                issues.push(format!(
+                                    "cgroup: counter resets {}",
+                                    delta.counter_resets
+                                ));
+                            }
+
+                            for d in &delta.deltas {
+                                let (obs, dir, hook_label) = obs_and_dir(d.key.direction);
+                                let ip_ver = if d.key.ip_version == 4 { "4" } else { "6" };
+                                let quality = if d.counter_reset {
+                                    DataQuality::CounterReset
+                                } else {
+                                    DataQuality::Ok
+                                };
+                                samples.push(make_sample(
+                                    ctx.collected_at_ms,
+                                    metrics::EBPF_CGROUP_TRAFFIC_BYTES,
+                                    MetricUnit::Bytes,
+                                    MetricKind::TrafficDelta,
+                                    vec![
+                                        label("source", "ebpf_cgroup"),
+                                        label("obs", hook_label),
+                                        label("cgroup", &d.key.cgroup_path),
+                                        label("ip_version", ip_ver),
+                                    ],
+                                    Some(ctx.expected_interval_ms),
+                                    quality,
+                                    cg_cov,
+                                    if d.counter_reset {
+                                        None
+                                    } else {
+                                        Some(Value::TrafficDelta(TrafficDelta {
+                                            source: TrafficSource::EbpfCgroup as i32,
+                                            observation_point: obs as i32,
+                                            direction: dir as i32,
+                                            byte_basis: ByteBasis::L3Ip as i32,
+                                            client_ip: Vec::new(),
+                                            client_mac: Vec::new(),
+                                            fwmark: None,
+                                            ctmark: None,
+                                            cgroup_path: d.key.cgroup_path.clone(),
+                                            domain: String::new(),
+                                            bytes_delta: d.bytes_delta,
+                                            packets_delta: d.packets_delta,
+                                            iface: String::new(),
+                                            vlan_tagged: false,
+                                        }))
+                                    },
+                                ));
+                            }
+
+                            for (mid, val) in [
+                                (metrics::EBPF_MAP_ENTRIES_USED, delta.entries_used as f64),
+                                (metrics::EBPF_MAP_ENTRIES_MAX, delta.entries_max as f64),
+                                (
+                                    metrics::EBPF_MAP_INSERT_FAILED,
+                                    self.cg_total_insert_failed as f64,
+                                ),
+                                (metrics::EBPF_MAP_EVICTIONS, self.cg_total_evictions as f64),
+                            ] {
+                                samples.push(make_sample(
+                                    ctx.collected_at_ms,
+                                    mid,
+                                    MetricUnit::Count,
+                                    MetricKind::Gauge,
+                                    vec![label("source", "ebpf_cgroup")],
+                                    Some(ctx.expected_interval_ms),
+                                    DataQuality::Ok,
+                                    cg_cov,
+                                    Some(Value::GaugeValue(val)),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            self.cgroup_backend.detach_all();
+        }
+
+        let (state, coverage) = if !any_ok && any_partial {
+            (ModuleState::Degraded, CoverageState::Unavailable)
+        } else if any_partial {
+            (ModuleState::Degraded, CoverageState::Partial)
+        } else if any_ok {
+            (ModuleState::Ok, CoverageState::Full)
+        } else {
+            (ModuleState::Disabled, CoverageState::Unavailable)
         };
-        let reason = degraded_reasons.join("; ");
+
         Ok(CollectOutput {
             samples,
             topologies: Vec::new(),
             state,
             coverage,
-            reason,
-            map_entries_used: delta.entries_used,
-            map_entries_max: delta.entries_max,
-            map_evictions: self.total_evictions,
+            reason: issues.join("; "),
+            map_entries_used: total_entries_used,
+            map_entries_max: total_entries_max,
+            map_evictions: self.total_evictions + self.cg_total_evictions,
             kernel_ring_drops: 0,
         })
     }
@@ -461,5 +670,7 @@ impl Collector for EbpfNetCollector {
     fn shutdown(&mut self) {
         self.backend.detach();
         self.engine.reset();
+        self.cgroup_backend.detach_all();
+        self.cgroup_engine.reset();
     }
 }

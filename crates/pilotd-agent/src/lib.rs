@@ -26,6 +26,7 @@ use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
 use crate::source::conntrack::SysfsCtnetlinkStatsSource;
 use crate::source::ebpf::{default_tc_backend, TcAttachPlan};
+use crate::source::ebpf_cgroup::{default_cgroup_backend, CgroupAttachPlan};
 use crate::source::probe::ProbeBudget;
 use crate::source::SystemSources;
 use crate::transport::{TransportRunner, TransportStatus};
@@ -199,6 +200,23 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         max_map_entries: cfg.ebpf.max_map_entries,
         max_map_bytes: cfg.ebpf.max_map_bytes,
     };
+    let cgroup_plan = CgroupAttachPlan {
+        obj_path: cfg.ebpf.obj_path.clone(),
+        cgroup_paths: cfg.ebpf.cgroup_paths.clone(),
+        max_entries_per_cgroup: pilotd_ebpf_common::MAX_CGROUP_KEYS,
+    };
+    let ebpf_collector = EbpfNetCollector::new(
+        interval,
+        cfg.policy.allow_ebpf_tc,
+        tc_plan,
+        cfg.ebpf.software_offload_active,
+        default_tc_backend(),
+    )
+    .with_cgroup(
+        cfg.policy.allow_ebpf_cgroup,
+        cgroup_plan,
+        default_cgroup_backend(),
+    );
     vec![
         Box::new(SysCollector::new(interval)),
         Box::new(NetIfCollector::new(interval)),
@@ -208,13 +226,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
             cfg.policy.probe_targets.clone(),
             probe_budget,
         )),
-        Box::new(EbpfNetCollector::new(
-            interval,
-            cfg.policy.allow_ebpf_tc,
-            tc_plan,
-            cfg.ebpf.software_offload_active,
-            default_tc_backend(),
-        )),
+        Box::new(ebpf_collector),
     ]
 }
 

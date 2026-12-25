@@ -10,8 +10,9 @@ use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, FlowEntryDto,
     FlowSnapshotDto, InterfaceInfoDto, MetricDatumDto, ModuleCapabilityDto, ModuleHealthDto,
     NeighborEntryDto, NodeDetailSeriesDto, NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto,
-    NodeTopologyDto, OverviewSnapshotDto, PrimaryInterfaceDto, ProbeTargetSummaryDto,
-    RouteEntryDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto, WireGuardPeerDto,
+    NodeTopologyDto, NodeTrafficSummaryDto, OverviewSnapshotDto, PrimaryInterfaceDto,
+    ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto,
+    TrafficSourceBucketDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -768,4 +769,46 @@ pub fn build_conntrack_summary_dto(
     let latest = realtime.latest_for_node(node_id);
     let rec = nodes.get(node_id);
     build_conntrack_from_latest(node_id, rec.as_ref(), &latest)
+}
+
+/// Returns eBPF TC and cgroup traffic strictly separated by source and observation point
+/// so overlapping traffic is never double-counted.
+pub fn build_node_traffic_summary_dto(
+    node_id: &str,
+    realtime: &RealtimeStore,
+) -> NodeTrafficSummaryDto {
+    let latest = realtime.latest_for_node(node_id);
+    let mut tc_observations = Vec::new();
+    let mut cgroup_services = Vec::new();
+    for ((metric_id, labels_json), pt) in &latest {
+        let lbls: BTreeMap<String, String> = serde_json::from_str(labels_json).unwrap_or_default();
+        if metric_id == "ebpf.tc.traffic_bytes" {
+            tc_observations.push(TrafficSourceBucketDto {
+                source: "ebpf_tc".to_string(),
+                obs: lbls.get("obs").cloned().unwrap_or_default(),
+                target: lbls.get("iface").cloned().unwrap_or_default(),
+                ip_version: lbls.get("ip_version").cloned().unwrap_or_default(),
+                policy: lbls
+                    .get("policy")
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string()),
+                latest_bytes_delta: point_to_datum(Some(pt)),
+            });
+        } else if metric_id == "ebpf.cgroup.traffic_bytes" {
+            cgroup_services.push(TrafficSourceBucketDto {
+                source: "ebpf_cgroup".to_string(),
+                obs: lbls.get("obs").cloned().unwrap_or_default(),
+                target: lbls.get("cgroup").cloned().unwrap_or_default(),
+                ip_version: lbls.get("ip_version").cloned().unwrap_or_default(),
+                policy: "n/a".to_string(),
+                latest_bytes_delta: point_to_datum(Some(pt)),
+            });
+        }
+    }
+    NodeTrafficSummaryDto {
+        node_id: node_id.to_string(),
+        note: "ebpf_tc (L2_NO_FCS) and ebpf_cgroup (L3_IP) are distinct observation scopes; do not sum across sources or interfaces.".to_string(),
+        tc_observations,
+        cgroup_services,
+    }
 }

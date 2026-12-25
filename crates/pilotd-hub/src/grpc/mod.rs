@@ -6,8 +6,9 @@ use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer};
 use pilotd_proto::v1::{
-    AgentControl, ConfigAckStatus, ConfigPush, ControlPong, ErrorCode, ErrorNotice, FlowSnapshot,
-    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, TelemetryFrame,
+    AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
+    ErrorCode, ErrorNotice, FlowSnapshot, FlowStreamAck, HelloAck, HubControl, MetricAck,
+    ModuleConfig, TelemetryFrame,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -338,6 +339,7 @@ impl PilotdService for PilotdGrpcService {
                             guard.cancel.clone(),
                         );
                         nodes.takeover_conn(&auth_node_id, &conn_id);
+                        leases.on_cpu_connection_change(&auth_node_id);
                         guard.conn_id = Some(conn_id.clone());
                         let acked_seq = match ingest
                             .takeover_node(&auth_node_id, &conn_id, &hello.session_id)
@@ -681,5 +683,65 @@ impl PilotdService for PilotdGrpcService {
             received_snapshots: count,
             received_bytes: bytes,
         }))
+    }
+
+    async fn cpu_detail_stream(
+        &self,
+        request: Request<Streaming<CpuDetailSnapshot>>,
+    ) -> Result<Response<CpuDetailStreamAck>, Status> {
+        let verified = authenticate_rpc(&self.tokens, request.metadata())?;
+        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
+        if binding.node_id != verified.node_id {
+            return Err(Status::unauthenticated("x-node-id mismatch"));
+        }
+        let streams = self.tokens.streams().clone();
+        let cancel = streams
+            .attach_data_stream(&verified.token_id, &verified.node_id, &binding.conn_id)
+            .ok_or_else(|| {
+                Status::unauthenticated("x-conn-id is not active for authenticated node/token")
+            })?;
+        let guard = DataStreamGuard {
+            streams,
+            token_id: verified.token_id,
+            conn_id: binding.conn_id,
+            cancel,
+        };
+
+        let mut inbound = request.into_inner();
+        let mut received_snapshots = 0u64;
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = guard.cancel.cancelled() => return Err(data_cancel_status(&guard.cancel)),
+                item = inbound.next() => item,
+            };
+            let Some(snapshot) = item else { break };
+            let snapshot = snapshot?;
+            if snapshot.cores.len() > pilotd_proto::MAX_CPU_DETAIL_CORES
+                || !snapshot
+                    .cores
+                    .windows(2)
+                    .all(|pair| pair[0].cpu < pair[1].cpu)
+                || snapshot.cores.iter().any(|core| {
+                    [core.utilization_pct, core.softirq_pct, core.iowait_pct]
+                        .into_iter()
+                        .flatten()
+                        .any(|value| !(0.0..=100.0).contains(&value))
+                        || [core.net_rx_per_sec, core.net_tx_per_sec]
+                            .into_iter()
+                            .flatten()
+                            .any(|value| !value.is_finite() || value < 0.0)
+                })
+            {
+                return Err(Status::invalid_argument("invalid CPU detail snapshot"));
+            }
+            if self
+                .leases
+                .store_cpu_detail(&verified.node_id, &guard.conn_id, snapshot, now_ms())
+            {
+                received_snapshots = received_snapshots.saturating_add(1);
+            }
+        }
+        Ok(Response::new(CpuDetailStreamAck { received_snapshots }))
     }
 }

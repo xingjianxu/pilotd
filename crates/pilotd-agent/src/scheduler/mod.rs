@@ -76,6 +76,12 @@ struct ActiveLeaseEntry {
     expires_at: tokio::time::Instant,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CpuDetailLease {
+    pub id: String,
+    pub interval_ms: u32,
+}
+
 struct SchedulerConfigState {
     version: u64,
     last_ack_status: ConfigAckStatus,
@@ -89,6 +95,7 @@ pub struct SchedulerHandle {
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
     schedule_txs: HashMap<String, watch::Sender<EffectiveModuleConfig>>,
     flow_lease_tx: watch::Sender<Option<FlowLeaseTarget>>,
+    cpu_detail_lease_tx: watch::Sender<Option<CpuDetailLease>>,
     limits: LimitsConfig,
     policy: PolicyConfig,
     state_dir: PathBuf,
@@ -100,6 +107,10 @@ pub struct SchedulerHandle {
 impl SchedulerHandle {
     pub fn capabilities(&self) -> Vec<ModuleCapability> {
         self.capabilities.clone()
+    }
+
+    pub(crate) fn cpu_detail_lease_rx(&self) -> watch::Receiver<Option<CpuDetailLease>> {
+        self.cpu_detail_lease_tx.subscribe()
     }
 
     pub fn module_statuses(&self) -> Vec<ModuleStatus> {
@@ -315,7 +326,7 @@ impl SchedulerHandle {
                 if !mc.enabled {
                     return false;
                 }
-                if entry.include_details && !mc.details_allowed {
+                if entry.module_id == "conntrack" && entry.include_details && !mc.details_allowed {
                     return false;
                 }
                 true
@@ -410,7 +421,7 @@ impl SchedulerHandle {
             if !self.schedule_txs.contains_key(module_id) {
                 return reject(format!("module '{module_id}' is not runnable"));
             }
-            if lease.include_details {
+            if lease.include_details && (module_id != "sys" || !meta.supports_details) {
                 return reject(format!("module '{module_id}' does not support details"));
             }
             let enabled = cfg_guard
@@ -433,7 +444,7 @@ impl SchedulerHandle {
             if eff_ttl_ms != requested_ttl {
                 notes.push(format!("ttl clamped to {eff_ttl_ms}ms"));
             }
-            (clamped, false, notes.join("; "))
+            (clamped, lease.include_details, notes.join("; "))
         };
 
         let expires_at = now + Duration::from_millis(eff_ttl_ms as u64);
@@ -587,6 +598,28 @@ impl SchedulerHandle {
             } else {
                 false
             }
+        });
+
+        let cpu_target = cfg_guard
+            .effective_modules
+            .get("sys")
+            .filter(|module| module.enabled)
+            .and_then(|_| {
+                leases_guard
+                    .iter()
+                    .filter(|(_, lease)| lease.module_id == "sys" && lease.include_details)
+                    .min_by_key(|(id, lease)| (lease.interval_ms, *id))
+            })
+            .map(|(id, lease)| CpuDetailLease {
+                id: id.clone(),
+                interval_ms: lease.interval_ms,
+            });
+        self.cpu_detail_lease_tx.send_if_modified(|current| {
+            if *current == cpu_target {
+                return false;
+            }
+            *current = cpu_target;
+            true
         });
     }
 }
@@ -857,11 +890,13 @@ impl CollectorScheduler {
         };
 
         let (flow_lease_tx, _) = watch::channel(None);
+        let (cpu_detail_lease_tx, _) = watch::channel(None);
         let handle = SchedulerHandle {
             capabilities,
             statuses,
             schedule_txs,
             flow_lease_tx,
+            cpu_detail_lease_tx,
             limits: cfg.limits,
             policy: cfg.policy,
             state_dir: cfg.state_dir,
@@ -931,7 +966,7 @@ impl CollectorScheduler {
                 self.handle.limits.min_interval_ms,
             ),
             topology_every_n: 10,
-            include_details: include_details && meta.supports_details,
+            include_details: include_details && meta.supports_details && module_id != "sys",
             probe_targets: Vec::new(),
         };
         let _ = tx.send(eff.clone());

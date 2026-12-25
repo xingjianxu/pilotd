@@ -1,4 +1,5 @@
 pub mod buffer;
+mod cpu_detail;
 pub mod runner;
 
 use std::fs;
@@ -7,7 +8,8 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
-    AgentControl, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, TelemetryFrame,
+    AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, FlowSnapshot, FlowStreamAck, HubControl,
+    MetricAck, TelemetryFrame,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -176,5 +178,14 @@ impl AgentGrpcClient {
     ) -> Result<FlowStreamAck, Status> {
         let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
         Ok(self.inner.flow_stream(req).await?.into_inner())
+    }
+
+    pub async fn send_cpu_detail_stream(
+        &mut self,
+        conn_id: &str,
+        snapshots: impl tokio_stream::Stream<Item = CpuDetailSnapshot> + Send + 'static,
+    ) -> Result<CpuDetailStreamAck, Status> {
+        let request = self.attach_metadata(Request::new(snapshots), Some(conn_id))?;
+        Ok(self.inner.cpu_detail_stream(request).await?.into_inner())
     }
 }

@@ -373,6 +373,16 @@ async fn run_transport_loop(
         let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
         let mut flow_cancel: Option<CancellationToken> = None;
         let mut flow_snap_seq = 0u64;
+        let cpu_detail_cancel = cancel.child_token();
+        let cpu_detail_task = scheduler.as_ref().map(|sched| {
+            tokio::spawn(super::cpu_detail::run(
+                client.clone(),
+                conn_id.clone(),
+                cfg.proc_root(),
+                sched.cpu_detail_lease_rx(),
+                cpu_detail_cancel.clone(),
+            ))
+        });
 
         'connected: loop {
             if let Some(gap_frame) = buffer.next_gap_frame(&session_id, &mut sent_gap_up_to) {
@@ -705,6 +715,10 @@ async fn run_transport_loop(
 
         if let Some(fc) = flow_cancel.take() {
             fc.cancel();
+        }
+        cpu_detail_cancel.cancel();
+        if let Some(task) = cpu_detail_task {
+            let _ = task.await;
         }
         if let Some(ref sched) = scheduler {
             sched.clear_all_leases();

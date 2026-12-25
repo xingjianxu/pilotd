@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use rusqlite::{params, Transaction, TransactionBehavior};
 
 use crate::ingest::aggregate::BucketDelta;
-use crate::storage::{map_metric_row, HubDb, Metric10sRow, StorageError};
+use crate::storage::{is_legacy_cpu_series, map_metric_row, HubDb, Metric10sRow, StorageError};
 
 pub const BUCKET_5M_MS: i64 = 5 * 60 * 1_000;
 pub const BUCKET_1H_MS: i64 = 60 * 60 * 1_000;
@@ -237,17 +237,19 @@ pub fn run_rollup_once(
         let dirty_5m = load_dirty_keys(&tx, "5m", limit)?;
         let mut processed_5m = 0usize;
         for key in dirty_5m {
-            let merged = merge_source_rows(&tx, "metrics_10s", &key, BUCKET_5M_MS)?;
-            write_tier_bucket(&tx, "metrics_5m", &key, merged.as_ref())?;
-            mark_dirty_bucket(
-                &tx,
-                "1h",
-                &key.node_id,
-                &key.metric_id,
-                &key.labels_json,
-                bucket_start_1h(key.bucket_start_ms),
-                now_ms,
-            )?;
+            if !is_legacy_cpu_series(&key.metric_id, &key.labels_json) {
+                let merged = merge_source_rows(&tx, "metrics_10s", &key, BUCKET_5M_MS)?;
+                write_tier_bucket(&tx, "metrics_5m", &key, merged.as_ref())?;
+                mark_dirty_bucket(
+                    &tx,
+                    "1h",
+                    &key.node_id,
+                    &key.metric_id,
+                    &key.labels_json,
+                    bucket_start_1h(key.bucket_start_ms),
+                    now_ms,
+                )?;
+            }
             tx.execute(
                 "DELETE FROM rollup_dirty_buckets
                  WHERE tier = '5m' AND node_id = ?1 AND metric_id = ?2
@@ -265,8 +267,10 @@ pub fn run_rollup_once(
         let dirty_1h = load_dirty_keys(&tx, "1h", limit)?;
         let mut processed_1h = 0usize;
         for key in dirty_1h {
-            let merged = merge_source_rows(&tx, "metrics_5m", &key, BUCKET_1H_MS)?;
-            write_tier_bucket(&tx, "metrics_1h", &key, merged.as_ref())?;
+            if !is_legacy_cpu_series(&key.metric_id, &key.labels_json) {
+                let merged = merge_source_rows(&tx, "metrics_5m", &key, BUCKET_1H_MS)?;
+                write_tier_bucket(&tx, "metrics_1h", &key, merged.as_ref())?;
+            }
             tx.execute(
                 "DELETE FROM rollup_dirty_buckets
                  WHERE tier = '1h' AND node_id = ?1 AND metric_id = ?2

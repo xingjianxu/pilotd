@@ -1,4 +1,6 @@
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::source::{parse_cap_eff_hex, ProcSource, SourceError};
@@ -43,6 +45,23 @@ pub struct SoftirqCounts {
     pub cpu_names: Vec<String>,
     pub net_rx: Vec<u64>,
     pub net_tx: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftirqTotals {
+    pub layout: u64,
+    pub net_rx: u64,
+    pub net_tx: u64,
+}
+
+impl SoftirqCounts {
+    pub fn totals(&self) -> SoftirqTotals {
+        SoftirqTotals {
+            layout: softirq_layout(self.cpu_names.iter().map(String::as_str)),
+            net_rx: self.net_rx.iter().copied().fold(0, u64::saturating_add),
+            net_tx: self.net_tx.iter().copied().fold(0, u64::saturating_add),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +110,7 @@ fn map_io_err(path: &Path, err: std::io::Error) -> SourceError {
 
 impl ProcSource for FsProcSource {
     fn probe(&self) -> Result<(), SourceError> {
-        let _ = self.read_stat()?;
+        let _ = self.read_total_cpu()?;
         let _ = self.read_meminfo()?;
         let _ = self.read_loadavg()?;
         Ok(())
@@ -105,6 +124,22 @@ impl ProcSource for FsProcSource {
     fn read_softirqs(&self) -> Result<SoftirqCounts, SourceError> {
         let raw = self.read_file("softirqs")?;
         parse_proc_softirqs(&raw)
+    }
+
+    fn read_total_cpu(&self) -> Result<CpuTimes, SourceError> {
+        let path = self.root.join("stat");
+        let file = fs::File::open(&path).map_err(|err| map_io_err(&path, err))?;
+        let mut line = String::new();
+        BufReader::new(file).read_line(&mut line)?;
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some("cpu") {
+            return Err(SourceError::Parse("missing aggregate 'cpu' line".into()));
+        }
+        parse_cpu_fields(&fields.collect::<Vec<_>>())
+    }
+
+    fn read_softirq_totals(&self) -> Result<SoftirqTotals, SourceError> {
+        parse_softirq_totals(&self.read_file("softirqs")?)
     }
 
     fn read_meminfo(&self) -> Result<MemInfo, SourceError> {
@@ -216,6 +251,56 @@ pub fn parse_proc_softirqs(raw: &str) -> Result<SoftirqCounts, SourceError> {
 
     Ok(SoftirqCounts {
         cpu_names,
+        net_rx: net_rx.ok_or_else(|| SourceError::Parse("missing NET_RX row".into()))?,
+        net_tx: net_tx.ok_or_else(|| SourceError::Parse("missing NET_TX row".into()))?,
+    })
+}
+
+fn softirq_layout<'a>(columns: impl Iterator<Item = &'a str>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for column in columns {
+        column
+            .strip_prefix("CPU")
+            .or_else(|| column.strip_prefix("cpu"))
+            .unwrap_or(column)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn parse_softirq_totals(raw: &str) -> Result<SoftirqTotals, SourceError> {
+    let mut lines = raw.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| SourceError::Parse("empty /proc/softirqs".into()))?;
+    let expected = header.split_whitespace().count();
+    let mut net_rx = None;
+    let mut net_tx = None;
+    for line in lines {
+        let mut fields = line.split_whitespace();
+        let slot = match fields.next() {
+            Some("NET_RX:") => &mut net_rx,
+            Some("NET_TX:") => &mut net_tx,
+            _ => continue,
+        };
+        let mut count = 0;
+        let mut total = 0u64;
+        for field in fields {
+            let value = field
+                .parse::<u64>()
+                .map_err(|_| SourceError::Parse(format!("invalid softirq counter '{field}'")))?;
+            total = total.saturating_add(value);
+            count += 1;
+        }
+        if count == 0 || count != expected {
+            return Err(SourceError::Parse(
+                "mismatched /proc/softirqs CPU columns".into(),
+            ));
+        }
+        *slot = Some(total);
+    }
+    Ok(SoftirqTotals {
+        layout: softirq_layout(header.split_whitespace()),
         net_rx: net_rx.ok_or_else(|| SourceError::Parse("missing NET_RX row".into()))?,
         net_tx: net_tx.ok_or_else(|| SourceError::Parse("missing NET_TX row".into()))?,
     })

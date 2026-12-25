@@ -4,13 +4,14 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议**仅定义以下三条 RPC 流**，不提供通用命令执行接口：
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流。
 
 ```protobuf
 service PilotdService {
   rpc ControlStream(stream AgentControl) returns (stream HubControl);
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
+  rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
 }
 ```
 
@@ -18,7 +19,7 @@ service PilotdService {
 
 - 先建立 `ControlStream` 并发送 `HelloReq`（含 `node_id`、16 字节随机进程 `session_id`、`protocol_version`、模块能力清单 `capabilities`、本地配置版本、序号范围与在途窗口）。
 - Hub 校验节点 Token（`Bearer plt_...`）与节点绑定关系后回复 `HelloAck`（返回 `conn_id`、已持久化 `acked_seq`、协商窗口与 `server_time_ms`）。
-- 后续 `TelemetryStream` 与 `FlowStream` 在 Metadata 中携带 `x-conn-id`，且每条 RPC 仍独立验证节点 ID 与 Token。
+- 后续数据流在 Metadata 中携带 `x-conn-id`，每条 RPC 独立验证节点 ID 与 Token。
 
 ### 核心消息概览
 
@@ -27,12 +28,13 @@ service PilotdService {
 | `ControlStream` | `HelloReq`、`ConfigAck`、`NodeStatusReport`、`ControlPing`、`LeaseAck` | `HelloAck`、`ConfigPush`、`BoostLeaseUpdate`、`BoostLeaseRelease`、`ControlPong`、`ErrorNotice` |
 | `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
+| `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 
 编码约定：IPv4/IPv6/MAC/WireGuard 公钥采用紧凑原始 `bytes`（4/16/6/32 字节）；丢包率使用百万分比整数 `loss_ppm`；温度使用毫摄氏度 `temp_millicelsius`；真实零值设置 `DATA_QUALITY_OK` 与显式零值，无数据设置 `DATA_QUALITY_NO_DATA` 且省略数值字段。
 
-### 逐核 CPU 明细（目标协议）
+### 逐核 CPU 明细
 
-逐核明细将通过客户端流式 RPC `CpuDetailStream` 发送。先协商独立的 `sys` 明细能力，由实时 Web 订阅中的 `module_id: "sys"` 和 `include_details: true` 申请租约。CPU 快照使用与普通数据流相同的 Token、节点和 `x-conn-id` 绑定，携带采集时间及租约标识。Hub 只向获准的实时订阅发送最新快照，释放末订阅时清空相应缓存。能力不匹配时，实时和历史接口仍可提供整机指标。
+逐核明细通过客户端流式 RPC `CpuDetailStream` 发送。先协商独立的 `sys` 明细能力，由实时 Web 订阅中的 `module_id: "sys"` 和 `include_details: true` 申请租约。CPU 快照使用与普通数据流相同的 Token、节点和 `x-conn-id` 绑定，携带采集时间及租约标识。有效订阅期间可通过详情曲线接口读取逐核缓存，释放末订阅时清空。能力不匹配时，实时和历史接口仍提供整机指标。
 
 逐核快照不参与 `MetricAck`、补传、历史接口或持久化。支持新协议的 Hub 对旧 Agent 上报的普通批次先过滤逐核样本，再按连续序号提交，空批次仍推进累计确认。设计约束见 [架构设计](/ARCHITECTURE)第 4 节。
 
@@ -52,7 +54,7 @@ service PilotdService {
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |
 | `GET /api/v1/nodes/{node_id}/history` | 会话 | 参数：`metric_ids`（逗号分隔，最多 `16` 个）、`labels_json`、`start_ms`、`end_ms`（跨度上限 `366` 天）、`max_points`（默认 `300`，上限 `2000`） |
-| `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线；参数：`cpu`、`iface` |
+| `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线。默认 `cpu=total`。有有效逐核订阅时，`cpu=cores` 取首个可用核心，`cpu=cpu0` 等选择相应核心。可用 `iface` 选择接口 |
 | `GET /api/v1/nodes/{node_id}/topology` | 会话 | 接口、路由、邻居与 WireGuard Peer 快照 |
 | `GET /api/v1/nodes/{node_id}/probes` | 会话 | 主动探测目标汇总（RTT、抖动、`loss_ppm`、DNS 耗时） |
 | `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 低频 Conntrack 容量、使用率与每 CPU 异常统计 |

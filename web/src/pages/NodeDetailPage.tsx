@@ -41,6 +41,7 @@ import type {
 } from "../generated";
 import {
   buildAlignedPair,
+  buildAlignedSeries,
   formatAttributionRatio,
   formatBytes,
   formatCountDatum,
@@ -92,6 +93,9 @@ type Props = {
   leases: ActiveLeaseDto[];
   theme: "light" | "dark";
   historyMode: boolean;
+  cpuMode: "total" | "cores";
+  cpuDetailsSupported: boolean;
+  cpuDetailsLive: boolean;
   clientsHistoryMode: boolean;
   domainsHistoryMode: boolean;
   flowPaused: boolean;
@@ -99,6 +103,7 @@ type Props = {
   onBack: () => void;
   onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
+  onCpuModeChange: (mode: "total" | "cores") => void;
   onClientsHistoryModeChange: (history: boolean) => void;
   onDomainsHistoryModeChange: (history: boolean) => void;
   onSubTabChange: (tab: DetailSubTab) => void;
@@ -111,41 +116,30 @@ function buildHistoryPair(
   field: "weighted_mean" | "effective_rate_per_sec",
   scale: number,
   granularityMs: number,
+  p3?: HistoryPointDto[],
 ): uPlot.AlignedData {
-  const m1 = new Map<number, number | null>();
-  const m2 = new Map<number, number | null>();
   const tsSet = new Set<number>();
-
-  for (const p of p1) {
-    const sec = Math.floor(p.bucket_start_ms / 1000);
-    tsSet.add(sec);
-    const v = p[field];
-    m1.set(sec, v !== null && p.sample_count > 0 ? v * scale : null);
-  }
-  for (const p of p2) {
-    const sec = Math.floor(p.bucket_start_ms / 1000);
-    tsSet.add(sec);
-    const v = p[field];
-    m2.set(sec, v !== null && p.sample_count > 0 ? v * scale : null);
-  }
-  if (tsSet.size === 0) return [[], [], []];
+  const series = p3 ? [p1, p2, p3] : [p1, p2];
+  const values = series.map((points) => {
+    const bySecond = new Map<number, number | null>();
+    for (const point of points) {
+      const second = Math.floor(point.bucket_start_ms / 1000);
+      tsSet.add(second);
+      const value = point[field];
+      bySecond.set(second, value !== null && point.sample_count > 0 ? value * scale : null);
+    }
+    return bySecond;
+  });
   const sorted = Array.from(tsSet).sort((a, b) => a - b);
   const stepSec = Math.max(1, Math.floor(granularityMs / 1000));
   const xs: number[] = [];
-  const y1: (number | null)[] = [];
-  const y2: (number | null)[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const t = sorted[i];
-    if (i > 0 && t - sorted[i - 1] > stepSec * 1.5) {
-      xs.push(sorted[i - 1] + stepSec);
-      y1.push(null);
-      y2.push(null);
+  for (const t of sorted) {
+    if (xs.length > 0 && t - xs[xs.length - 1] > stepSec * 1.5) {
+      xs.push(xs[xs.length - 1] + stepSec);
     }
     xs.push(t);
-    y1.push(m1.has(t) ? m1.get(t)! : null);
-    y2.push(m2.has(t) ? m2.get(t)! : null);
   }
-  return [xs, y1, y2];
+  return [xs, ...values.map((bySecond) => xs.map((second) => bySecond.get(second) ?? null))];
 }
 
 function findHistorySeriesByLabel(
@@ -173,6 +167,9 @@ export function NodeDetailPage({
   leases,
   theme,
   historyMode,
+  cpuMode,
+  cpuDetailsSupported,
+  cpuDetailsLive,
   clientsHistoryMode,
   domainsHistoryMode,
   flowPaused,
@@ -180,6 +177,7 @@ export function NodeDetailPage({
   onBack,
   onSelectNode,
   onHistoryModeChange,
+  onCpuModeChange,
   onClientsHistoryModeChange,
   onDomainsHistoryModeChange,
   onSubTabChange,
@@ -262,12 +260,9 @@ export function NodeDetailPage({
   const selectedOverviewSeries = overview.seriesByNode[nodeId];
   const estimatedServerNowMs = overview.serverTimeMs + Math.max(0, clockTick - overview.receivedAtMs);
 
-  const availableCpus = useMemo(() => {
-    const list = detailSeries?.available_cpus?.length
-      ? detailSeries.available_cpus
-      : (node?.available_cpus ?? []);
-    return list.length > 0 ? list : ["total"];
-  }, [detailSeries?.available_cpus, node?.available_cpus]);
+  const availableCpus = cpuDetailsLive && detailSeries?.node_id === nodeId
+    ? detailSeries.available_cpus.filter((cpu) => cpu !== "total")
+    : [];
 
   const availableIfaces = useMemo(() => {
     const list = detailSeries?.available_ifaces?.length
@@ -285,26 +280,37 @@ export function NodeDetailPage({
     return availableIfaces[0] ?? "";
   }, [selectedIface, availableIfaces, node?.primary_net_if?.iface]);
 
-  const activeCpu = useMemo(() => {
-    if (availableCpus.includes(selectedCpu)) return selectedCpu;
-    return availableCpus[0] ?? "total";
-  }, [availableCpus, selectedCpu]);
+  const activeCpu = availableCpus.includes(selectedCpu) ? selectedCpu : (availableCpus[0] ?? "total");
+  const cpuRequest = cpuDetailsLive ? (activeCpu === "total" ? "cores" : activeCpu) : "total";
+  const aggregateRefresh = cpuDetailsLive ? 0 : overview.deltaCount + overview.snapshotCount;
+
+  useEffect(() => {
+    if (!cpuDetailsLive) setDetailSeries((series) => series?.cpu === "total" ? series : null);
+  }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
     if (historyMode) return;
     let alive = true;
-    fetchNodeDetailSeries(nodeId, {
-      cpu: activeCpu,
-      iface: activeIface || undefined,
-    })
-      .then((res) => {
+    let refresh: number | undefined;
+    const load = async () => {
+      try {
+        const res = await fetchNodeDetailSeries(nodeId, {
+          cpu: cpuRequest,
+          iface: activeIface || undefined,
+        });
         if (alive) setDetailSeries(res);
-      })
-      .catch(() => {});
+      } catch {
+        // Keep the last valid data while the next update is pending.
+      } finally {
+        if (alive && cpuDetailsLive) refresh = window.setTimeout(load, 1000);
+      }
+    };
+    void load();
     return () => {
       alive = false;
+      window.clearTimeout(refresh);
     };
-  }, [nodeId, activeCpu, activeIface, historyMode, overview.deltaCount, overview.snapshotCount]);
+  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive]);
 
   useEffect(() => {
     if (subTab !== "clients" || clientsHistoryMode) return;
@@ -431,6 +437,7 @@ export function NodeDetailPage({
           metricIds: [
             "sys.cpu.utilization",
             "sys.cpu.softirq_pct",
+            "sys.cpu.iowait_pct",
             "sys.softirq.net_rx_rate",
             "sys.softirq.net_tx_rate",
             "net_if.rx_bytes_rate",
@@ -464,16 +471,17 @@ export function NodeDetailPage({
 
   const cpuChartData = useMemo(() => {
     if (historyMode) {
-      if (!historyData) return [[], [], []] as [number[], number[], number[]];
-      const s1 = findHistorySeriesByLabel(historyData, "sys.cpu.utilization", "cpu", activeCpu);
-      const s2 = findHistorySeriesByLabel(historyData, "sys.cpu.softirq_pct", "cpu", activeCpu);
-      return buildHistoryPair(s1, s2, "weighted_mean", 1, historyData.granularity_ms);
+      if (!historyData) return [[], [], [], []] as uPlot.AlignedData;
+      const s1 = findHistorySeriesByLabel(historyData, "sys.cpu.utilization", "cpu", "total");
+      const s2 = findHistorySeriesByLabel(historyData, "sys.cpu.softirq_pct", "cpu", "total");
+      const s3 = findHistorySeriesByLabel(historyData, "sys.cpu.iowait_pct", "cpu", "total");
+      return buildHistoryPair(s1, s2, "weighted_mean", 1, historyData.granularity_ms, s3);
     }
     if (detailSeries && detailSeries.node_id === nodeId && detailSeries.cpu === activeCpu) {
-      return buildAlignedPair(detailSeries.cpu_util, detailSeries.cpu_softirq_pct, 1);
+      return buildAlignedSeries([detailSeries.cpu_util, detailSeries.cpu_softirq_pct, detailSeries.cpu_iowait_pct]);
     }
-    if (!selectedOverviewSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedOverviewSeries.cpu, selectedOverviewSeries.softirq, 1);
+    if (!selectedOverviewSeries) return [[], [], [], []] as uPlot.AlignedData;
+    return buildAlignedSeries([selectedOverviewSeries.cpu, selectedOverviewSeries.softirq, []]);
   }, [historyMode, historyData, detailSeries, nodeId, activeCpu, selectedOverviewSeries]);
 
   const softirqRateChartData = useMemo(() => {
@@ -548,14 +556,14 @@ export function NodeDetailPage({
     [onHistoryModeChange],
   );
 
-  const onCpuCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
+  const onCpuCursor = useCallback((ts: number | null, v1: number | null, v2: number | null, v3?: number | null) => {
     if (ts == null) {
       setCpuReadout("游标：—");
       return;
     }
     const label = new Date(ts * 1000).toLocaleTimeString();
     setCpuReadout(
-      `${label} · CPU ${v1 !== null ? `${v1.toFixed(1)}%` : "无数据"} · SoftIRQ 时间占比 ${v2 !== null ? `${v2.toFixed(1)}%` : "无数据"}`,
+      `${label} · CPU ${v1 !== null ? `${v1.toFixed(1)}%` : "无数据"} · SoftIRQ 时间占比 ${v2 !== null ? `${v2.toFixed(1)}%` : "无数据"} · IOwait ${v3 != null ? `${v3.toFixed(1)}%` : "无数据"}`,
     );
   }, []);
 
@@ -1543,18 +1551,31 @@ export function NodeDetailPage({
               重置缩放
             </Button>
           )}
-          <select
-            aria-label="选择 CPU 核心"
-            className="detail-select"
-            value={activeCpu}
-            onChange={(e) => setSelectedCpu(e.target.value)}
-          >
-            {availableCpus.map((c) => (
-              <option key={c} value={c}>
-                {c === "total" ? "CPU: 总计" : `CPU: ${c}`}
-              </option>
-            ))}
-          </select>
+          {!historyMode && subTab === "metrics" && (
+            <select
+              aria-label="CPU 视图"
+              className="detail-select"
+              value={cpuMode}
+              onChange={(e) => onCpuModeChange(e.target.value === "cores" ? "cores" : "total")}
+            >
+              <option value="total">整机</option>
+              <option value="cores">分核心</option>
+            </select>
+          )}
+          {!historyMode && subTab === "metrics" && cpuMode === "cores" && (availableCpus.length > 0 ? (
+            <select
+              aria-label="选择 CPU 核心"
+              className="detail-select"
+              value={activeCpu}
+              onChange={(e) => setSelectedCpu(e.target.value)}
+            >
+              {availableCpus.map((cpu) => <option key={cpu} value={cpu}>{cpu}</option>)}
+            </select>
+          ) : (
+            <span role="status" className="muted">
+              {cpuDetailsLive && cpuDetailsSupported ? "等待逐核采样" : "逐核明细不可用"}
+            </span>
+          ))}
           <select
             aria-label="选择网络接口"
             className="detail-select"
@@ -1614,8 +1635,8 @@ export function NodeDetailPage({
           </div>
           <UPlotBridge
             ref={cpuChartRef}
-            title="CPU 与 SoftIRQ 时间占比 (%)"
-            labels={["CPU", "SoftIRQ%"]}
+            title="CPU、SoftIRQ 与 IOwait 时间占比 (%)"
+            labels={["CPU", "SoftIRQ%", "IOwait%"]}
             unit="%"
             themeKey={theme}
             syncKey={SYNC_KEY}

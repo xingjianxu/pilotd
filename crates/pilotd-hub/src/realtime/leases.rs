@@ -3,11 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
-use pilotd_proto::v1::{BoostLease, BoostLeaseRelease, BoostLeaseUpdate, HubControl, LeaseAck};
+use pilotd_proto::v1::{
+    BoostLease, BoostLeaseRelease, BoostLeaseUpdate, CpuDetailSnapshot, HubControl, LeaseAck,
+};
 use tokio::time::Instant;
 
 use crate::node::NodeRegistry;
-use crate::realtime::{RealtimeEvent, RealtimeStore};
+use crate::realtime::{CpuDetailSeries, RealtimeEvent, RealtimeStore};
 
 pub const DEFAULT_LEASE_TTL_MS: u32 = 15_000;
 pub const DEFAULT_LEASE_RENEW_INTERVAL_MS: u64 = 10_000;
@@ -207,11 +209,37 @@ impl LeaseManager {
                 }
 
                 let details_denied_budget = want_details && over_budget;
-                if details_denied_budget {
+                let node = self.nodes.get(&node_id);
+                let cpu_unsupported = module_id == "sys"
+                    && want_details
+                    && !node.as_ref().is_some_and(|record| {
+                        record
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap.module_id == "sys" && cap.supports_details)
+                    });
+                if details_denied_budget || cpu_unsupported {
                     want_details = false;
                 }
 
                 changed_nodes.insert(node_id.clone());
+
+                if module_id == "sys"
+                    && guard.active.get(&key).is_some_and(|existing| {
+                        sub_count == 0 || existing.requested_include_details != want_details
+                    })
+                {
+                    let previous = guard.active.remove(&key).expect("active sys lease");
+                    self.realtime.clear_cpu_detail(&node_id);
+                    outbound.push((
+                        node_id.clone(),
+                        HubControl {
+                            body: Some(HubCtrlBody::LeaseRelease(BoostLeaseRelease {
+                                lease_id: previous.lease_id,
+                            })),
+                        },
+                    ));
+                }
 
                 if sub_count == 0 {
                     if let Some(removed) = guard.active.remove(&key) {
@@ -223,7 +251,10 @@ impl LeaseManager {
                                 })),
                             },
                         ));
-                        if removed.requested_include_details || removed.effective_include_details {
+                        if module_id == "conntrack"
+                            && (removed.requested_include_details
+                                || removed.effective_include_details)
+                        {
                             clear_flow_nodes.insert(node_id.clone());
                         }
                     }
@@ -231,7 +262,7 @@ impl LeaseManager {
                 }
 
                 let req_interval = min_interval.unwrap_or(1_000);
-                let node_online = self.nodes.get(&node_id).map(|r| r.online).unwrap_or(false);
+                let node_online = node.is_some_and(|record| record.online);
 
                 if let Some(existing) = guard.active.get_mut(&key) {
                     let changed = existing.requested_interval_ms != req_interval
@@ -268,7 +299,9 @@ impl LeaseManager {
                     }
                     if had_details && !want_details {
                         existing.effective_include_details = false;
-                        clear_flow_nodes.insert(node_id.clone());
+                        if module_id == "conntrack" {
+                            clear_flow_nodes.insert(node_id.clone());
+                        }
                     }
                 } else {
                     let seq = guard.next_lease_seq;
@@ -276,6 +309,8 @@ impl LeaseManager {
                     let lease_id = format!("lease-{seq}");
                     let reason = if details_denied_budget {
                         "global memory budget exceeded".to_string()
+                    } else if cpu_unsupported {
+                        "CPU detail capability unavailable".to_string()
                     } else if !node_online {
                         "node offline".to_string()
                     } else {
@@ -318,8 +353,10 @@ impl LeaseManager {
 
             // Only clear flow snapshot if NO remaining lease on that node requests/has details.
             clear_flow_nodes.retain(|nid| {
-                !guard.active.iter().any(|((k_nid, _), st)| {
-                    k_nid == nid && (st.requested_include_details || st.effective_include_details)
+                !guard.active.iter().any(|((k_nid, module), st)| {
+                    k_nid == nid
+                        && module == "conntrack"
+                        && (st.requested_include_details || st.effective_include_details)
                 })
             });
         }
@@ -350,6 +387,11 @@ impl LeaseManager {
         let over_budget = self.realtime.is_over_budget();
         let mut outbound: Vec<HubControl> = Vec::new();
         let mut recomputed: HashMap<String, (u32, bool, usize)> = HashMap::new();
+        let cpu_supported = self.nodes.get(node_id).is_some_and(|node| {
+            node.capabilities
+                .iter()
+                .any(|cap| cap.module_id == "sys" && cap.supports_details)
+        });
 
         {
             let mut guard = self.inner.lock().expect("lease lock");
@@ -362,7 +404,9 @@ impl LeaseManager {
                             0,
                         ));
                         entry.0 = entry.0.min(d.interval_ms);
-                        entry.1 |= d.include_details && !over_budget;
+                        entry.1 |= d.include_details
+                            && !over_budget
+                            && (d.module_id != "sys" || cpu_supported);
                         entry.2 += 1;
                     }
                 }
@@ -429,6 +473,7 @@ impl LeaseManager {
             let mut guard = self.inner.lock().expect("lease lock");
             let before = guard.active.len();
             guard.active.retain(|(nid, _), _| nid != node_id);
+            self.realtime.clear_cpu_detail(node_id);
             guard.active.len() != before
         };
         self.realtime.clear_flow_snapshot(node_id);
@@ -439,25 +484,89 @@ impl LeaseManager {
         }
     }
 
+    pub(crate) fn on_cpu_connection_change(&self, node_id: &str) {
+        let mut guard = self.inner.lock().expect("lease lock");
+        guard.active.remove(&(node_id.to_owned(), "sys".to_owned()));
+        self.realtime.clear_cpu_detail(node_id);
+    }
+
+    pub(crate) fn store_cpu_detail(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+        snapshot: CpuDetailSnapshot,
+        now_ms: i64,
+    ) -> bool {
+        let guard = self.inner.lock().expect("lease lock");
+        let Some(lease) = guard.active.get(&(node_id.to_owned(), "sys".to_owned())) else {
+            return false;
+        };
+        let max_age = i64::from(lease.effective_ttl_ms);
+        if !lease_has_cpu_detail(lease)
+            || snapshot.lease_id != lease.lease_id
+            || snapshot.collected_at_ms < now_ms.saturating_sub(max_age)
+            || snapshot.collected_at_ms > now_ms.saturating_add(max_age)
+            || !self
+                .nodes
+                .get(node_id)
+                .is_some_and(|node| node.online && node.conn_id.as_deref() == Some(conn_id))
+        {
+            return false;
+        }
+        self.realtime.store_cpu_detail(node_id, snapshot, now_ms)
+    }
+
+    pub(crate) fn cpu_detail_series(
+        &self,
+        node_id: &str,
+        requested: Option<u32>,
+        now_ms: i64,
+    ) -> CpuDetailSeries {
+        let guard = self.inner.lock().expect("lease lock");
+        let Some(lease) = guard
+            .active
+            .get(&(node_id.to_owned(), "sys".to_owned()))
+            .filter(|lease| lease_has_cpu_detail(lease))
+        else {
+            return CpuDetailSeries::default();
+        };
+        self.realtime.cpu_detail_series(
+            node_id,
+            requested,
+            now_ms.saturating_sub(i64::from(lease.effective_ttl_ms)),
+        )
+    }
+
     pub fn on_lease_ack(&self, node_id: &str, ack: &LeaseAck) {
         let mut changed = false;
         let mut clear_flow = false;
         {
             let mut guard = self.inner.lock().expect("lease lock");
-            for ((nid, _), st) in guard.active.iter_mut() {
+            for ((nid, module), st) in guard.active.iter_mut() {
                 if nid == node_id && st.lease_id == ack.lease_id {
                     st.accepted = ack.accepted;
                     st.effective_interval_ms = ack.effective_interval_ms;
                     st.effective_ttl_ms = ack.effective_ttl_ms;
-                    st.effective_include_details = ack.accepted && ack.effective_include_details;
+                    st.effective_include_details = st.requested_include_details
+                        && ack.accepted
+                        && ack.effective_include_details;
+                    if module == "sys" {
+                        st.expires_at = st.last_renewed_at
+                            + Duration::from_millis(u64::from(ack.effective_ttl_ms));
+                        if !st.effective_include_details {
+                            self.realtime.clear_cpu_detail(node_id);
+                        }
+                    }
                     st.reason = ack.reason.clone();
                     changed = true;
                     break;
                 }
             }
             if changed {
-                let any_details = guard.active.iter().any(|((nid, _), st)| {
-                    nid == node_id && (st.effective_include_details || st.requested_include_details)
+                let any_details = guard.active.iter().any(|((nid, module), st)| {
+                    nid == node_id
+                        && module == "conntrack"
+                        && (st.effective_include_details || st.requested_include_details)
                 });
                 if !any_details {
                     clear_flow = true;
@@ -490,7 +599,9 @@ impl LeaseManager {
         {
             let mut guard = self.inner.lock().expect("lease lock");
             for ((node_id, module_id), st) in guard.active.iter_mut() {
-                if st.subscriber_count == 0 {
+                if st.subscriber_count == 0
+                    || (module_id == "sys" && st.requested_include_details && now >= st.expires_at)
+                {
                     expired_keys.push((node_id.clone(), module_id.clone()));
                     continue;
                 }
@@ -520,7 +631,12 @@ impl LeaseManager {
             for key in expired_keys {
                 if let Some(removed) = guard.active.remove(&key) {
                     changed_nodes.insert(key.0.clone());
-                    if removed.requested_include_details || removed.effective_include_details {
+                    if key.1 == "sys" {
+                        self.realtime.clear_cpu_detail(&key.0);
+                    }
+                    if key.1 == "conntrack"
+                        && (removed.requested_include_details || removed.effective_include_details)
+                    {
                         clear_flow_nodes.insert(key.0.clone());
                     }
                     outbound.push((
@@ -534,8 +650,10 @@ impl LeaseManager {
                 }
             }
             clear_flow_nodes.retain(|nid| {
-                !guard.active.iter().any(|((k_nid, _), st)| {
-                    k_nid == nid && (st.requested_include_details || st.effective_include_details)
+                !guard.active.iter().any(|((k_nid, module), st)| {
+                    k_nid == nid
+                        && module == "conntrack"
+                        && (st.requested_include_details || st.effective_include_details)
                 })
             });
         }
@@ -574,10 +692,16 @@ impl LeaseManager {
         self.inner
             .lock()
             .map(|g| {
-                g.active
-                    .iter()
-                    .any(|((nid, _), st)| nid == node_id && st.requested_include_details)
+                g.active.iter().any(|((nid, module), st)| {
+                    nid == node_id && module == "conntrack" && st.requested_include_details
+                })
             })
             .unwrap_or(false)
     }
+}
+
+fn lease_has_cpu_detail(lease: &MergedLeaseState) -> bool {
+    lease.requested_include_details
+        && lease.effective_include_details
+        && Instant::now() < lease.expires_at
 }

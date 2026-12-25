@@ -23,13 +23,13 @@
 
 | 子标签页 | 展示内容 | 订阅行为 |
 | :--- | :--- | :--- |
-| `metrics`（基础与网络图表） | `uPlot` 联动时序图（CPU、单核 SoftIRQ 占比、`NET_RX`/`NET_TX` 次数、网卡速率/PPS、探测延迟等），共享时间游标与自适应容器宽度 | 实时模式下申请 `sys`、`net_if` `1000 ms` 提频租约 |
+| `metrics`（基础与网络图表） | `uPlot` 联动时序图（CPU、SoftIRQ、IOwait、`NET_RX`/`NET_TX` 次数、网卡速率/PPS、探测延迟等），共享时间游标与自适应容器宽度 | 实时模式下申请 `sys`、`net_if` `1000 ms` 提频租约，选择分核心后为 `sys` 请求明细 |
 | `flows`（实时连接明细） | 按需拉取的 Conntrack 实时快照、TCP 状态分布、NAT 映射与过滤范围/截断状态 | 仅在未暂停且获本地策略允许时申请 `conntrack`（`include_details=true`，`1000 ms`） |
 | `clients`（LAN 终端排行） | 实时及 30 天终端上下行流量、策略归属与观测覆盖状态（支持切换历史模式） | 实时模式下申请 `lan_clients` `2000 ms` 租约；历史模式零租约 |
 | `domains`（域名归属分析） | 按观测点与方向展示 Top-N 估算域名、`other`、`unknown` 及归属覆盖率（支持切换 30 天历史） | 仅当节点 `domain_attr` 状态为 `ok`/`degraded` 且非历史模式时申请 `3000 ms` 租约 |
 | `topology`（网络拓扑） | 接口列表（含 PPPoE 在线时长与 VLAN）、路由表、邻居表与 WireGuard Peer 状态 | 进入详情页拉取 `/api/v1/nodes/{node_id}/topology` 并接收实时拓扑推送 |
 
-#### 逐核 CPU 模式（目标版本）
+#### 逐核 CPU 模式
 
 实时 CPU 图默认显示整机。选择 **分核心** 后，Hub 才为当前节点申请 CPU 明细，图表按可用核心显示 CPU、SoftIRQ、IOwait 和软中断速率。切回 **整机**、切换节点或页面、将浏览器切到后台及断开连接时释放明细需求，末订阅结束后清空 Hub 的逐核缓存。历史模式仅显示整机 CPU，隐藏分核心选择器。节点能力不匹配时，页面显示逐核明细不可用，整机图表仍可使用。
 
@@ -57,4 +57,4 @@
 
 - **签发**：为指定 `node_id` 生成高熵随机 Token（前缀 `plt_`），明文仅展示一次。
 - **轮换**：签发新 Token 并支持短期并存宽限窗口（便于无中断滚动切换 Agent）。
-- **吊销**：立即失效并主动关闭该 Token 绑定的全部存量 gRPC 流（`ControlStream`、`TelemetryStream`、`FlowStream`），不影响其他节点。
+- **吊销**：立即失效并主动关闭该 Token 绑定的全部存量 gRPC 流（`ControlStream`、`TelemetryStream`、`FlowStream`、`CpuDetailStream`），不影响其他节点。

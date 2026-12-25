@@ -766,6 +766,9 @@ async fn get_node_history(
         let mut grouped: std::collections::BTreeMap<(String, i64), BucketDelta> =
             std::collections::BTreeMap::new();
         for row in &rows {
+            if crate::storage::is_legacy_cpu_series(mid, &row.labels_json) {
+                continue;
+            }
             let super_ts = row.bucket_start_ms.div_euclid(granularity_ms) * granularity_ms;
             let delta = row_to_delta(row);
             grouped
@@ -1170,12 +1173,17 @@ async fn get_node_detail_series(
     if let Err(resp) = require_session(&state, &headers) {
         return resp;
     }
-    let dto = build_node_detail_series(
-        &node_id,
-        query.cpu.as_deref(),
-        query.iface.as_deref(),
-        &state.realtime,
-    );
+    let mut dto = build_node_detail_series(&node_id, query.iface.as_deref(), &state.realtime);
+    let cpu_req = query.cpu.as_deref().map(str::trim);
+    let requested = cpu_req
+        .and_then(|cpu| cpu.strip_prefix("cpu"))
+        .and_then(|index| index.parse::<u32>().ok());
+    if cpu_req == Some("cores") || requested.is_some() {
+        let detail = state
+            .leases
+            .cpu_detail_series(&node_id, requested, now_ms());
+        overview::apply_cpu_detail_series(&mut dto, detail);
+    }
     (StatusCode::OK, Json(dto)).into_response()
 }
 
@@ -1201,6 +1209,9 @@ async fn get_node_metrics(
         Ok(rows) => {
             let buckets: Vec<MetricBucketDto> = rows
                 .into_iter()
+                .filter(|row| {
+                    !crate::storage::is_legacy_cpu_series(&query.metric_id, &row.labels_json)
+                })
                 .map(|r| {
                     let wm = r.weighted_mean();
                     let er = r.effective_rate_per_sec();
@@ -1811,7 +1822,7 @@ async fn handle_ws(
                                 };
                                 detail_nodes = demands
                                     .iter()
-                                    .filter(|d| d.include_details)
+                                    .filter(|d| d.module_id == "conntrack" && d.include_details)
                                     .map(|d| d.node_id.clone())
                                     .collect();
                                 let affected = state.leases.set_subscription(sub_id, demands);

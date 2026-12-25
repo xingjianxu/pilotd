@@ -23,7 +23,7 @@ import {
 } from "./stores/overviewStore";
 
 type ActiveTab = "overview" | "detail" | "config" | "tokens";
-type DetailSubTab = "metrics" | "flows" | "topology";
+type DetailSubTab = "metrics" | "flows" | "clients" | "topology";
 
 declare global {
   interface Window {
@@ -163,6 +163,14 @@ export default function App() {
           module_id: "conntrack",
           interval_ms: 1000,
           include_details: true,
+        });
+      }
+      if (detailSubTab === "clients") {
+        requests.push({
+          node_id: detailNodeId,
+          module_id: "lan_clients",
+          interval_ms: 2000,
+          include_details: false,
         });
       }
       return {

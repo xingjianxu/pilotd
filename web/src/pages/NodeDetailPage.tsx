@@ -5,6 +5,7 @@ import {
   fetchNodeConntrack,
   fetchNodeDetailSeries,
   fetchNodeHistory,
+  fetchNodeLanClients,
   fetchNodeProbes,
 } from "../api/client";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
@@ -16,9 +17,11 @@ import type {
   HistoryPointDto,
   HistoryQueryResponseDto,
   InterfaceInfoDto,
+  LanClientRankDto,
   ModuleHealthDto,
   NeighborEntryDto,
   NodeDetailSeriesDto,
+  NodeLanClientsResponseDto,
   NodeTopologyDto,
   ProbeTargetSummaryDto,
   RouteEntryDto,
@@ -41,7 +44,7 @@ import {
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-type DetailSubTab = "metrics" | "flows" | "topology";
+type DetailSubTab = "metrics" | "flows" | "clients" | "topology";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -163,6 +166,7 @@ export function NodeDetailPage({
   const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
   const [probesFallback, setProbesFallback] = useState<ProbeTargetSummaryDto[]>([]);
   const [conntrackFallback, setConntrackFallback] = useState<ConntrackSummaryDto | null>(null);
+  const [lanClients, setLanClients] = useState<NodeLanClientsResponseDto | null>(null);
   const [cpuReadout, setCpuReadout] = useState("游标：—");
   const [softirqRateReadout, setSoftirqRateReadout] = useState("游标：—");
   const [netReadout, setNetReadout] = useState("游标：—");
@@ -186,6 +190,7 @@ export function NodeDetailPage({
     setDetailSeries(null);
     setProbesFallback([]);
     setConntrackFallback(null);
+    setLanClients(null);
     setFrozenFlow(null);
     setHistoryData(null);
     setHistoryError(null);
@@ -256,6 +261,19 @@ export function NodeDetailPage({
       alive = false;
     };
   }, [nodeId, activeCpu, activeIface, historyMode, overview.deltaCount, overview.snapshotCount]);
+
+  useEffect(() => {
+    if (subTab !== "clients") return;
+    let alive = true;
+    fetchNodeLanClients(nodeId)
+      .then((res) => {
+        if (alive) setLanClients(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [nodeId, subTab, overview.deltaCount, overview.snapshotCount]);
 
   useEffect(() => {
     let alive = true;
@@ -588,6 +606,63 @@ export function NodeDetailPage({
         dataIndex: "dns_duration_ms",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatMsDatum(r.dns_duration_ms)}</span>,
+      },
+    ],
+    [],
+  );
+
+  const lanClientColumns: DataTableColumn<LanClientRankDto>[] = useMemo(
+    () => [
+      { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
+      {
+        key: "ip",
+        title: "终端 IP",
+        dataIndex: "ip",
+        width: 155,
+        render: (_v, r) => <span className="tabular">{r.ip}</span>,
+      },
+      {
+        key: "mac",
+        title: "MAC",
+        dataIndex: "mac",
+        width: 155,
+        render: (_v, r) => <span className="tabular">{r.mac}</span>,
+      },
+      { key: "hostname", title: "租约主机名", dataIndex: "hostname", width: 130 },
+      {
+        key: "evidence",
+        title: "身份证据",
+        dataIndex: "evidence",
+        width: 120,
+        render: (_v, r) => <Tag>{r.evidence}</Tag>,
+      },
+      {
+        key: "policy",
+        title: "策略标记",
+        dataIndex: "policy",
+        width: 105,
+        render: (_v, r) => <Tag>{r.policy}</Tag>,
+      },
+      {
+        key: "upload",
+        title: "上行",
+        dataIndex: "upload_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
+      },
+      {
+        key: "download",
+        title: "下行",
+        dataIndex: "download_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
+      },
+      {
+        key: "total",
+        title: "合计",
+        dataIndex: "total_bytes",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
       },
     ],
     [],
@@ -1167,6 +1242,13 @@ export function NodeDetailPage({
             </Button>
             <Button
               size="small"
+              aria-pressed={subTab === "clients"}
+              onClick={() => onSubTabChange("clients")}
+            >
+              终端排行
+            </Button>
+            <Button
+              size="small"
               aria-pressed={subTab === "topology"}
               onClick={() => onSubTabChange("topology")}
             >
@@ -1245,6 +1327,28 @@ export function NodeDetailPage({
               columns={flowColumns}
               dataSource={filteredEntries}
               scroll={{ x: 1020 }}
+            />
+          </div>
+        ) : subTab === "clients" ? (
+          <div style={{ display: "grid", gap: 10 }}>
+            {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
+            <div className="module-badges tabular">
+              <Tag>
+                {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
+              </Tag>
+              <Tag>
+                {`覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
+              </Tag>
+              <Tag>{`终端数 ${lanClients?.clients.length ?? 0}`}</Tag>
+              {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
+            </div>
+            <DataTable<LanClientRankDto>
+              rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
+              size="small"
+              pagination={false}
+              columns={lanClientColumns}
+              dataSource={lanClients?.clients ?? []}
+              scroll={{ x: 1080 }}
             />
           </div>
         ) : (

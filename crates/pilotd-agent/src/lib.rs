@@ -20,13 +20,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::collector::{
-    Collector, ConntrackCollector, EbpfNetCollector, NetIfCollector, ProbeCollector, SysCollector,
+    Collector, ConntrackCollector, EbpfNetCollector, LanClientsCollector, NetIfCollector,
+    ProbeCollector, SysCollector,
 };
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
 use crate::source::conntrack::SysfsCtnetlinkStatsSource;
 use crate::source::ebpf::{default_tc_backend, TcAttachPlan};
 use crate::source::ebpf_cgroup::{default_cgroup_backend, CgroupAttachPlan};
+use crate::source::lan_clients::new_shared_lan_obs_queue;
 use crate::source::probe::ProbeBudget;
 use crate::source::SystemSources;
 use crate::transport::{TransportRunner, TransportStatus};
@@ -205,6 +207,13 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         cgroup_paths: cfg.ebpf.cgroup_paths.clone(),
         max_entries_per_cgroup: pilotd_ebpf_common::MAX_CGROUP_KEYS,
     };
+    let lan_obs_queue = new_shared_lan_obs_queue();
+    let lan_scope = cfg
+        .ebpf
+        .tc_lan_ifaces
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "lan".to_string());
     let ebpf_collector = EbpfNetCollector::new(
         interval,
         cfg.policy.allow_ebpf_tc,
@@ -216,6 +225,15 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         cfg.policy.allow_ebpf_cgroup,
         cgroup_plan,
         default_cgroup_backend(),
+    )
+    .with_lan_obs_queue(lan_obs_queue.clone());
+    let lan_clients_collector = LanClientsCollector::new(
+        interval,
+        cfg.policy.allow_ebpf_tc,
+        cfg.policy.allow_dhcp_leases,
+        cfg.policy.dhcp_lease_file.clone(),
+        lan_scope,
+        lan_obs_queue,
     );
     vec![
         Box::new(SysCollector::new(interval)),
@@ -227,6 +245,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
             probe_budget,
         )),
         Box::new(ebpf_collector),
+        Box::new(lan_clients_collector),
     ]
 }
 

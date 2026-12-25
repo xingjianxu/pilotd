@@ -370,6 +370,35 @@ pub struct NodeTrafficSummaryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LanClientRankDto {
+    pub scope: String,
+    pub ip: String,
+    pub mac: String,
+    pub hostname: String,
+    pub evidence: String,
+    pub policy: String,
+    #[ts(type = "number")]
+    pub upload_bytes: u64,
+    #[ts(type = "number")]
+    pub download_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number | null")]
+    pub last_collected_at_ms: Option<i64>,
+    pub quality: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeLanClientsResponseDto {
+    pub node_id: String,
+    pub module_state: String,
+    pub coverage: String,
+    pub reason: String,
+    pub source_note: String,
+    pub clients: Vec<LanClientRankDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConntrackSummaryDto {
     pub node_id: String,
     pub count: MetricDatumDto,
@@ -728,6 +757,8 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeProbesResponseDto::export_all_to(out_dir)?;
     TrafficSourceBucketDto::export_all_to(out_dir)?;
     NodeTrafficSummaryDto::export_all_to(out_dir)?;
+    LanClientRankDto::export_all_to(out_dir)?;
+    NodeLanClientsResponseDto::export_all_to(out_dir)?;
     ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;

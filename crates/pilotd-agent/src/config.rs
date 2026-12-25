@@ -199,6 +199,10 @@ pub struct PolicyConfig {
     #[serde(default)]
     pub allow_domain_tracking: bool,
     #[serde(default)]
+    pub allow_dhcp_leases: bool,
+    #[serde(default)]
+    pub dhcp_lease_file: Option<PathBuf>,
+    #[serde(default)]
     pub probe_targets: Vec<String>,
 }
 

@@ -48,8 +48,6 @@ for page in \
   reference/hub-config.html \
   reference/agent-config.html \
   reference/api-and-protocol.html \
-  verification/index.html \
-  verification/phase0-baseline.html \
   logo.svg \
   favicon.svg; do
   test -f "$PILOTD_DOCS_DIST/$page"

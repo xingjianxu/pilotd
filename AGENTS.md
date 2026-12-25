@@ -1,6 +1,6 @@
 # pilotd 开发指南
 
-仓库为 [xingjianxu/pilotd](https://github.com/xingjianxu/pilotd)。开发前阅读 [架构设计](docs/ARCHITECTURE.md)，按第 1 节核对设计约束，按第 10、12 节选取与任务相关的实施阶段和验收场景。默认分支以 GitHub 实际配置为准。
+仓库为 [xingjianxu/pilotd](https://github.com/xingjianxu/pilotd)。开发前阅读 [架构设计](docs/ARCHITECTURE.md)，按第 1 节核对设计约束，按第 12 节选取与任务相关的验收场景。默认分支以 GitHub 实际配置为准。
 
 ## 必用技能与授权
 

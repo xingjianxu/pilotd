@@ -7,32 +7,32 @@
       "frame_ms_p50": 33.3,
       "frame_ms_p95": 33.4,
       "frame_ms_max": 33.4,
-      "filter_interaction_ms": 33.3,
+      "filter_interaction_ms": 33.4,
       "dom_nodes": 298,
       "row_count": 2000,
-      "js_heap_mib": 23.13
+      "js_heap_mib": 27.05
     },
     "paged_500": {
       "mode": "paged-500",
       "replacements": 15,
-      "frame_ms_p50": 198.7,
-      "frame_ms_p95": 227,
-      "frame_ms_max": 234.8,
+      "frame_ms_p50": 196.5,
+      "frame_ms_p95": 213.2,
+      "frame_ms_max": 244.9,
       "filter_interaction_ms": 156.8,
       "dom_nodes": 7636,
       "row_count": 500,
-      "js_heap_mib": 71.61
+      "js_heap_mib": 59.71
     },
     "full_2000": {
       "mode": "full-2000",
       "replacements": 15,
-      "frame_ms_p50": 744.2,
-      "frame_ms_p95": 840.4,
-      "frame_ms_max": 841,
-      "filter_interaction_ms": 238.1,
+      "frame_ms_p50": 761.3,
+      "frame_ms_p95": 850.3,
+      "frame_ms_max": 865.1,
+      "filter_interaction_ms": 245.2,
       "dom_nodes": 30136,
       "row_count": 2000,
-      "js_heap_mib": 456.83
+      "js_heap_mib": 286.24
     }
   },
   "pause_filter_resume": {
@@ -48,34 +48,41 @@
     "uplot_setdata_2charts_ms_p50": 0,
     "uplot_setdata_2charts_ms_max": 0,
     "light_tokens": {
-      "bg": "",
-      "fgText": "",
-      "border": "",
+      "bg": "#fff",
+      "fgText": "#494742",
+      "border": "#e9e9e7",
       "accentBlue": "#2563ad"
     },
     "dark_tokens": {
-      "bg": "",
-      "fgText": "",
-      "border": "",
-      "accentBlue": "#2563ad"
+      "bg": "#20201f",
+      "fgText": "#d6d3cc",
+      "border": "#3d3c39",
+      "accentBlue": "#86b5ed"
     },
-    "theme_switch_ms": 34.6,
-    "resize_ms": 30.3,
-    "canvas_width_narrow": 680,
+    "theme_switch_ms": 30.5,
+    "resize_ms": 31.6,
+    "resize_restore_ms": 32.4,
+    "canvas_width_narrow": 340,
     "canvas_width_wide": 680,
-    "history_1y_8760pts_render_ms": 66.9
+    "history_1y_8760pts_render_ms": 83,
+    "linked_cursor": {
+      "dispatched": true,
+      "net_readout": "t=1782428097 · RX 63.7 Mbps · TX 13.3 Mbps",
+      "cpu_readout": "t=1782428097 · CPU 63.7% · SoftIRQ 13.3%",
+      "synced": true
+    }
   },
   "bundle_summary": {
     "total_asset_files": 266,
-    "total_assets_bytes": 9484378,
+    "total_assets_bytes": 9484456,
     "core_chunks": [
       {
-        "file": "index-Bsk7kBzo.js",
-        "bytes": 922987
+        "file": "index-D9mt70_j.css",
+        "bytes": 301969
       },
       {
-        "file": "index-C2RT1Y2k.css",
-        "bytes": 301933
+        "file": "index-DEZQ1zXl.js",
+        "bytes": 923029
       },
       {
         "file": "uplot-BMlUyt4t.js",

@@ -16,6 +16,7 @@ body {
 .app-shell {
   padding: 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   max-width: 1440px;
   margin: 0 auto;

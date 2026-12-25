@@ -145,7 +145,7 @@ async function run() {
     }
     const ver = await cdp.eval("navigator.userAgent");
 
-    // Helper: measure 20 snapshot replacements in a given table mode
+    // Helper: measure 15 snapshot replacements in a given table mode
     async function benchMode(mode, startSeq) {
       await cdp.eval(`window.__PILOTD_BENCH__.setTableMode(${JSON.stringify(mode)})`);
       await cdp.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
@@ -222,12 +222,21 @@ async function run() {
 
       const tResize0 = performance.now();
       window.__PILOTD_BENCH__.setContainerWidth(760);
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const canvasNarrow = document.querySelector(".chart-host canvas")?.width || 0;
+      const waitWidth = async (pred, timeoutMs = 1500) => {
+        const end = performance.now() + timeoutMs;
+        while (performance.now() < end) {
+          await new Promise(r => requestAnimationFrame(r));
+          const w = document.querySelector(".chart-host canvas")?.width || 0;
+          if (pred(w)) return w;
+        }
+        return document.querySelector(".chart-host canvas")?.width || 0;
+      };
+      const canvasNarrow = await waitWidth((w) => w > 0 && w < 500);
       const resizeMs = performance.now() - tResize0;
+      const tRestore0 = performance.now();
       window.__PILOTD_BENCH__.setContainerWidth(null);
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const canvasWide = document.querySelector(".chart-host canvas")?.width || 0;
+      const canvasWide = await waitWidth((w) => w > 600);
+      const resizeRestoreMs = performance.now() - tRestore0;
 
       const tHist0 = performance.now();
       window.__PILOTD_BENCH__.setRangeMode("history-1y");
@@ -240,12 +249,37 @@ async function run() {
         darkTokens: darkState.resolvedTokens,
         themeSwitchMs: Number(themeSwitchMs.toFixed(2)),
         resizeMs: Number(resizeMs.toFixed(2)),
+        resizeRestoreMs: Number(resizeRestoreMs.toFixed(2)),
         canvasNarrow,
         canvasWide,
         histRenderMs: Number(histRenderMs.toFixed(2)),
       };
     })()`);
     chartBench.tickMs.sort((a, b) => a - b);
+
+    // Linked cursor check via real CDP mouseMoved over the first chart overlay
+    const overlayRect = await cdp.eval(`(() => {
+      const el = document.querySelectorAll(".chart-host .u-over")[0];
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+    })()`);
+    let linkedCursor = { dispatched: false, net_readout: "", cpu_readout: "", synced: false };
+    if (overlayRect) {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: Math.round(overlayRect.x),
+        y: Math.round(overlayRect.y),
+      });
+      await cdp.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      const readouts = await cdp.eval(`Array.from(document.querySelectorAll(".cursor-bar")).map(el => el.textContent || "")`);
+      linkedCursor = {
+        dispatched: true,
+        net_readout: readouts[0] || "",
+        cpu_readout: readouts[1] || "",
+        synced: Boolean(readouts[0]?.startsWith("t=") && readouts[1]?.startsWith("t=")),
+      };
+    }
 
     // Save screenshots (dark + light)
     const darkShot = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -255,16 +289,18 @@ async function run() {
     const lightShot = await cdp.send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(REPORT_DIR, "issue-5-light.png"), Buffer.from(lightShot.data, "base64"));
 
-    // Collect dist chunk sizes
+    // Collect dist chunk summary
     const assetsDir = path.join(DIST_DIR, "assets");
-    const chunks = fs.readdirSync(assetsDir).map((f) => ({
+    const allChunks = fs.readdirSync(assetsDir).map((f) => ({
       file: f,
       bytes: fs.statSync(path.join(assetsDir, f)).size,
     }));
+    const totalBytes = allChunks.reduce((a, b) => a + b.bytes, 0);
+    const coreChunks = allChunks.filter((c) => c.file.startsWith("index-") || c.file.startsWith("uplot-"));
+    const lazyBytes = totalBytes - coreChunks.reduce((a, b) => a + b.bytes, 0);
 
     const out = {
       browser: ver,
-      chunks,
       table_modes: {
         virtual_2000: modeVirtual,
         paged_500: modePaged500,
@@ -286,9 +322,18 @@ async function run() {
         dark_tokens: chartBench.darkTokens,
         theme_switch_ms: chartBench.themeSwitchMs,
         resize_ms: chartBench.resizeMs,
+        resize_restore_ms: chartBench.resizeRestoreMs,
         canvas_width_narrow: chartBench.canvasNarrow,
         canvas_width_wide: chartBench.canvasWide,
         history_1y_8760pts_render_ms: chartBench.histRenderMs,
+        linked_cursor: linkedCursor,
+      },
+      bundle_summary: {
+        total_asset_files: allChunks.length,
+        total_assets_bytes: totalBytes,
+        core_chunks: coreChunks,
+        other_lazy_chunks_count: allChunks.length - coreChunks.length,
+        other_lazy_chunks_bytes: lazyBytes,
       },
     };
     fs.writeFileSync(path.join(REPORT_DIR, "issue-5-results.json"), JSON.stringify(out, null, 2));

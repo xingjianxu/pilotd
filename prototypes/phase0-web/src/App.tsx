@@ -166,7 +166,8 @@ export default function App() {
       pushSnapshot,
       tickCharts,
       getState: () => {
-        const cs = getComputedStyle(document.body);
+        const host = document.querySelector(".app-shell") || document.body;
+        const cs = getComputedStyle(host);
         return {
           theme,
           tableMode,

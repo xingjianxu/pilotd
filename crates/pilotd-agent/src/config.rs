@@ -30,7 +30,51 @@ pub struct AgentConfig {
     #[serde(default)]
     pub collector: CollectorSection,
     #[serde(default)]
+    pub transport: TransportBufferConfig,
+    #[serde(default)]
     pub runtime: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportBufferConfig {
+    #[serde(default = "default_flush_window_ms")]
+    pub flush_window_ms: u64,
+    #[serde(default = "default_max_samples_per_batch")]
+    pub max_samples_per_batch: usize,
+    #[serde(default = "default_max_batch_bytes")]
+    pub max_batch_bytes: usize,
+    #[serde(default = "default_ring_buffer_bytes")]
+    pub ring_buffer_bytes: usize,
+    #[serde(default = "default_max_buffered_batches")]
+    pub max_buffered_batches: usize,
+    #[serde(default = "default_max_in_flight_batches")]
+    pub max_in_flight_batches: u32,
+    #[serde(default = "default_max_in_flight_bytes")]
+    pub max_in_flight_bytes: u64,
+    #[serde(default = "default_backfill_max_batches_per_sec")]
+    pub backfill_max_batches_per_sec: u32,
+    #[serde(default = "default_reconnect_backoff_min_ms")]
+    pub reconnect_backoff_min_ms: u64,
+    #[serde(default = "default_reconnect_backoff_max_ms")]
+    pub reconnect_backoff_max_ms: u64,
+}
+
+impl Default for TransportBufferConfig {
+    fn default() -> Self {
+        Self {
+            flush_window_ms: default_flush_window_ms(),
+            max_samples_per_batch: default_max_samples_per_batch(),
+            max_batch_bytes: default_max_batch_bytes(),
+            ring_buffer_bytes: default_ring_buffer_bytes(),
+            max_buffered_batches: default_max_buffered_batches(),
+            max_in_flight_batches: default_max_in_flight_batches(),
+            max_in_flight_bytes: default_max_in_flight_bytes(),
+            backfill_max_batches_per_sec: default_backfill_max_batches_per_sec(),
+            reconnect_backoff_min_ms: default_reconnect_backoff_min_ms(),
+            reconnect_backoff_max_ms: default_reconnect_backoff_max_ms(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,6 +208,36 @@ fn default_max_boost_ttl_secs() -> u64 {
 }
 fn default_max_flow_entries() -> u32 {
     2000
+}
+fn default_flush_window_ms() -> u64 {
+    300
+}
+fn default_max_samples_per_batch() -> usize {
+    16
+}
+fn default_max_batch_bytes() -> usize {
+    32 * 1024
+}
+fn default_ring_buffer_bytes() -> usize {
+    4 * 1024 * 1024
+}
+fn default_max_buffered_batches() -> usize {
+    4096
+}
+fn default_max_in_flight_batches() -> u32 {
+    32
+}
+fn default_max_in_flight_bytes() -> u64 {
+    1024 * 1024
+}
+fn default_backfill_max_batches_per_sec() -> u32 {
+    20
+}
+fn default_reconnect_backoff_min_ms() -> u64 {
+    1_000
+}
+fn default_reconnect_backoff_max_ms() -> u64 {
+    30_000
 }
 
 impl AgentConfig {
@@ -302,6 +376,54 @@ impl AgentConfig {
         if self.limits.max_flow_entries == 0 {
             return Err(ConfigError::Invalid(
                 "limits.max_flow_entries must be > 0".into(),
+            ));
+        }
+        let t = &self.transport;
+        if t.flush_window_ms < 10 {
+            return Err(ConfigError::Invalid(
+                "transport.flush_window_ms must be >= 10".into(),
+            ));
+        }
+        if t.max_samples_per_batch == 0 {
+            return Err(ConfigError::Invalid(
+                "transport.max_samples_per_batch must be >= 1".into(),
+            ));
+        }
+        if t.max_batch_bytes < 1024 {
+            return Err(ConfigError::Invalid(
+                "transport.max_batch_bytes must be >= 1024".into(),
+            ));
+        }
+        if t.ring_buffer_bytes < 64 * 1024 {
+            return Err(ConfigError::Invalid(
+                "transport.ring_buffer_bytes must be >= 65536".into(),
+            ));
+        }
+        if t.max_buffered_batches == 0 {
+            return Err(ConfigError::Invalid(
+                "transport.max_buffered_batches must be >= 1".into(),
+            ));
+        }
+        if t.max_in_flight_batches == 0 {
+            return Err(ConfigError::Invalid(
+                "transport.max_in_flight_batches must be >= 1".into(),
+            ));
+        }
+        if t.max_in_flight_bytes < t.max_batch_bytes as u64 {
+            return Err(ConfigError::Invalid(
+                "transport.max_in_flight_bytes must be >= transport.max_batch_bytes".into(),
+            ));
+        }
+        if t.backfill_max_batches_per_sec == 0 {
+            return Err(ConfigError::Invalid(
+                "transport.backfill_max_batches_per_sec must be >= 1".into(),
+            ));
+        }
+        if t.reconnect_backoff_min_ms < 50
+            || t.reconnect_backoff_max_ms < t.reconnect_backoff_min_ms
+        {
+            return Err(ConfigError::Invalid(
+                "transport reconnect backoff bounds invalid (min >= 50, max >= min)".into(),
             ));
         }
         Ok(())

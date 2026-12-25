@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use pilotd_proto::v1::{
     CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, ModuleCapability,
-    ModuleState,
+    ModuleState, TopologySnapshot,
 };
 use thiserror::Error;
 
@@ -86,6 +86,7 @@ pub struct CollectContext {
 #[derive(Debug, Clone)]
 pub struct CollectOutput {
     pub samples: Vec<MetricSample>,
+    pub topologies: Vec<TopologySnapshot>,
     pub state: ModuleState,
     pub coverage: CoverageState,
     pub reason: String,
@@ -95,6 +96,7 @@ impl CollectOutput {
     pub fn ok(samples: Vec<MetricSample>) -> Self {
         Self {
             samples,
+            topologies: Vec::new(),
             state: ModuleState::Ok,
             coverage: CoverageState::Full,
             reason: String::new(),
@@ -104,10 +106,16 @@ impl CollectOutput {
     pub fn degraded(samples: Vec<MetricSample>, reason: String) -> Self {
         Self {
             samples,
+            topologies: Vec::new(),
             state: ModuleState::Degraded,
             coverage: CoverageState::Partial,
             reason,
         }
+    }
+
+    pub fn with_topologies(mut self, topologies: Vec<TopologySnapshot>) -> Self {
+        self.topologies = topologies;
+        self
     }
 }
 

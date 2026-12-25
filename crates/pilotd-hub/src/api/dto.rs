@@ -164,6 +164,22 @@ pub struct ModuleHealthDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct BufferStatsDto {
+    #[ts(type = "number")]
+    pub buffered_batches: u64,
+    #[ts(type = "number")]
+    pub buffered_bytes: u64,
+    #[ts(type = "number")]
+    pub in_flight_batches: u64,
+    #[ts(type = "number")]
+    pub oldest_batch_age_ms: u64,
+    #[ts(type = "number")]
+    pub evicted_batches: u64,
+    #[ts(type = "number")]
+    pub dropped_oversize_samples: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeOverviewDto {
     pub node_id: String,
     pub online: bool,
@@ -181,6 +197,10 @@ pub struct NodeOverviewDto {
     pub data_age_ms: Option<i64>,
     #[ts(type = "number")]
     pub acked_seq: u64,
+    #[ts(type = "number")]
+    pub session_changes: u64,
+    pub backfilling: bool,
+    pub buffer: Option<BufferStatsDto>,
     pub cpu_utilization: MetricDatumDto,
     pub softirq_pct: MetricDatumDto,
     pub mem_used_pct: MetricDatumDto,
@@ -296,6 +316,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     RotateTokenResponseDto::export_all_to(out_dir)?;
     RevokeTokenResponseDto::export_all_to(out_dir)?;
     MetricDatumDto::export_all_to(out_dir)?;
+    BufferStatsDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;

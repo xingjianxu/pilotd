@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{CoverageState, MetricSample, ModuleCapability, ModuleState, ModuleStatus};
+use pilotd_proto::v1::{
+    CoverageState, MetricSample, ModuleCapability, ModuleState, ModuleStatus, TopologySnapshot,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +21,7 @@ pub struct CollectedBatch {
     pub module_id: String,
     pub collected_at_ms: i64,
     pub samples: Vec<MetricSample>,
+    pub topologies: Vec<TopologySnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -369,11 +372,12 @@ fn spawn_module_worker(
                 Ok(Ok(Ok(output))) => {
                     let sample_count = output.samples.len() as u64;
                     let mut dropped = 0u64;
-                    if !output.samples.is_empty() {
+                    if !output.samples.is_empty() || !output.topologies.is_empty() {
                         let batch = CollectedBatch {
                             module_id: module_id.clone(),
                             collected_at_ms,
                             samples: output.samples,
+                            topologies: output.topologies,
                         };
                         if sample_tx.try_send(batch).is_err() {
                             dropped = sample_count;

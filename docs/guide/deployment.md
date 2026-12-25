@@ -33,7 +33,7 @@
 | `--ref <git-ref>` | 指定要打包的 Git 提交（默认 `HEAD`） |
 | `--source-only` | 仅生成源码归档、真实 `sha256sums` 的 `PKGBUILD` 与 `build.env` |
 | `--container` / `--engine <podman\|docker>` / `--image <ref>` | 显式选择容器引擎与镜像 |
-| `--pkgver <ver>` / `--pkgrel <rel>` | 覆盖版本号或修订号（默认读取 `Cargo.toml`） |
+| `--pkgver <ver>` / `--pkgrel <rel>` | 覆盖版本号或修订号，默认从目标提交的 `Cargo.toml` 和 `PKGBUILD` 读取 |
 | `--keep-old` | 保留输出目录中已有的旧版本包 |
 | `--no-check` / `--syncdeps` | 透传 `--nocheck` 或原生模式的 `--syncdeps` |
 

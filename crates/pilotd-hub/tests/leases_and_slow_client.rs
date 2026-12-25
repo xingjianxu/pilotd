@@ -400,6 +400,7 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
+        probe: Default::default(),
         policy: PolicyConfig {
             allow_conntrack_details: true,
             ..PolicyConfig::default()

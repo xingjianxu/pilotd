@@ -145,6 +145,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
             http2_keepalive_timeout_secs: 45,
         },
         policy: PolicyConfig::default(),
+        probe: Default::default(),
         limits: LimitsConfig {
             min_interval_ms: 4_000,
             max_boost_ttl_secs: 60,

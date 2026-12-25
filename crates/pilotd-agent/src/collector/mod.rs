@@ -1,5 +1,6 @@
 pub mod mock_flow;
 pub mod net_if;
+pub mod probe;
 pub mod sys;
 
 use std::time::Instant;
@@ -13,6 +14,7 @@ use thiserror::Error;
 use crate::source::SystemSources;
 
 pub use net_if::NetIfCollector;
+pub use probe::ProbeCollector;
 pub use sys::SysCollector;
 
 pub mod metrics {
@@ -43,6 +45,13 @@ pub mod metrics {
     pub const NET_IF_TX_ERRORS: &str = "net_if.tx_errors";
     pub const NET_IF_OPERSTATE: &str = "net_if.operstate";
     pub const NET_IF_PPPOE_UPTIME_SECS: &str = "net_if.pppoe.uptime_secs";
+
+    pub const PROBE_RTT_MS: &str = "probe.rtt_ms";
+    pub const PROBE_JITTER_MS: &str = "probe.jitter_ms";
+    pub const PROBE_LOSS_PPM: &str = "probe.loss_ppm";
+    pub const PROBE_SENT: &str = "probe.sent";
+    pub const PROBE_LOST: &str = "probe.lost";
+    pub const PROBE_DNS_DURATION_MS: &str = "probe.dns_duration_ms";
 }
 
 #[derive(Debug, Error)]
@@ -70,6 +79,7 @@ pub struct EffectiveModuleConfig {
     pub interval_ms: u32,
     pub topology_every_n: u32,
     pub include_details: bool,
+    pub probe_targets: Vec<String>,
 }
 
 pub struct InitContext {

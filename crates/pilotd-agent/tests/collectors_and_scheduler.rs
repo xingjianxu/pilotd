@@ -857,6 +857,7 @@ fn offline_config_snapshot_ignores_corrupt_or_zero_version_files() {
                 interval_ms: 5000,
                 topology_every_n: 10,
                 details_allowed: false,
+                probe_targets: vec![],
             },
         )]
         .into_iter()

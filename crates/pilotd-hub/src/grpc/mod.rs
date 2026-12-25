@@ -409,6 +409,7 @@ impl PilotdService for PilotdGrpcService {
                                                 interval_ms: m.interval_ms,
                                                 topology_every_n: m.topology_every_n,
                                                 details_allowed: m.details_allowed,
+                                                probe_targets: m.probe_targets,
                                             })
                                             .collect(),
                                     })),
@@ -477,6 +478,7 @@ impl PilotdService for PilotdGrpcService {
                                 interval_ms: m.interval_ms,
                                 topology_every_n: m.topology_every_n,
                                 details_allowed: m.details_allowed,
+                                probe_targets: m.probe_targets.clone(),
                             })
                             .collect();
                         if nodes.on_config_ack_for_conn(&auth_node_id, cid, &ack) {

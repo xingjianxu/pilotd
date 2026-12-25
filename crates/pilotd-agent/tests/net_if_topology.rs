@@ -174,6 +174,7 @@ fn pppoe_uptime_tracks_monotonically_and_resets_on_ifindex_or_down() {
         interval_ms: 1_000,
         topology_every_n: 1,
         include_details: false,
+        probe_targets: vec![],
     })
     .unwrap();
 
@@ -305,6 +306,7 @@ fn topology_cadence_and_wireguard_degradation_preserve_basic_metrics() {
         interval_ms: 1_000,
         topology_every_n: 3,
         include_details: false,
+        probe_targets: vec![],
     })
     .unwrap();
 

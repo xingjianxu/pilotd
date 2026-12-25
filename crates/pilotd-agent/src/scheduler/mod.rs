@@ -121,6 +121,7 @@ impl SchedulerHandle {
                 interval_ms: m.interval_ms,
                 topology_every_n: m.topology_every_n,
                 details_allowed: m.details_allowed,
+                probe_targets: m.probe_targets.clone(),
             })
             .collect();
         out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
@@ -138,6 +139,7 @@ impl SchedulerHandle {
                     interval_ms: m.interval_ms,
                     topology_every_n: m.topology_every_n,
                     details_allowed: m.details_allowed,
+                    probe_targets: m.probe_targets.clone(),
                 })
                 .collect();
             out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
@@ -211,6 +213,33 @@ impl SchedulerHandle {
                     reason,
                 };
             }
+            let validated_probe_targets = if mid == "probe" && !m.probe_targets.is_empty() {
+                let mut targets = Vec::with_capacity(m.probe_targets.len());
+                for raw in &m.probe_targets {
+                    if let Err(reason) = crate::source::probe::validate_target_against_policy(
+                        raw,
+                        &self.policy.probe_targets,
+                    ) {
+                        return ConfigAck {
+                            version: push.version,
+                            status: ConfigAckStatus::RejectedPolicy as i32,
+                            effective_modules: current_snapshot(&guard),
+                            reason,
+                        };
+                    }
+                    targets.push(raw.trim().to_string());
+                }
+                targets
+            } else if !m.probe_targets.is_empty() {
+                return ConfigAck {
+                    version: push.version,
+                    status: ConfigAckStatus::RejectedInvalid as i32,
+                    effective_modules: current_snapshot(&guard),
+                    reason: format!("{mid} does not accept probe_targets"),
+                };
+            } else {
+                Vec::new()
+            };
             let meta_min = self
                 .metas
                 .get(mid)
@@ -235,6 +264,7 @@ impl SchedulerHandle {
                     interval_ms: clamped,
                     topology_every_n,
                     details_allowed: m.details_allowed,
+                    probe_targets: validated_probe_targets,
                 },
             );
         }
@@ -512,12 +542,14 @@ impl SchedulerHandle {
                 interval_ms: eff_interval,
                 topology_every_n: base.topology_every_n,
                 include_details: false,
+                probe_targets: base.probe_targets.clone(),
             };
             tx.send_if_modified(|cur| {
                 if cur.enabled != target.enabled
                     || cur.interval_ms != target.interval_ms
                     || cur.topology_every_n != target.topology_every_n
                     || cur.include_details != target.include_details
+                    || cur.probe_targets != target.probe_targets
                 {
                     *cur = target.clone();
                     true
@@ -626,33 +658,51 @@ impl CollectorScheduler {
             // 2. Determine initial schedule from offline snapshot (re-validated against local policy/limits!)
             //    or safe low-freq defaults (ONLY `sys` and basic `net_if` enabled).
             let default_enabled = matches!(meta.module_id, "sys" | "net_if");
-            let (mut req_enabled, req_interval, req_topo_n, mut req_details) = offline_snapshot
-                .and_then(|snap| snap.modules.get(&module_id))
-                .map(|m| {
-                    (
-                        m.enabled,
-                        m.interval_ms,
-                        if m.topology_every_n == 0 {
-                            10
-                        } else {
-                            m.topology_every_n
-                        },
-                        m.details_allowed,
-                    )
-                })
-                .unwrap_or((
-                    default_enabled,
-                    meta.default_interval_ms.max(cfg.default_interval_ms),
-                    10,
-                    false,
-                ));
+            let (mut req_enabled, req_interval, req_topo_n, mut req_details, mut req_probe_targets) =
+                offline_snapshot
+                    .and_then(|snap| snap.modules.get(&module_id))
+                    .map(|m| {
+                        (
+                            m.enabled,
+                            m.interval_ms,
+                            if m.topology_every_n == 0 {
+                                10
+                            } else {
+                                m.topology_every_n
+                            },
+                            m.details_allowed,
+                            m.probe_targets.clone(),
+                        )
+                    })
+                    .unwrap_or((
+                        default_enabled,
+                        meta.default_interval_ms.max(cfg.default_interval_ms),
+                        10,
+                        false,
+                        Vec::new(),
+                    ));
 
             if let Err(reason) =
                 validate_module_policy(&module_id, req_enabled, req_details, &cfg.policy)
             {
                 req_enabled = false;
                 req_details = false;
+                req_probe_targets.clear();
                 init_clamped_reasons.push(reason);
+            }
+            if module_id == "probe" && !req_probe_targets.is_empty() {
+                let mut valid = Vec::new();
+                for raw in &req_probe_targets {
+                    if let Err(reason) = crate::source::probe::validate_target_against_policy(
+                        raw,
+                        &cfg.policy.probe_targets,
+                    ) {
+                        init_clamped_reasons.push(reason);
+                    } else {
+                        valid.push(raw.clone());
+                    }
+                }
+                req_probe_targets = valid;
             }
 
             let clamped_interval = clamp_interval_ms(
@@ -670,6 +720,7 @@ impl CollectorScheduler {
                 interval_ms: clamped_interval,
                 topology_every_n: req_topo_n,
                 include_details: false,
+                probe_targets: req_probe_targets.clone(),
             };
             effective_map.insert(
                 module_id.clone(),
@@ -678,6 +729,7 @@ impl CollectorScheduler {
                     interval_ms: effective_cfg.interval_ms,
                     topology_every_n: effective_cfg.topology_every_n,
                     details_allowed: req_details && meta.supports_details,
+                    probe_targets: req_probe_targets,
                 },
             );
 
@@ -771,6 +823,7 @@ impl CollectorScheduler {
                             m.topology_every_n
                         },
                         details_allowed,
+                        probe_targets: m.probe_targets.clone(),
                     },
                 );
             }
@@ -874,6 +927,7 @@ impl CollectorScheduler {
             ),
             topology_every_n: 10,
             include_details: include_details && meta.supports_details,
+            probe_targets: Vec::new(),
         };
         let _ = tx.send(eff.clone());
         Some(eff)

@@ -119,6 +119,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 1_000,
             topology_every_n: 5,
             details_allowed: false,
+            probe_targets: vec![],
         }],
     });
     assert_eq!(ack1.status, ConfigAckStatus::Clamped as i32);
@@ -145,6 +146,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 60_000,
             topology_every_n: 1,
             details_allowed: false,
+            probe_targets: vec![],
         }],
     });
     assert_eq!(ack1_dup.version, 1);
@@ -166,6 +168,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: false,
+            probe_targets: vec![],
         },
         ModuleConfig {
             module_id: "conntrack".into(),
@@ -173,6 +176,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: true,
+            probe_targets: vec![],
         },
         ModuleConfig {
             module_id: "probe".into(),
@@ -180,6 +184,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: false,
+            probe_targets: vec![],
         },
     ] {
         let rej = sched.apply_config_push(&ConfigPush {
@@ -206,6 +211,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 5_000,
             topology_every_n: 8,
             details_allowed: false,
+            probe_targets: vec![],
         }],
     });
     assert_eq!(ack3.status, ConfigAckStatus::Applied as i32);
@@ -252,6 +258,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             interval_ms: 2_000,
             topology_every_n: 10,
             details_allowed: false,
+            probe_targets: vec![],
         }],
     });
     assert_eq!(fail_ack.status, ConfigAckStatus::RejectedInvalid as i32);
@@ -321,6 +328,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
             interval_ms: 1_000,
             topology_every_n: 5,
             details_allowed: false,
+            probe_targets: vec![],
         },
     );
     mods.insert(
@@ -330,6 +338,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
             interval_ms: 1_000,
             topology_every_n: 10,
             details_allowed: true,
+            probe_targets: vec![],
         },
     );
     mods.insert(
@@ -339,6 +348,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
             interval_ms: 1_000,
             topology_every_n: 10,
             details_allowed: false,
+            probe_targets: vec![],
         },
     );
     EffectiveConfigSnapshot {

@@ -51,6 +51,8 @@ pub struct StoredModuleConfig {
     pub topology_every_n: u32,
     #[serde(default)]
     pub details_allowed: bool,
+    #[serde(default)]
+    pub probe_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

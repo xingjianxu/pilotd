@@ -19,9 +19,12 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use crate::collector::{Collector, NetIfCollector, ProbeCollector, SysCollector};
+use crate::collector::{
+    Collector, ConntrackCollector, NetIfCollector, ProbeCollector, SysCollector,
+};
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
+use crate::source::conntrack::SysfsCtnetlinkStatsSource;
 use crate::source::probe::ProbeBudget;
 use crate::source::SystemSources;
 use crate::transport::{TransportRunner, TransportStatus};
@@ -185,9 +188,13 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         count_per_cycle: cfg.probe.count_per_cycle,
         max_targets: cfg.probe.max_targets,
     };
+    let ct_interval = interval.max(15_000);
+    let ct_source =
+        std::sync::Arc::new(SysfsCtnetlinkStatsSource::from_proc_root(&cfg.proc_root()));
     vec![
         Box::new(SysCollector::new(interval)),
         Box::new(NetIfCollector::new(interval)),
+        Box::new(ConntrackCollector::new(ct_interval, ct_source)),
         Box::new(ProbeCollector::new(
             interval,
             cfg.policy.probe_targets.clone(),

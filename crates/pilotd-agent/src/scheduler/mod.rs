@@ -657,7 +657,10 @@ impl CollectorScheduler {
 
             // 2. Determine initial schedule from offline snapshot (re-validated against local policy/limits!)
             //    or safe low-freq defaults (ONLY `sys` and basic `net_if` enabled).
-            let default_enabled = matches!(meta.module_id, "sys" | "net_if");
+            let default_enabled = matches!(meta.module_id, "sys" | "net_if")
+                || (meta.module_id == "conntrack" && cfg.policy.allow_conntrack_details);
+            let default_details =
+                meta.module_id == "conntrack" && cfg.policy.allow_conntrack_details;
             let (mut req_enabled, req_interval, req_topo_n, mut req_details, mut req_probe_targets) =
                 offline_snapshot
                     .and_then(|snap| snap.modules.get(&module_id))
@@ -678,7 +681,7 @@ impl CollectorScheduler {
                         default_enabled,
                         meta.default_interval_ms.max(cfg.default_interval_ms),
                         10,
-                        false,
+                        default_details,
                         Vec::new(),
                     ));
 

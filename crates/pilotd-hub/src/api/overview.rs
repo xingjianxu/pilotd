@@ -7,9 +7,9 @@ use base64::Engine;
 use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, TopologySnapshot};
 
 use crate::api::dto::{
-    ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, FlowEntryDto, FlowSnapshotDto,
-    InterfaceInfoDto, MetricDatumDto, ModuleHealthDto, NeighborEntryDto, NodeOverviewDto,
-    NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto,
+    ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, FlowEntryDto,
+    FlowSnapshotDto, InterfaceInfoDto, MetricDatumDto, ModuleHealthDto, NeighborEntryDto,
+    NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto,
     PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto,
     TcpStateCountDto, WireGuardPeerDto,
 };
@@ -536,5 +536,49 @@ pub fn build_node_probes_dto(node_id: &str, realtime: &RealtimeStore) -> NodePro
     NodeProbesResponseDto {
         node_id: node_id.to_string(),
         targets,
+    }
+}
+
+pub fn build_conntrack_summary_dto(
+    node_id: &str,
+    nodes: &NodeRegistry,
+    realtime: &RealtimeStore,
+) -> ConntrackSummaryDto {
+    let latest = realtime.latest_for_node(node_id);
+    let empty_lbl = "{}".to_string();
+    let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), empty_lbl.clone())));
+    let count = get("conntrack.count");
+    let max = get("conntrack.max");
+    let utilization_pct = get("conntrack.utilization_pct");
+    let insert_failed = get("conntrack.insert_failed");
+    let drop = get("conntrack.drop");
+    let early_drop = get("conntrack.early_drop");
+
+    let (module_state, reason) = nodes
+        .get(node_id)
+        .and_then(|rec| {
+            rec.modules
+                .into_iter()
+                .find(|s| s.module_id == "conntrack")
+                .map(|s| (module_state_str(s.state), s.reason))
+        })
+        .unwrap_or_else(|| ("no_data".to_string(), String::new()));
+
+    let capacity_available = count.quality == "ok" && max.quality == "ok";
+    let stats_available =
+        insert_failed.quality == "ok" || drop.quality == "ok" || early_drop.quality == "ok";
+
+    ConntrackSummaryDto {
+        node_id: node_id.to_string(),
+        count,
+        max,
+        utilization_pct,
+        insert_failed,
+        drop,
+        early_drop,
+        module_state,
+        reason,
+        capacity_available,
+        stats_available,
     }
 }

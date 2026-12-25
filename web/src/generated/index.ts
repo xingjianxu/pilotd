@@ -2,6 +2,7 @@
 export type { ActiveLeaseDto } from "./ActiveLeaseDto";
 export type { BufferStatsDto } from "./BufferStatsDto";
 export type { ClientActiveFlowsDto } from "./ClientActiveFlowsDto";
+export type { ConntrackSummaryDto } from "./ConntrackSummaryDto";
 export type { FlowEntryDto } from "./FlowEntryDto";
 export type { FlowSnapshotDto } from "./FlowSnapshotDto";
 export type { HistoryPointDto } from "./HistoryPointDto";

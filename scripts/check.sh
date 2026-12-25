@@ -41,7 +41,9 @@ grep -q '^u pilotd-hub ' deploy/sysusers.d/pilotd.conf
 grep -q '^u pilotd-agent ' deploy/sysusers.d/pilotd.conf
 grep -q '^d /var/lib/pilotd/hub 0750 pilotd-hub pilotd-hub ' deploy/tmpfiles.d/pilotd.conf
 grep -q '^d /var/lib/pilotd/agent 0750 pilotd-agent pilotd-agent ' deploy/tmpfiles.d/pilotd.conf
-grep -q '^d /run/pilotd 0750 pilotd-hub pilotd-ipc ' deploy/tmpfiles.d/pilotd.conf
+grep -q '^d /run/pilotd 2750 pilotd-hub pilotd-ipc ' deploy/tmpfiles.d/pilotd.conf
+test -f deploy/systemd/pilotd-agent-router.conf.example
+test -f deploy/systemd/pilotd-agent-router-ebpf.conf.example
 
 grep -q '^User=pilotd-agent$' deploy/systemd/pilotd-agent.service
 grep -q '^CapabilityBoundingSet=$' deploy/systemd/pilotd-agent.service

@@ -156,7 +156,7 @@ fn remove_if_exists(path: &Path) {
 }
 
 fn bind_uds(path: &Path, mode: u32) -> Result<UnixListener, HubError> {
-    if path.exists() {
+    if fs::symlink_metadata(path).is_ok() {
         fs::remove_file(path)?;
     }
     if let Some(parent) = path.parent() {

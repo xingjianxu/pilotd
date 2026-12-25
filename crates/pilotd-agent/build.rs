@@ -61,17 +61,18 @@ fn main() {
         }
     }
 
+    let manifest_str = manifest_dir.to_str().unwrap_or(".");
     let git_sha = std::env::var("PILOTD_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| git_output(&["rev-parse", "HEAD"]))
+        .or_else(|| git_output(&["-C", manifest_str, "rev-parse", "HEAD"]))
         .unwrap_or_else(|| "unknown".to_string());
 
     let git_dirty = std::env::var("PILOTD_GIT_DIRTY")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            match git_output(&["status", "--porcelain"]) {
+            match git_output(&["-C", manifest_str, "status", "--porcelain"]) {
                 Some(_) => "true",
                 None => "false",
             }

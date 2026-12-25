@@ -20,6 +20,7 @@ done
 
 ACTION="${1:-}"
 TARGET="${2:-all}"
+RUNTIME_DIR="${RUNTIME_DIR%/}"
 
 if [[ -z "$ACTION" ]]; then
   echo "usage: $0 [--runtime-dir <dir>] {start|stop|restart} [hub|agent|all] | status | version | health" >&2
@@ -155,7 +156,9 @@ hub_health() {
   [[ -f "$sf" ]] || { echo "error: hub status file missing: $sf" >&2; return 1; }
   local listen
   listen="$(jq -r '.listen' "$sf")"
-  local url="https://${listen/0.0.0.0/127.0.0.1}/healthz"
+  local host_listen="${listen/0.0.0.0/127.0.0.1}"
+  host_listen="${host_listen/\[::\]/[::1]}"
+  local url="https://${host_listen}/healthz"
   if [[ -f "$ca" ]]; then
     curl -fsS --max-time 5 --cacert "$ca" "$url"
   else
@@ -178,7 +181,11 @@ case "$ACTION" in
   status)
     for svc in hub agent; do
       if is_running "$svc"; then
-        echo "$svc: running pid=$(cat "$(pid_file "$svc")") status=$(cat "$(status_file "$svc")")"
+        local sjson="{}"
+        if [[ -f "$(status_file "$svc")" ]]; then
+          sjson="$(cat "$(status_file "$svc")")"
+        fi
+        echo "$svc: running pid=$(cat "$(pid_file "$svc")") status=$sjson"
       else
         echo "$svc: stopped"
       fi

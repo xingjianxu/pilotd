@@ -48,7 +48,7 @@ const archSidebar = [
   {
     text: '权威设计文档',
     items: [
-      { text: '系统架构设计 (v0.4)', link: '/ARCHITECTURE' },
+      { text: '系统架构设计', link: '/ARCHITECTURE' },
       { text: '安全模型与暴露边界', link: '/SECURITY' },
     ],
   },

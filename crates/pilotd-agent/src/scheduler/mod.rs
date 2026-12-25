@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::{
-    ConfigAck, ConfigAckStatus, ConfigPush, CoverageState, MetricSample, ModuleCapability,
-    ModuleConfig, ModuleState, ModuleStatus, TopologySnapshot,
+    BoostLease, ConfigAck, ConfigAckStatus, ConfigPush, CoverageState, LeaseAck, MetricSample,
+    ModuleCapability, ModuleConfig, ModuleState, ModuleStatus, TopologySnapshot,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -60,6 +60,20 @@ struct ModuleRuntimeState {
     status: ModuleStatus,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowLeaseTarget {
+    pub interval_ms: u32,
+    pub max_entries: u32,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveLeaseEntry {
+    module_id: String,
+    interval_ms: u32,
+    include_details: bool,
+    expires_at: tokio::time::Instant,
+}
+
 struct SchedulerConfigState {
     version: u64,
     last_ack_status: ConfigAckStatus,
@@ -72,11 +86,13 @@ pub struct SchedulerHandle {
     capabilities: Vec<ModuleCapability>,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
     schedule_txs: HashMap<String, watch::Sender<EffectiveModuleConfig>>,
+    flow_lease_tx: watch::Sender<Option<FlowLeaseTarget>>,
     limits: LimitsConfig,
     policy: PolicyConfig,
     state_dir: PathBuf,
     metas: HashMap<String, CollectorMeta>,
     config_state: Arc<Mutex<SchedulerConfigState>>,
+    leases: Arc<Mutex<HashMap<String, ActiveLeaseEntry>>>,
 }
 
 impl SchedulerHandle {
@@ -257,17 +273,25 @@ impl SchedulerHandle {
         guard.last_ack_reason = ack_reason.clone();
         guard.effective_modules = next_modules;
 
-        for (module_id, cfg) in &guard.effective_modules {
-            if self.metas.contains_key(module_id) {
-                if let Some(tx) = self.schedule_txs.get(module_id) {
-                    let _ = tx.send(EffectiveModuleConfig {
-                        enabled: cfg.enabled,
-                        interval_ms: cfg.interval_ms,
-                        topology_every_n: cfg.topology_every_n,
-                        include_details: false,
-                    });
+        if let Ok(mut leases_guard) = self.leases.lock() {
+            // Drop any lease invalidated by updated module enablement/details policy.
+            let cfg_ref = &guard.effective_modules;
+            leases_guard.retain(|_, entry| {
+                let Some(mc) = cfg_ref.get(&entry.module_id) else {
+                    return entry.module_id == "conntrack" && self.policy.allow_conntrack_details;
+                };
+                if !mc.enabled {
+                    return false;
                 }
-            }
+                if entry.include_details && !mc.details_allowed {
+                    return false;
+                }
+                true
+            });
+            self.recompute_schedules_locked(&guard, &leases_guard);
+        } else {
+            let empty = HashMap::new();
+            self.recompute_schedules_locked(&guard, &empty);
         }
 
         ConfigAck {
@@ -276,6 +300,260 @@ impl SchedulerHandle {
             effective_modules: current_snapshot(&guard),
             reason: ack_reason,
         }
+    }
+
+    pub fn flow_lease_rx(&self) -> watch::Receiver<Option<FlowLeaseTarget>> {
+        self.flow_lease_tx.subscribe()
+    }
+
+    pub fn active_leases_count(&self) -> u64 {
+        self.leases.lock().map(|g| g.len() as u64).unwrap_or(0)
+    }
+
+    pub fn apply_boost_lease(&self, lease: &BoostLease) -> LeaseAck {
+        self.apply_boost_lease_at(lease, tokio::time::Instant::now())
+    }
+
+    pub fn apply_boost_lease_at(&self, lease: &BoostLease, now: tokio::time::Instant) -> LeaseAck {
+        let reject = |reason: String| LeaseAck {
+            lease_id: lease.lease_id.clone(),
+            accepted: false,
+            effective_interval_ms: 0,
+            effective_ttl_ms: 0,
+            effective_include_details: false,
+            reason,
+        };
+
+        let lease_id = lease.lease_id.trim();
+        let module_id = lease.module_id.trim();
+        if lease_id.is_empty() || module_id.is_empty() {
+            return reject("lease_id and module_id must be non-empty".into());
+        }
+
+        let max_ttl_ms = self
+            .limits
+            .max_boost_ttl_secs
+            .saturating_mul(1_000)
+            .min(u32::MAX as u64) as u32;
+        let requested_ttl = if lease.ttl_ms == 0 {
+            15_000
+        } else {
+            lease.ttl_ms
+        };
+        let eff_ttl_ms = requested_ttl.min(max_ttl_ms).max(1);
+
+        let cfg_guard = match self.config_state.lock() {
+            Ok(g) => g,
+            Err(_) => return reject("scheduler config lock poisoned".into()),
+        };
+
+        let (eff_interval_ms, eff_details, reason) = if module_id == "conntrack" {
+            if lease.include_details && !self.policy.allow_conntrack_details {
+                return reject(
+                    "conntrack details denied by local policy (allow_conntrack_details=false)"
+                        .into(),
+                );
+            }
+            if let Some(mc) = cfg_guard.effective_modules.get("conntrack") {
+                if !mc.enabled {
+                    return reject("conntrack module is disabled".into());
+                }
+                if lease.include_details && !mc.details_allowed {
+                    return reject("conntrack details disabled in effective config".into());
+                }
+            }
+            let clamped = clamp_interval_ms(lease.interval_ms, 1_000, self.limits.min_interval_ms);
+            let mut notes = Vec::new();
+            if clamped != lease.interval_ms {
+                notes.push(format!("interval clamped to {clamped}ms"));
+            }
+            if eff_ttl_ms != requested_ttl {
+                notes.push(format!("ttl clamped to {eff_ttl_ms}ms"));
+            }
+            (clamped, lease.include_details, notes.join("; "))
+        } else {
+            let Some(meta) = self.metas.get(module_id) else {
+                return reject(format!("module '{module_id}' is not available"));
+            };
+            if !self.schedule_txs.contains_key(module_id) {
+                return reject(format!("module '{module_id}' is not runnable"));
+            }
+            if lease.include_details {
+                return reject(format!("module '{module_id}' does not support details"));
+            }
+            let enabled = cfg_guard
+                .effective_modules
+                .get(module_id)
+                .map(|m| m.enabled)
+                .unwrap_or(false);
+            if !enabled {
+                return reject(format!("module '{module_id}' is disabled"));
+            }
+            let clamped = clamp_interval_ms(
+                lease.interval_ms,
+                meta.min_interval_ms,
+                self.limits.min_interval_ms,
+            );
+            let mut notes = Vec::new();
+            if clamped != lease.interval_ms {
+                notes.push(format!("interval clamped to {clamped}ms"));
+            }
+            if eff_ttl_ms != requested_ttl {
+                notes.push(format!("ttl clamped to {eff_ttl_ms}ms"));
+            }
+            (clamped, false, notes.join("; "))
+        };
+
+        let expires_at = now + Duration::from_millis(eff_ttl_ms as u64);
+        let mut leases_guard = match self.leases.lock() {
+            Ok(g) => g,
+            Err(_) => return reject("scheduler lease lock poisoned".into()),
+        };
+        leases_guard.insert(
+            lease_id.to_string(),
+            ActiveLeaseEntry {
+                module_id: module_id.to_string(),
+                interval_ms: eff_interval_ms,
+                include_details: eff_details,
+                expires_at,
+            },
+        );
+        self.recompute_schedules_locked(&cfg_guard, &leases_guard);
+
+        LeaseAck {
+            lease_id: lease_id.to_string(),
+            accepted: true,
+            effective_interval_ms: eff_interval_ms,
+            effective_ttl_ms: eff_ttl_ms,
+            effective_include_details: eff_details,
+            reason,
+        }
+    }
+
+    pub fn release_boost_lease(&self, lease_id: &str) -> bool {
+        let Ok(cfg_guard) = self.config_state.lock() else {
+            return false;
+        };
+        let Ok(mut leases_guard) = self.leases.lock() else {
+            return false;
+        };
+        let removed = leases_guard.remove(lease_id.trim()).is_some();
+        if removed {
+            self.recompute_schedules_locked(&cfg_guard, &leases_guard);
+        }
+        removed
+    }
+
+    pub fn expire_due_leases(&self) -> usize {
+        self.expire_due_leases_at(tokio::time::Instant::now())
+    }
+
+    pub fn expire_due_leases_at(&self, now: tokio::time::Instant) -> usize {
+        let Ok(cfg_guard) = self.config_state.lock() else {
+            return 0;
+        };
+        let Ok(mut leases_guard) = self.leases.lock() else {
+            return 0;
+        };
+        let before = leases_guard.len();
+        leases_guard.retain(|_, entry| entry.expires_at > now);
+        let removed = before.saturating_sub(leases_guard.len());
+        if removed > 0 {
+            self.recompute_schedules_locked(&cfg_guard, &leases_guard);
+        }
+        removed
+    }
+
+    pub fn next_lease_expiry(&self) -> Option<tokio::time::Instant> {
+        self.leases
+            .lock()
+            .ok()
+            .and_then(|g| g.values().map(|e| e.expires_at).min())
+    }
+
+    pub fn clear_all_leases(&self) {
+        let Ok(cfg_guard) = self.config_state.lock() else {
+            return;
+        };
+        let Ok(mut leases_guard) = self.leases.lock() else {
+            return;
+        };
+        if !leases_guard.is_empty() {
+            leases_guard.clear();
+            self.recompute_schedules_locked(&cfg_guard, &leases_guard);
+        }
+    }
+
+    fn recompute_schedules_locked(
+        &self,
+        cfg_guard: &SchedulerConfigState,
+        leases_guard: &HashMap<String, ActiveLeaseEntry>,
+    ) {
+        for (module_id, meta) in &self.metas {
+            let Some(tx) = self.schedule_txs.get(module_id) else {
+                continue;
+            };
+            let Some(base) = cfg_guard.effective_modules.get(module_id) else {
+                continue;
+            };
+            let eff_interval = if base.enabled {
+                let mut best = base.interval_ms;
+                for l in leases_guard.values() {
+                    if l.module_id == *module_id {
+                        best = best.min(l.interval_ms);
+                    }
+                }
+                clamp_interval_ms(best, meta.min_interval_ms, self.limits.min_interval_ms)
+            } else {
+                base.interval_ms
+            };
+            let target = EffectiveModuleConfig {
+                enabled: base.enabled,
+                interval_ms: eff_interval,
+                topology_every_n: base.topology_every_n,
+                include_details: false,
+            };
+            tx.send_if_modified(|cur| {
+                if cur.enabled != target.enabled
+                    || cur.interval_ms != target.interval_ms
+                    || cur.topology_every_n != target.topology_every_n
+                    || cur.include_details != target.include_details
+                {
+                    *cur = target.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+
+        let conntrack_allowed = self.policy.allow_conntrack_details
+            && cfg_guard
+                .effective_modules
+                .get("conntrack")
+                .map(|m| m.enabled && m.details_allowed)
+                .unwrap_or(true);
+        let flow_target = if conntrack_allowed {
+            let min_iv = leases_guard
+                .values()
+                .filter(|l| l.module_id == "conntrack" && l.include_details)
+                .map(|l| l.interval_ms)
+                .min();
+            min_iv.map(|iv| FlowLeaseTarget {
+                interval_ms: clamp_interval_ms(iv, 1_000, self.limits.min_interval_ms),
+                max_entries: self.limits.max_flow_entries,
+            })
+        } else {
+            None
+        };
+        self.flow_lease_tx.send_if_modified(|cur| {
+            if *cur != flow_target {
+                *cur = flow_target.clone();
+                true
+            } else {
+                false
+            }
+        });
     }
 }
 
@@ -520,10 +798,12 @@ impl CollectorScheduler {
                 .unwrap_or_default()
         };
 
+        let (flow_lease_tx, _) = watch::channel(None);
         let handle = SchedulerHandle {
             capabilities,
             statuses,
             schedule_txs,
+            flow_lease_tx,
             limits: cfg.limits,
             policy: cfg.policy,
             state_dir: cfg.state_dir,
@@ -534,6 +814,7 @@ impl CollectorScheduler {
                 last_ack_reason: initial_ack_reason,
                 effective_modules: effective_map,
             })),
+            leases: Arc::new(Mutex::new(HashMap::new())),
         };
 
         (

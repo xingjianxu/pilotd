@@ -180,6 +180,85 @@ pub struct BufferStatsDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ActiveLeaseDto {
+    pub lease_id: String,
+    pub module_id: String,
+    pub requested_interval_ms: u32,
+    pub effective_interval_ms: u32,
+    pub include_details: bool,
+    pub effective_include_details: bool,
+    pub effective_ttl_ms: u32,
+    pub accepted: bool,
+    pub reason: String,
+    #[ts(type = "number")]
+    pub subscriber_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ModuleSubscriptionDto {
+    pub node_id: String,
+    pub module_id: String,
+    pub interval_ms: u32,
+    #[serde(default)]
+    pub include_details: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FlowEntryDto {
+    pub src_ip: String,
+    pub dst_ip: String,
+    pub src_port: u32,
+    pub dst_port: u32,
+    pub proto: u32,
+    pub nat_src_ip: Option<String>,
+    pub nat_dst_ip: Option<String>,
+    pub nat_src_port: u32,
+    pub nat_dst_port: u32,
+    pub tcp_state: String,
+    pub fwmark: Option<u32>,
+    pub ctmark: Option<u32>,
+    #[ts(type = "number")]
+    pub packets_orig: u64,
+    #[ts(type = "number")]
+    pub packets_reply: u64,
+    pub acct_available: bool,
+    #[ts(type = "number")]
+    pub bytes_orig: u64,
+    #[ts(type = "number")]
+    pub bytes_reply: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TcpStateCountDto {
+    pub state: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ClientActiveFlowsDto {
+    pub client_ip: String,
+    pub active_flows: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FlowSnapshotDto {
+    pub node_id: String,
+    #[ts(type = "number")]
+    pub snapshot_id: u64,
+    #[ts(type = "number")]
+    pub collected_at_ms: i64,
+    pub aggregation_coverage: String,
+    pub display_truncated: bool,
+    pub scan_incomplete: bool,
+    pub filter_scope: String,
+    pub total_scanned: u32,
+    pub entries: Vec<FlowEntryDto>,
+    pub tcp_state_counts: Vec<TcpStateCountDto>,
+    pub client_active_flows: Vec<ClientActiveFlowsDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeOverviewDto {
     pub node_id: String,
     pub online: bool,
@@ -209,6 +288,8 @@ pub struct NodeOverviewDto {
     pub load_1m: MetricDatumDto,
     pub primary_net_if: Option<PrimaryInterfaceDto>,
     pub modules: Vec<ModuleHealthDto>,
+    #[serde(default)]
+    pub active_leases: Vec<ActiveLeaseDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -246,6 +327,21 @@ pub struct StorageSummaryDto {
     #[ts(type = "number")]
     pub pending_bytes: usize,
     pub last_write_error: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub realtime_memory_bytes: usize,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub realtime_peak_memory_bytes: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub realtime_memory_budget_bytes: usize,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub slow_client_disconnects: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub flow_snapshot_replacements: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -338,6 +434,10 @@ pub enum WsClientMessage {
         node_ids: Vec<String>,
         #[serde(default)]
         modules: Vec<String>,
+        #[serde(default)]
+        requests: Vec<ModuleSubscriptionDto>,
+        #[serde(default)]
+        view: Option<String>,
     },
     Ping {
         id: String,
@@ -356,6 +456,16 @@ pub enum WsServerMessage {
         node: Box<NodeOverviewDto>,
         points: NodeSeriesDto,
         storage: StorageSummaryDto,
+    },
+    FlowSnapshot {
+        snapshot: FlowSnapshotDto,
+    },
+    FlowCleared {
+        node_id: String,
+    },
+    LeaseStatus {
+        node_id: String,
+        leases: Vec<ActiveLeaseDto>,
     },
     Pong {
         id: String,
@@ -390,6 +500,12 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     RevokeTokenResponseDto::export_all_to(out_dir)?;
     MetricDatumDto::export_all_to(out_dir)?;
     BufferStatsDto::export_all_to(out_dir)?;
+    ActiveLeaseDto::export_all_to(out_dir)?;
+    ModuleSubscriptionDto::export_all_to(out_dir)?;
+    FlowEntryDto::export_all_to(out_dir)?;
+    TcpStateCountDto::export_all_to(out_dir)?;
+    ClientActiveFlowsDto::export_all_to(out_dir)?;
+    FlowSnapshotDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;

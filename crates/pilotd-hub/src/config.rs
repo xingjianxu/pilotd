@@ -28,7 +28,39 @@ pub struct HubConfig {
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
+    pub ws: WsConfig,
+    #[serde(default)]
     pub runtime: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WsConfig {
+    #[serde(default = "default_ws_max_pending_bytes")]
+    pub max_client_pending_bytes: usize,
+    #[serde(default = "default_ws_slow_timeout_ms")]
+    pub slow_client_write_timeout_ms: u64,
+    #[serde(default = "default_global_memory_budget_bytes")]
+    pub global_memory_budget_bytes: usize,
+    #[serde(default = "default_lease_ttl_ms")]
+    pub lease_ttl_ms: u32,
+    #[serde(default = "default_lease_renew_interval_ms")]
+    pub lease_renew_interval_ms: u64,
+    #[serde(default = "default_max_lease_ttl_ms")]
+    pub max_lease_ttl_ms: u32,
+}
+
+impl Default for WsConfig {
+    fn default() -> Self {
+        Self {
+            max_client_pending_bytes: default_ws_max_pending_bytes(),
+            slow_client_write_timeout_ms: default_ws_slow_timeout_ms(),
+            global_memory_budget_bytes: default_global_memory_budget_bytes(),
+            lease_ttl_ms: default_lease_ttl_ms(),
+            lease_renew_interval_ms: default_lease_renew_interval_ms(),
+            max_lease_ttl_ms: default_max_lease_ttl_ms(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +177,24 @@ fn default_session_ttl_secs() -> u64 {
 fn default_login_rate_limit() -> u32 {
     10
 }
+fn default_ws_max_pending_bytes() -> usize {
+    1024 * 1024
+}
+fn default_ws_slow_timeout_ms() -> u64 {
+    5_000
+}
+fn default_global_memory_budget_bytes() -> usize {
+    32 * 1024 * 1024
+}
+fn default_lease_ttl_ms() -> u32 {
+    15_000
+}
+fn default_lease_renew_interval_ms() -> u64 {
+    10_000
+}
+fn default_max_lease_ttl_ms() -> u32 {
+    60_000
+}
 
 impl HubConfig {
     pub fn load(path: &Path, syntax_only: bool) -> Result<Self, ConfigError> {
@@ -237,6 +287,33 @@ impl HubConfig {
         if self.auth.login_rate_limit_per_min == 0 {
             return Err(ConfigError::Invalid(
                 "auth.login_rate_limit_per_min must be > 0".into(),
+            ));
+        }
+        if self.ws.max_client_pending_bytes < 64 * 1024 {
+            return Err(ConfigError::Invalid(
+                "ws.max_client_pending_bytes must be >= 65536".into(),
+            ));
+        }
+        if self.ws.slow_client_write_timeout_ms < 50 {
+            return Err(ConfigError::Invalid(
+                "ws.slow_client_write_timeout_ms must be >= 50".into(),
+            ));
+        }
+        if self.ws.global_memory_budget_bytes < 1024 * 1024 {
+            return Err(ConfigError::Invalid(
+                "ws.global_memory_budget_bytes must be >= 1048576".into(),
+            ));
+        }
+        if self.ws.lease_ttl_ms < 500 || self.ws.lease_ttl_ms > self.ws.max_lease_ttl_ms {
+            return Err(ConfigError::Invalid(
+                "ws.lease_ttl_ms must be in 500..=ws.max_lease_ttl_ms".into(),
+            ));
+        }
+        if self.ws.lease_renew_interval_ms < 100
+            || self.ws.lease_renew_interval_ms >= self.ws.lease_ttl_ms as u64
+        {
+            return Err(ConfigError::Invalid(
+                "ws.lease_renew_interval_ms must be >= 100 and < ws.lease_ttl_ms".into(),
             ));
         }
         Ok(())

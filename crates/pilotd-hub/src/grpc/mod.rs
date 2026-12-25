@@ -27,7 +27,7 @@ use tracing::info;
 use crate::auth::{CancelReason, StreamCancel, StreamRegistry, TokenStore, VerifiedToken};
 use crate::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
 use crate::node::NodeRegistry;
-use crate::realtime::RealtimeStore;
+use crate::realtime::{LeaseConfig, LeaseManager, RealtimeStore};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -79,6 +79,7 @@ struct ControlStreamGuard {
     streams: StreamRegistry,
     nodes: NodeRegistry,
     realtime: RealtimeStore,
+    leases: LeaseManager,
     node_id: String,
     token_id: String,
     conn_id: Option<String>,
@@ -93,6 +94,7 @@ impl Drop for ControlStreamGuard {
             if self.cancel.reason() != CancelReason::SessionSuperseded
                 && self.nodes.on_disconnect(&self.node_id, &cid)
             {
+                self.leases.on_node_disconnect(&self.node_id);
                 self.realtime.notify_node_status(&self.node_id, false);
             }
         } else {
@@ -159,12 +161,14 @@ pub struct PilotdGrpcService {
     ingest: IngestService,
     realtime: RealtimeStore,
     nodes: NodeRegistry,
+    leases: LeaseManager,
 }
 
 impl PilotdGrpcService {
     pub fn new(tokens: TokenStore) -> Self {
         let realtime = RealtimeStore::default();
         let nodes = NodeRegistry::default();
+        let leases = LeaseManager::new(LeaseConfig::default(), nodes.clone(), realtime.clone());
         let cfg = IngestConfig {
             flush_interval_ms: 50,
             ..IngestConfig::default()
@@ -176,6 +180,7 @@ impl PilotdGrpcService {
             ingest,
             realtime,
             nodes,
+            leases,
         }
     }
 
@@ -185,11 +190,29 @@ impl PilotdGrpcService {
         realtime: RealtimeStore,
         nodes: NodeRegistry,
     ) -> Self {
+        let leases = LeaseManager::new(LeaseConfig::default(), nodes.clone(), realtime.clone());
         Self {
             tokens,
             ingest,
             realtime,
             nodes,
+            leases,
+        }
+    }
+
+    pub fn with_services_and_leases(
+        tokens: TokenStore,
+        ingest: IngestService,
+        realtime: RealtimeStore,
+        nodes: NodeRegistry,
+        leases: LeaseManager,
+    ) -> Self {
+        Self {
+            tokens,
+            ingest,
+            realtime,
+            nodes,
+            leases,
         }
     }
 
@@ -224,6 +247,7 @@ impl PilotdService for PilotdGrpcService {
         let ingest = self.ingest.clone();
         let nodes = self.nodes.clone();
         let realtime = self.realtime.clone();
+        let leases = self.leases.clone();
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(32);
 
@@ -232,6 +256,7 @@ impl PilotdService for PilotdGrpcService {
                 streams,
                 nodes: nodes.clone(),
                 realtime: realtime.clone(),
+                leases: leases.clone(),
                 node_id: auth_node_id.clone(),
                 token_id,
                 conn_id: None,
@@ -391,6 +416,7 @@ impl PilotdService for PilotdGrpcService {
                                 let _ = tx.send(Ok(push)).await;
                             }
                         }
+                        leases.replay_for_node(&auth_node_id);
                     }
                     Some(AgentCtrlBody::Ping(ping)) => {
                         if guard.conn_id.is_none() {
@@ -465,14 +491,18 @@ impl PilotdService for PilotdGrpcService {
                             realtime.notify_node_status(&auth_node_id, true);
                         }
                     }
-                    Some(AgentCtrlBody::LeaseAck(_)) => {
-                        if guard.conn_id.is_none() {
+                    Some(AgentCtrlBody::LeaseAck(ack)) => {
+                        let Some(cid) = guard.conn_id.as_deref() else {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(
                                     "HelloReq required before control messages",
                                 )))
                                 .await;
                             break;
+                        };
+                        if nodes.get(&auth_node_id).and_then(|r| r.conn_id).as_deref() == Some(cid)
+                        {
+                            leases.on_lease_ack(&auth_node_id, &ack);
                         }
                     }
                     None => {

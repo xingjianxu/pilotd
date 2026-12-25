@@ -119,6 +119,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
             ..StorageConfig::default()
         },
         auth: AuthConfig::default(),
+        ws: Default::default(),
         runtime: Default::default(),
     })
     .await

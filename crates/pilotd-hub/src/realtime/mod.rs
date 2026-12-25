@@ -1,16 +1,24 @@
+pub mod leases;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{DataQuality, FlowSnapshot, MetricSample};
+use prost::Message;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::ingest::aggregate::canonical_labels_json;
 
+pub use leases::{ActiveMergedLease, LeaseConfig, LeaseDemand, LeaseManager};
+
 pub const REALTIME_RETENTION_MS: i64 = 15 * 60 * 1000;
 pub const DEFAULT_MAX_POINTS_PER_SERIES: usize = 900;
 pub const DEFAULT_MAX_TOTAL_POINTS: usize = 200_000;
+pub const DEFAULT_GLOBAL_MEMORY_BUDGET_BYTES: usize = 32 * 1024 * 1024;
+const ESTIMATED_POINT_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SeriesKey {
@@ -48,21 +56,35 @@ pub enum RealtimeEvent {
         node_id: String,
         online: bool,
     },
+    FlowUpdated {
+        node_id: String,
+    },
+    FlowCleared {
+        node_id: String,
+    },
+    LeaseChanged {
+        node_id: String,
+    },
 }
 
 struct RealtimeInner {
     max_points_per_series: usize,
     max_total_points: usize,
+    memory_budget_bytes: usize,
     total_points: usize,
     series: HashMap<SeriesKey, VecDeque<RealtimePoint>>,
     displaced: HashMap<(SeriesKey, i64, u64), RealtimePoint>,
-    flows: HashMap<String, FlowSnapshot>,
+    flows: HashMap<String, (FlowSnapshot, usize)>,
+    flow_bytes: usize,
 }
 
 #[derive(Clone)]
 pub struct RealtimeStore {
     inner: Arc<Mutex<RealtimeInner>>,
     events: broadcast::Sender<RealtimeEvent>,
+    peak_memory_bytes: Arc<AtomicU64>,
+    slow_client_disconnects: Arc<AtomicU64>,
+    flow_snapshot_replacements: Arc<AtomicU64>,
 }
 
 impl Default for RealtimeStore {
@@ -73,18 +95,88 @@ impl Default for RealtimeStore {
 
 impl RealtimeStore {
     pub fn new(max_points_per_series: usize, max_total_points: usize) -> Self {
-        let (events, _) = broadcast::channel(256);
+        Self::with_budget(
+            max_points_per_series,
+            max_total_points,
+            DEFAULT_GLOBAL_MEMORY_BUDGET_BYTES,
+        )
+    }
+
+    pub fn with_budget(
+        max_points_per_series: usize,
+        max_total_points: usize,
+        memory_budget_bytes: usize,
+    ) -> Self {
+        let (events, _) = broadcast::channel(512);
         Self {
             inner: Arc::new(Mutex::new(RealtimeInner {
                 max_points_per_series: max_points_per_series.max(1),
                 max_total_points: max_total_points.max(1),
+                memory_budget_bytes: memory_budget_bytes.max(1024),
                 total_points: 0,
                 series: HashMap::new(),
                 displaced: HashMap::new(),
                 flows: HashMap::new(),
+                flow_bytes: 0,
             })),
             events,
+            peak_memory_bytes: Arc::new(AtomicU64::new(0)),
+            slow_client_disconnects: Arc::new(AtomicU64::new(0)),
+            flow_snapshot_replacements: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    fn record_peak(&self, bytes: usize) {
+        let v = bytes as u64;
+        self.peak_memory_bytes.fetch_max(v, Ordering::Relaxed);
+    }
+
+    pub fn estimated_memory_bytes(&self) -> usize {
+        self.inner.lock().map(|g| g.estimated_bytes()).unwrap_or(0)
+    }
+
+    pub fn peak_memory_bytes(&self) -> u64 {
+        self.peak_memory_bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn memory_budget_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.memory_budget_bytes)
+            .unwrap_or(DEFAULT_GLOBAL_MEMORY_BUDGET_BYTES)
+    }
+
+    pub fn slow_client_disconnects(&self) -> u64 {
+        self.slow_client_disconnects.load(Ordering::Relaxed)
+    }
+
+    pub fn record_slow_client_disconnect(&self) {
+        self.slow_client_disconnects.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn flow_snapshot_replacements(&self) -> u64 {
+        self.flow_snapshot_replacements.load(Ordering::Relaxed)
+    }
+
+    pub fn record_flow_snapshot_replacement(&self) {
+        self.flow_snapshot_replacements
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn is_over_budget(&self) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        if guard.estimated_bytes() <= guard.memory_budget_bytes {
+            return false;
+        }
+        guard.prune_expired(cutoff);
+        guard.estimated_bytes() > guard.memory_budget_bytes
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RealtimeEvent> {
@@ -128,6 +220,9 @@ impl RealtimeStore {
                     inserted_any = true;
                     latest_ts = latest_ts.max(s.collected_at_ms);
                 }
+            }
+            if inserted_any {
+                self.record_peak(guard.estimated_bytes());
             }
         }
 
@@ -264,27 +359,103 @@ impl RealtimeStore {
     }
 
     /// Replaces the latest in-memory flow snapshot for a node (never persisted to SQLite).
-    pub fn update_flow_snapshot(&self, node_id: &str, snap: FlowSnapshot) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.flows.insert(node_id.to_string(), snap);
+    pub fn update_flow_snapshot(&self, node_id: &str, snap: FlowSnapshot) -> bool {
+        let snap_bytes = snap.encoded_len();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
+        let (stored, replaced) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return false;
+            };
+            let prev_bytes = guard.flows.get(node_id).map(|(_, b)| *b).unwrap_or(0);
+            let projected = guard
+                .estimated_bytes()
+                .saturating_sub(prev_bytes)
+                .saturating_add(snap_bytes);
+            if projected > guard.memory_budget_bytes {
+                guard.prune_expired(cutoff);
+                let projected_after = guard
+                    .estimated_bytes()
+                    .saturating_sub(prev_bytes)
+                    .saturating_add(snap_bytes);
+                if projected_after > guard.memory_budget_bytes {
+                    return false;
+                }
+            }
+            let was_replaced = guard
+                .flows
+                .insert(node_id.to_string(), (snap, snap_bytes))
+                .is_some();
+            guard.flow_bytes = guard
+                .flow_bytes
+                .saturating_sub(prev_bytes)
+                .saturating_add(snap_bytes);
+            self.record_peak(guard.estimated_bytes());
+            (true, was_replaced)
+        };
+        if replaced {
+            self.record_flow_snapshot_replacement();
         }
+        if stored {
+            self.publish_event(RealtimeEvent::FlowUpdated {
+                node_id: node_id.to_string(),
+            });
+        }
+        stored
     }
 
     pub fn latest_flow_snapshot(&self, node_id: &str) -> Option<FlowSnapshot> {
         self.inner
             .lock()
             .ok()
-            .and_then(|g| g.flows.get(node_id).cloned())
+            .and_then(|g| g.flows.get(node_id).map(|(s, _)| s.clone()))
     }
 
     pub fn clear_flow_snapshot(&self, node_id: &str) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.flows.remove(node_id);
+        let removed = if let Ok(mut guard) = self.inner.lock() {
+            if let Some((_, b)) = guard.flows.remove(node_id) {
+                guard.flow_bytes = guard.flow_bytes.saturating_sub(b);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if removed {
+            self.publish_event(RealtimeEvent::FlowCleared {
+                node_id: node_id.to_string(),
+            });
         }
     }
 }
 
 impl RealtimeInner {
+    fn estimated_bytes(&self) -> usize {
+        self.total_points
+            .saturating_add(self.displaced.len())
+            .saturating_mul(ESTIMATED_POINT_BYTES)
+            .saturating_add(self.flow_bytes)
+    }
+
+    fn prune_expired(&mut self, cutoff_ms: i64) {
+        let mut removed = 0usize;
+        for ring in self.series.values_mut() {
+            while ring
+                .front()
+                .map(|p| p.collected_at_ms < cutoff_ms)
+                .unwrap_or(false)
+            {
+                ring.pop_front();
+                removed += 1;
+            }
+        }
+        self.total_points = self.total_points.saturating_sub(removed);
+        self.series.retain(|_, r| !r.is_empty());
+    }
     fn insert_point(&mut self, key: SeriesKey, pt: RealtimePoint, cutoff_ms: i64) -> bool {
         let max_per_series = self.max_points_per_series;
         let max_total = self.max_total_points;

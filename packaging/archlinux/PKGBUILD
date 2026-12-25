@@ -7,7 +7,7 @@ pkgdesc='Lightweight distributed system and network monitoring for Arch Linux ro
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
 license=('LicenseRef-unknown')
-depends=('glibc' 'gcc-libs')
+depends=('glibc' 'libgcc')
 makedepends=('cargo' 'nodejs' 'pnpm' 'protobuf')
 options=('!lto' '!debug')
 source=(
@@ -63,6 +63,7 @@ build() {
   export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
   export CARGO_TARGET_DIR="$srcdir/target"
   export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/usr/src/${pkgbase}"
 
   cargo build --frozen --release --bin pilotd-hub --bin pilotd-agent
 }
@@ -93,6 +94,10 @@ package_pilotd-hub() {
   install -Dm0644 "$srcdir/pilotd-hub.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/pilotd-hub.conf"
   install -Dm0644 docs/SECURITY.md "$pkgdir/usr/share/doc/pilotd-hub/SECURITY.md"
   install -Dm0644 deploy/config/hub.toml.example "$pkgdir/usr/share/doc/pilotd-hub/hub.toml.example"
+  install -dm0755 "$pkgdir/usr/share/licenses/pilotd-hub"
+  printf '%s\n' "No license file is currently declared in the upstream pilotd repository (${url})." \
+    > "$pkgdir/usr/share/licenses/pilotd-hub/NOTICE"
+  chmod 0644 "$pkgdir/usr/share/licenses/pilotd-hub/NOTICE"
 }
 
 package_pilotd-agent() {
@@ -114,4 +119,8 @@ package_pilotd-agent() {
     "$pkgdir/usr/share/doc/pilotd-agent/systemd/router.conf.example"
   install -Dm0644 deploy/systemd/pilotd-agent-router-ebpf.conf.example \
     "$pkgdir/usr/share/doc/pilotd-agent/systemd/router-ebpf.conf.example"
+  install -dm0755 "$pkgdir/usr/share/licenses/pilotd-agent"
+  printf '%s\n' "No license file is currently declared in the upstream pilotd repository (${url})." \
+    > "$pkgdir/usr/share/licenses/pilotd-agent/NOTICE"
+  chmod 0644 "$pkgdir/usr/share/licenses/pilotd-agent/NOTICE"
 }

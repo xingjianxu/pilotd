@@ -1,0 +1,88 @@
+{
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+  "table_modes": {
+    "virtual_2000": {
+      "mode": "virtual",
+      "replacements": 15,
+      "frame_ms_p50": 33.3,
+      "frame_ms_p95": 33.4,
+      "frame_ms_max": 33.4,
+      "filter_interaction_ms": 33.3,
+      "dom_nodes": 298,
+      "row_count": 2000,
+      "js_heap_mib": 23.13
+    },
+    "paged_500": {
+      "mode": "paged-500",
+      "replacements": 15,
+      "frame_ms_p50": 198.7,
+      "frame_ms_p95": 227,
+      "frame_ms_max": 234.8,
+      "filter_interaction_ms": 156.8,
+      "dom_nodes": 7636,
+      "row_count": 500,
+      "js_heap_mib": 71.61
+    },
+    "full_2000": {
+      "mode": "full-2000",
+      "replacements": 15,
+      "frame_ms_p50": 744.2,
+      "frame_ms_p95": 840.4,
+      "frame_ms_max": 841,
+      "filter_interaction_ms": 238.1,
+      "dom_nodes": 30136,
+      "row_count": 2000,
+      "js_heap_mib": 456.83
+    }
+  },
+  "pause_filter_resume": {
+    "chart_tick_ms_while_paused": 0,
+    "while_paused_rendered_seq": 100,
+    "while_paused_latest_incoming": 115,
+    "while_paused_filtered_rows": 500,
+    "dropped_stale_count": 14,
+    "after_resume_rendered_seq": 115,
+    "after_resume_row_count": 2000
+  },
+  "charts_and_theme": {
+    "uplot_setdata_2charts_ms_p50": 0,
+    "uplot_setdata_2charts_ms_max": 0,
+    "light_tokens": {
+      "bg": "",
+      "fgText": "",
+      "border": "",
+      "accentBlue": "#2563ad"
+    },
+    "dark_tokens": {
+      "bg": "",
+      "fgText": "",
+      "border": "",
+      "accentBlue": "#2563ad"
+    },
+    "theme_switch_ms": 34.6,
+    "resize_ms": 30.3,
+    "canvas_width_narrow": 680,
+    "canvas_width_wide": 680,
+    "history_1y_8760pts_render_ms": 66.9
+  },
+  "bundle_summary": {
+    "total_asset_files": 266,
+    "total_assets_bytes": 9484378,
+    "core_chunks": [
+      {
+        "file": "index-Bsk7kBzo.js",
+        "bytes": 922987
+      },
+      {
+        "file": "index-C2RT1Y2k.css",
+        "bytes": 301933
+      },
+      {
+        "file": "uplot-BMlUyt4t.js",
+        "bytes": 52341
+      }
+    ],
+    "other_lazy_chunks_count": 263,
+    "other_lazy_chunks_bytes": 8207117
+  }
+}

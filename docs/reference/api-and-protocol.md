@@ -30,6 +30,12 @@ service PilotdService {
 
 编码约定：IPv4/IPv6/MAC/WireGuard 公钥采用紧凑原始 `bytes`（4/16/6/32 字节）；丢包率使用百万分比整数 `loss_ppm`；温度使用毫摄氏度 `temp_millicelsius`；真实零值设置 `DATA_QUALITY_OK` 与显式零值，无数据设置 `DATA_QUALITY_NO_DATA` 且省略数值字段。
 
+### 逐核 CPU 明细（目标协议）
+
+逐核明细将通过客户端流式 RPC `CpuDetailStream` 发送。先协商独立的 `sys` 明细能力，由实时 Web 订阅中的 `module_id: "sys"` 和 `include_details: true` 申请租约。CPU 快照使用与普通数据流相同的 Token、节点和 `x-conn-id` 绑定，携带采集时间及租约标识。Hub 只向获准的实时订阅发送最新快照，释放末订阅时清空相应缓存。能力不匹配时，实时和历史接口仍可提供整机指标。
+
+逐核快照不参与 `MetricAck`、补传、历史接口或持久化。支持新协议的 Hub 对旧 Agent 上报的普通批次先过滤逐核样本，再按连续序号提交，空批次仍推进累计确认。设计约束见 [架构设计](/ARCHITECTURE)第 4 节。
+
 ## 2. Web ↔ Hub REST API
 
 除 `/healthz` 与 `/api/v1/auth/login` 外，所有 `/api/v1/*` 接口均校验 `pilotd_session` Cookie；所有写操作（`POST` / `PUT` / `DELETE`）同时校验 `X-CSRF-Token` 请求头。

@@ -66,7 +66,7 @@
 
       <rect x="360" y="84" width="232" height="58" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
       <text x="374" y="106" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Tonic gRPC · pilotd.v1</text>
-      <text x="374" y="125" font-size="10" fill="var(--vp-c-text-2)">ControlStream / TelemetryStream / FlowStream</text>
+      <text x="374" y="125" font-size="10" fill="var(--vp-c-text-2)">控制 · 指标 · 连接快照 · 逐核 CPU 明细</text>
 
       <rect x="360" y="156" width="232" height="58" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
       <text x="374" y="178" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Ingest · 幂等确认与租约调度</text>

@@ -5,7 +5,7 @@
 - **`pilotd-hub`**：中心汇总节点，提供单端口 TLS 1.3 复用服务（Agent gRPC、Web REST、WebSocket）、SQLite WAL 分层降采样存储，以及通过 `rust-embed` 内嵌的预压缩 Web 前端。
 - **`pilotd-agent`**：轻量级常驻采集节点（Tokio `current-thread` 运行时），主动向 Hub 发起 UDS 或 TLS 1.3 连接，不在本机监听任何网络端口。
 
-完整权威设计见 [系统架构设计 (v0.4)](/ARCHITECTURE)。
+完整权威设计见 [系统架构设计](/ARCHITECTURE)。
 
 ## 核心设计红线
 

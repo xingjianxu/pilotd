@@ -46,6 +46,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
   const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
   const [detailHistoryMode, setDetailHistoryMode] = useState(false);
+  const [detailCpuMode, setDetailCpuMode] = useState<"total" | "cores">("total");
   const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
@@ -147,6 +148,11 @@ export default function App() {
   const domainAttrMod = detailNode?.modules.find((m) => m.module_id === "domain_attr");
   const domainAttrEnabled =
     domainAttrMod?.state === "ok" || domainAttrMod?.state === "degraded";
+  const cpuDetailsSupported = detailNode?.capabilities.some(
+    (capability) => capability.module_id === "sys" && capability.supports_details,
+  ) ?? false;
+  const cpuDetailsRequested = detailCpuMode === "cores"
+    && detailSubTab === "metrics" && cpuDetailsSupported;
 
   const computeSubscription = useCallback((): SubscribeMessage => {
     if (pageHidden) {
@@ -169,7 +175,7 @@ export default function App() {
         };
       }
       const requests: SubscribeMessage["requests"] = [
-        { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: false },
+        { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: cpuDetailsRequested },
         { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },
       ];
       if (detailSubTab === "flows" && !flowPaused) {
@@ -223,6 +229,7 @@ export default function App() {
   }, [
     activeTab,
     clientsHistoryMode,
+    cpuDetailsRequested,
     detailHistoryMode,
     detailNodeId,
     detailSubTab,
@@ -294,6 +301,7 @@ export default function App() {
   const handleOpenNodeDetail = useCallback((nodeId: string) => {
     setDetailNodeId(nodeId);
     setDetailHistoryMode(false);
+    setDetailCpuMode("total");
     setDetailSubTab("metrics");
     setFlowPaused(false);
     setActiveTab("detail");
@@ -412,6 +420,10 @@ export default function App() {
             leases={leasesByNode[detailNodeId] ?? []}
             theme={theme}
             historyMode={detailHistoryMode}
+            cpuMode={detailCpuMode}
+            cpuDetailsSupported={cpuDetailsSupported}
+            cpuDetailsLive={cpuDetailsRequested && !detailHistoryMode && !pageHidden
+              && wsState === "connected" && detailNode?.online === true}
             clientsHistoryMode={clientsHistoryMode}
             domainsHistoryMode={domainsHistoryMode}
             flowPaused={flowPaused}
@@ -419,6 +431,7 @@ export default function App() {
             onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
+            onCpuModeChange={setDetailCpuMode}
             onClientsHistoryModeChange={setClientsHistoryMode}
             onDomainsHistoryModeChange={setDomainsHistoryMode}
             onSubTabChange={(t) => {

@@ -441,10 +441,19 @@ impl IngestService {
                         });
                     }
 
-                    let (samples, topologies) = match batch_frame.batch {
+                    let (mut samples, topologies) = match batch_frame.batch {
                         Some(b) => (b.samples, b.topologies),
                         None => (Vec::new(), Vec::new()),
                     };
+                    samples.retain(|sample| {
+                        !sample.labels.iter().any(|label| {
+                            label.key == "cpu"
+                                && pilotd_proto::is_per_core_cpu_metric(
+                                    &sample.metric_id,
+                                    &label.value,
+                                )
+                        })
+                    });
                     let commit_id = guard.next_commit_id;
                     guard.next_commit_id = guard.next_commit_id.saturating_add(1);
 

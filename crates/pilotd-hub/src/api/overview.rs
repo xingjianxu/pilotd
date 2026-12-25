@@ -17,7 +17,7 @@ use crate::api::dto::{
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
-use crate::realtime::{LeaseManager, RealtimePoint, RealtimeStore};
+use crate::realtime::{CpuDetailSeries, LeaseManager, RealtimePoint, RealtimeStore};
 use crate::storage::HubDb;
 
 fn now_ms() -> i64 {
@@ -345,35 +345,6 @@ pub fn build_storage_summary(
     }
 }
 
-fn collect_available_cpus(latest: &BTreeMap<(String, String), RealtimePoint>) -> Vec<String> {
-    let mut cpus: BTreeSet<String> = BTreeSet::new();
-    for (metric_id, labels_json) in latest.keys() {
-        if metric_id == "sys.cpu.utilization"
-            || metric_id == "sys.cpu.softirq_pct"
-            || metric_id == "sys.softirq.net_rx_rate"
-            || metric_id == "sys.softirq.net_tx_rate"
-        {
-            if let Some(cpu) = parse_single_label(labels_json, "cpu") {
-                cpus.insert(cpu);
-            }
-        }
-    }
-    let mut out: Vec<String> = Vec::with_capacity(cpus.len());
-    if cpus.remove("total") {
-        out.push("total".to_string());
-    }
-    let mut rest: Vec<String> = cpus.into_iter().collect();
-    rest.sort_by(|a, b| {
-        let num = |s: &str| s.strip_prefix("cpu").and_then(|v| v.parse::<u32>().ok());
-        match (num(a), num(b)) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            _ => a.cmp(b),
-        }
-    });
-    out.extend(rest);
-    out
-}
-
 fn collect_available_ifaces(latest: &BTreeMap<(String, String), RealtimePoint>) -> Vec<String> {
     let mut ifaces: BTreeSet<String> = BTreeSet::new();
     for (metric_id, labels_json) in latest.keys() {
@@ -509,7 +480,7 @@ pub fn build_node_view(
         point_to_datum(latest.get(&("sys.mem.total_bytes".into(), empty_lbl.into())));
     let load_1m = point_to_datum(latest.get(&("sys.load.1m".into(), empty_lbl.into())));
     let primary_net_if = select_primary_iface(&latest);
-    let available_cpus = collect_available_cpus(&latest);
+    let available_cpus = vec!["total".to_owned()];
     let available_ifaces = collect_available_ifaces(&latest);
     let pppoe_uptime_secs = extract_pppoe_uptime(&record.node_id, &latest, realtime);
     let conntrack = Some(build_conntrack_from_latest(
@@ -657,26 +628,12 @@ pub fn build_node_view(
 
 pub fn build_node_detail_series(
     node_id: &str,
-    cpu_req: Option<&str>,
     iface_req: Option<&str>,
     realtime: &RealtimeStore,
 ) -> NodeDetailSeriesDto {
     let latest = realtime.latest_for_node(node_id);
-    let available_cpus = collect_available_cpus(&latest);
+    let available_cpus = vec!["total".to_owned()];
     let available_ifaces = collect_available_ifaces(&latest);
-
-    let cpu = cpu_req
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && available_cpus.iter().any(|c| c == s))
-        .map(str::to_string)
-        .or_else(|| {
-            if available_cpus.iter().any(|c| c == "total") {
-                Some("total".to_string())
-            } else {
-                available_cpus.first().cloned()
-            }
-        })
-        .unwrap_or_else(|| "total".to_string());
 
     let primary_iface = select_primary_iface(&latest).map(|p| p.iface);
     let iface = iface_req
@@ -686,15 +643,17 @@ pub fn build_node_detail_series(
         .or(primary_iface)
         .or_else(|| available_ifaces.first().cloned());
 
-    let cpu_lbl = serde_json::json!({ "cpu": cpu }).to_string();
+    let cpu_lbl = r#"{"cpu":"total"}"#;
     let cpu_util =
-        to_series_points(realtime.series_points(node_id, "sys.cpu.utilization", &cpu_lbl));
+        to_series_points(realtime.series_points(node_id, "sys.cpu.utilization", cpu_lbl));
     let cpu_softirq_pct =
-        to_series_points(realtime.series_points(node_id, "sys.cpu.softirq_pct", &cpu_lbl));
+        to_series_points(realtime.series_points(node_id, "sys.cpu.softirq_pct", cpu_lbl));
+    let cpu_iowait_pct =
+        to_series_points(realtime.series_points(node_id, "sys.cpu.iowait_pct", cpu_lbl));
     let softirq_net_rx_rate =
-        to_series_points(realtime.series_points(node_id, "sys.softirq.net_rx_rate", &cpu_lbl));
+        to_series_points(realtime.series_points(node_id, "sys.softirq.net_rx_rate", cpu_lbl));
     let softirq_net_tx_rate =
-        to_series_points(realtime.series_points(node_id, "sys.softirq.net_tx_rate", &cpu_lbl));
+        to_series_points(realtime.series_points(node_id, "sys.softirq.net_tx_rate", cpu_lbl));
 
     let (if_rx_bytes_rate, if_tx_bytes_rate, if_rx_pps, if_tx_pps) = if let Some(ref name) = iface {
         let lbl = serde_json::json!({ "iface": name }).to_string();
@@ -710,12 +669,13 @@ pub fn build_node_detail_series(
 
     NodeDetailSeriesDto {
         node_id: node_id.to_string(),
-        cpu,
+        cpu: "total".to_owned(),
         iface,
         available_cpus,
         available_ifaces,
         cpu_util,
         cpu_softirq_pct,
+        cpu_iowait_pct,
         softirq_net_rx_rate,
         softirq_net_tx_rate,
         if_rx_bytes_rate,
@@ -723,6 +683,38 @@ pub fn build_node_detail_series(
         if_rx_pps,
         if_tx_pps,
     }
+}
+
+pub(crate) fn apply_cpu_detail_series(dto: &mut NodeDetailSeriesDto, detail: CpuDetailSeries) {
+    let Some(cpu) = detail.cpu else {
+        return;
+    };
+    dto.cpu = format!("cpu{cpu}");
+    dto.available_cpus = detail
+        .available
+        .into_iter()
+        .map(|cpu| format!("cpu{cpu}"))
+        .collect();
+    let make_points = |get_value: fn(&pilotd_proto::v1::CpuCoreSample) -> Option<f64>| {
+        detail
+            .samples
+            .iter()
+            .map(|(ts_ms, sample)| {
+                let value = get_value(sample);
+                SeriesPointDto {
+                    ts_ms: *ts_ms,
+                    value,
+                    quality: if value.is_some() { "ok" } else { "no_data" }.to_owned(),
+                    provisional: false,
+                }
+            })
+            .collect()
+    };
+    dto.cpu_util = make_points(|sample| sample.utilization_pct);
+    dto.cpu_softirq_pct = make_points(|sample| sample.softirq_pct);
+    dto.cpu_iowait_pct = make_points(|sample| sample.iowait_pct);
+    dto.softirq_net_rx_rate = make_points(|sample| sample.net_rx_per_sec);
+    dto.softirq_net_tx_rate = make_points(|sample| sample.net_tx_per_sec);
 }
 
 pub fn build_overview_snapshot(

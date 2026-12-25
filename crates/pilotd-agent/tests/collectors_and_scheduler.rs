@@ -272,30 +272,18 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
         _ => panic!("expected gauge"),
     }
 
-    let softirq_cpu0 = find_sample(
+    assert!(out2.samples.iter().all(|sample| {
+        sample
+            .labels
+            .iter()
+            .all(|label| label.key != "cpu" || label.value == "total")
+    }));
+    assert!(find_sample(
         &out2.samples,
-        metrics::SYS_CPU_SOFTIRQ_PCT,
-        Some(("cpu", "cpu0")),
+        metrics::SYS_CPU_IOWAIT_PCT,
+        Some(("cpu", "total")),
     )
-    .unwrap();
-    match softirq_cpu0.value {
-        Some(Value::GaugeValue(v)) => assert!((v - 20.0).abs() < 1e-6, "got {v}"),
-        _ => panic!("expected gauge"),
-    }
-
-    let net_rx_cpu0 = find_sample(
-        &out2.samples,
-        metrics::SYS_SOFTIRQ_NET_RX_RATE,
-        Some(("cpu", "cpu0")),
-    )
-    .unwrap();
-    match &net_rx_cpu0.value {
-        Some(Value::RateValue(r)) => {
-            assert_eq!(r.delta, 400);
-            assert!((r.value_per_sec - 200.0).abs() < 1e-6);
-        }
-        _ => panic!("expected rate"),
-    }
+    .is_some());
 
     let net_tx_total = find_sample(
         &out2.samples,

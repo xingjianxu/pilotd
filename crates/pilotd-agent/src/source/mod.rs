@@ -22,7 +22,9 @@ pub use netlink::{
     query_rtnetlink_neighbors, query_rtnetlink_routes, NeighborReading, NetIfCounterReading,
     NetlinkNetSource, RouteReading, SysfsNetSource,
 };
-pub use procfs::{CpuTimes, FsProcSource, LoadAvg, MemInfo, ProcStatSnapshot, SoftirqCounts};
+pub use procfs::{
+    CpuTimes, FsProcSource, LoadAvg, MemInfo, ProcStatSnapshot, SoftirqCounts, SoftirqTotals,
+};
 pub use wireguard::{query_wireguard_peers, WireGuardPeerReading};
 
 #[derive(Debug, Error)]
@@ -40,7 +42,13 @@ pub enum SourceError {
 pub trait ProcSource: Send + Sync {
     fn probe(&self) -> Result<(), SourceError>;
     fn read_stat(&self) -> Result<ProcStatSnapshot, SourceError>;
+    fn read_total_cpu(&self) -> Result<CpuTimes, SourceError> {
+        Ok(self.read_stat()?.total)
+    }
     fn read_softirqs(&self) -> Result<SoftirqCounts, SourceError>;
+    fn read_softirq_totals(&self) -> Result<SoftirqTotals, SourceError> {
+        Ok(self.read_softirqs()?.totals())
+    }
     fn read_meminfo(&self) -> Result<MemInfo, SourceError>;
     fn read_loadavg(&self) -> Result<LoadAvg, SourceError>;
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError>;

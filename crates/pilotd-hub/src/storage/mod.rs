@@ -16,6 +16,16 @@ use thiserror::Error;
 
 use crate::ingest::aggregate::{BucketDelta, BucketKey};
 
+pub(crate) fn is_legacy_cpu_series(metric_id: &str, labels_json: &str) -> bool {
+    pilotd_proto::is_cpu_detail_metric(metric_id)
+        && serde_json::from_str::<serde_json::Value>(labels_json).is_ok_and(|labels| {
+            labels
+                .get("cpu")
+                .and_then(|cpu| cpu.as_str())
+                .is_some_and(|cpu| pilotd_proto::is_per_core_cpu_metric(metric_id, cpu))
+        })
+}
+
 const MIGRATION_0001_NODE_TOKENS: &str = include_str!("../../migrations/0001_node_tokens.sql");
 const MIGRATION_0002_METRICS_10S_AND_INGEST: &str =
     include_str!("../../migrations/0002_metrics_10s_and_ingest.sql");

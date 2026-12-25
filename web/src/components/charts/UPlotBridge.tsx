@@ -7,13 +7,13 @@ export type ChartHandle = {
 
 type Props = {
   title: string;
-  labels: [string, string];
+  labels: [string, string, string?];
   unit: string;
   height?: number;
   themeKey: string;
   syncKey: string;
   initialData: uPlot.AlignedData;
-  onCursorReadout?: (ts: number | null, v1: number | null, v2: number | null) => void;
+  onCursorReadout?: (ts: number | null, v1: number | null, v2: number | null, v3?: number | null) => void;
   onZoomRange?: (startMs: number, endMs: number) => void;
 };
 
@@ -24,6 +24,7 @@ function readTokens(el: HTMLElement) {
     border: cs.getPropertyValue("--mt-border").trim() || "#e5e5e5",
     c1: cs.getPropertyValue("--mt-accent-blue").trim() || "#2563eb",
     c2: cs.getPropertyValue("--mt-accent-teal").trim() || "#0d9488",
+    c3: cs.getPropertyValue("--mt-accent-orange").trim() || "#b45309",
     font: cs.getPropertyValue("--mt-ui-font").trim() || "system-ui, sans-serif",
   };
 }
@@ -82,6 +83,7 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
         {},
         { label: labels[0], stroke: tok.c1, width: 1.6, spanGaps: false },
         { label: labels[1], stroke: tok.c2, width: 1.6, spanGaps: false },
+        ...(labels[2] ? [{ label: labels[2], stroke: tok.c3, width: 1.6, spanGaps: false }] : []),
       ],
       hooks: {
         setCursor: [
@@ -95,10 +97,12 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
             const t = u.data[0][idx];
             const v1 = u.data[1][idx];
             const v2 = u.data[2][idx];
+            const v3 = u.data[3]?.[idx];
             onCursorReadout(
               typeof t === "number" ? t : null,
               typeof v1 === "number" ? v1 : null,
               typeof v2 === "number" ? v2 : null,
+              typeof v3 === "number" ? v3 : null,
             );
           },
         ],

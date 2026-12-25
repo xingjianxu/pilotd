@@ -136,28 +136,22 @@ export function buildAlignedPair(
   s2: SeriesPointDto[],
   scale = 1,
 ): uPlot.AlignedData {
-  const tsSet = new Set<number>();
-  const m1 = new Map<number, number | null>();
-  const m2 = new Map<number, number | null>();
+  return buildAlignedSeries([s1, s2], scale);
+}
 
-  for (const p of s1) {
-    const sec = Math.floor(p.ts_ms / 1000);
-    tsSet.add(sec);
-    m1.set(sec, p.quality === "ok" && p.value !== null ? p.value * scale : null);
-  }
-  for (const p of s2) {
-    const sec = Math.floor(p.ts_ms / 1000);
-    tsSet.add(sec);
-    m2.set(sec, p.quality === "ok" && p.value !== null ? p.value * scale : null);
-  }
-
-  const xs = Array.from(tsSet).sort((a, b) => a - b);
-  if (xs.length === 0) {
-    return [[], [], []];
-  }
-  const y1 = xs.map((t) => (m1.has(t) ? m1.get(t)! : null));
-  const y2 = xs.map((t) => (m2.has(t) ? m2.get(t)! : null));
-  return [xs, y1, y2];
+export function buildAlignedSeries(series: SeriesPointDto[][], scale = 1): uPlot.AlignedData {
+  const times = new Set<number>();
+  const values = series.map((points) => {
+    const bySecond = new Map<number, number | null>();
+    for (const point of points) {
+      const second = Math.floor(point.ts_ms / 1000);
+      times.add(second);
+      bySecond.set(second, point.quality === "ok" && point.value !== null ? point.value * scale : null);
+    }
+    return bySecond;
+  });
+  const xs = Array.from(times).sort((a, b) => a - b);
+  return [xs, ...values.map((bySecond) => xs.map((second) => bySecond.get(second) ?? null))];
 }
 
 export function formatQualityLabel(quality: string): string {

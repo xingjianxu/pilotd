@@ -398,6 +398,13 @@ impl PilotdService for MockHub {
     ) -> Result<Response<FlowStreamAck>, Status> {
         Ok(Response::new(FlowStreamAck::default()))
     }
+
+    async fn cpu_detail_stream(
+        &self,
+        _request: Request<Streaming<pilotd_proto::v1::CpuDetailSnapshot>>,
+    ) -> Result<Response<pilotd_proto::v1::CpuDetailStreamAck>, Status> {
+        Err(Status::unimplemented("mock uses the legacy streams"))
+    }
 }
 
 #[tokio::test]

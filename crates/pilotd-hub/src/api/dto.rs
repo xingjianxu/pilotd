@@ -673,6 +673,7 @@ pub struct NodeDetailSeriesDto {
     pub available_ifaces: Vec<String>,
     pub cpu_util: Vec<SeriesPointDto>,
     pub cpu_softirq_pct: Vec<SeriesPointDto>,
+    pub cpu_iowait_pct: Vec<SeriesPointDto>,
     pub softirq_net_rx_rate: Vec<SeriesPointDto>,
     pub softirq_net_tx_rate: Vec<SeriesPointDto>,
     pub if_rx_bytes_rate: Vec<SeriesPointDto>,

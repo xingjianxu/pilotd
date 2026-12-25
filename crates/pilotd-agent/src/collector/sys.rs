@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
-    CoverageState, DataQuality, MetricKind, MetricSample, MetricUnit, ModuleCapability,
-    ModuleState, RateValue, StateValue,
+    CoverageState, CpuCoreSample, DataQuality, MetricKind, MetricSample, MetricUnit,
+    ModuleCapability, ModuleState, RateValue, StateValue,
 };
 
 use crate::collector::metrics;
@@ -12,7 +12,10 @@ use crate::collector::{
     label, make_sample, CollectContext, CollectOutput, Collector, CollectorError, CollectorMeta,
     EffectiveModuleConfig, InitContext,
 };
-use crate::source::{CpuTimes, ProcStatSnapshot, SoftirqCounts, SourceError, SystemSources};
+use crate::source::{
+    CpuTimes, ProcSource, ProcStatSnapshot, SoftirqCounts, SoftirqTotals, SourceError,
+    SystemSources,
+};
 
 pub struct SysCollector {
     default_interval_ms: u32,
@@ -22,8 +25,8 @@ pub struct SysCollector {
     hwmon_reason: Option<String>,
     systemd_available: bool,
     systemd_reason: Option<String>,
-    prev_stat: Option<(ProcStatSnapshot, Instant)>,
-    prev_softirqs: Option<(SoftirqCounts, Instant)>,
+    prev_stat: Option<(CpuTimes, Instant)>,
+    prev_softirqs: Option<(SoftirqTotals, Instant)>,
     shutdown_called: bool,
 }
 
@@ -54,7 +57,7 @@ impl Collector for SysCollector {
             module_id: "sys",
             min_interval_ms: 1000,
             default_interval_ms: self.default_interval_ms,
-            supports_details: false,
+            supports_details: true,
             required_caps: 0,
         }
     }
@@ -119,7 +122,7 @@ impl Collector for SysCollector {
             module_id: "sys".into(),
             state: state as i32,
             min_interval_ms: 1000,
-            supports_details: false,
+            supports_details: true,
             reason,
         }
     }
@@ -139,54 +142,41 @@ impl Collector for SysCollector {
         let ts = ctx.collected_at_ms;
         let carry_ms = Some(ctx.expected_interval_ms.max(1));
 
-        // 1. CPU & SoftIRQ CPU time percentage from /proc/stat
-        let cur_stat = sources.proc_fs.read_stat()?;
-        if let Some((prev_stat, prev_instant)) = self.prev_stat.take() {
+        let cur_stat = sources.proc_fs.read_total_cpu()?;
+        if let Some((prev_stat, prev_instant)) = self.prev_stat.replace((cur_stat.clone(), ctx.now))
+        {
             let dt_ms = ctx.now.saturating_duration_since(prev_instant).as_millis() as u64;
             if dt_ms > 0 {
-                emit_cpu_deltas(
-                    &mut samples,
-                    ts,
-                    dt_ms,
-                    "total",
-                    &prev_stat.total,
-                    &cur_stat.total,
-                    true,
-                );
-                let prev_cores: HashMap<&str, &CpuTimes> = prev_stat
-                    .per_cpu
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v))
-                    .collect();
-                for (cpu_name, cur_cpu) in &cur_stat.per_cpu {
-                    if let Some(prev_cpu) = prev_cores.get(cpu_name.as_str()) {
-                        emit_cpu_deltas(
+                emit_cpu_totals(&mut samples, ts, dt_ms, &prev_stat, &cur_stat);
+            }
+        }
+
+        match sources.proc_fs.read_softirq_totals() {
+            Ok(cur) => {
+                if let Some((prev, last)) = self.prev_softirqs.replace((cur.clone(), ctx.now)) {
+                    let dt_ms = ctx.now.saturating_duration_since(last).as_millis() as u64;
+                    if dt_ms > 0 && prev.layout == cur.layout {
+                        emit_softirq_total(
                             &mut samples,
                             ts,
                             dt_ms,
-                            cpu_name,
-                            prev_cpu,
-                            cur_cpu,
-                            false,
+                            metrics::SYS_SOFTIRQ_NET_RX_RATE,
+                            prev.net_rx,
+                            cur.net_rx,
+                        );
+                        emit_softirq_total(
+                            &mut samples,
+                            ts,
+                            dt_ms,
+                            metrics::SYS_SOFTIRQ_NET_TX_RATE,
+                            prev.net_tx,
+                            cur.net_tx,
                         );
                     }
                 }
             }
-        }
-        self.prev_stat = Some((cur_stat, ctx.now));
-
-        // 2. NET_RX / NET_TX softirq counts/sec from /proc/softirqs (never used for CPU %)
-        match sources.proc_fs.read_softirqs() {
-            Ok(cur_soft) => {
-                if let Some((prev_soft, prev_instant)) = self.prev_softirqs.take() {
-                    let dt_ms = ctx.now.saturating_duration_since(prev_instant).as_millis() as u64;
-                    if dt_ms > 0 {
-                        emit_softirq_rates(&mut samples, ts, dt_ms, &prev_soft, &cur_soft);
-                    }
-                }
-                self.prev_softirqs = Some((cur_soft, ctx.now));
-            }
             Err(err) => {
+                self.prev_softirqs = None;
                 degraded_reasons.push(format!("softirqs unavailable: {err}"));
             }
         }
@@ -366,129 +356,89 @@ impl Collector for SysCollector {
     }
 }
 
-fn emit_cpu_deltas(
+fn cpu_counters_reset(prev: &CpuTimes, cur: &CpuTimes) -> bool {
+    cur.user < prev.user
+        || cur.nice < prev.nice
+        || cur.system < prev.system
+        || cur.idle < prev.idle
+        || cur.iowait < prev.iowait
+        || cur.irq < prev.irq
+        || cur.softirq < prev.softirq
+        || cur.steal < prev.steal
+}
+
+fn cpu_percentages(prev: &CpuTimes, cur: &CpuTimes) -> Option<[f64; 3]> {
+    let total = cur.total().checked_sub(prev.total())?;
+    if total == 0 || cpu_counters_reset(prev, cur) {
+        return None;
+    }
+
+    let idle = cur.idle_all().saturating_sub(prev.idle_all());
+    let pct = |value: u64| ((value as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+    Some([
+        pct(total.saturating_sub(idle)),
+        pct(cur.softirq - prev.softirq),
+        pct(cur.iowait - prev.iowait),
+    ])
+}
+
+fn emit_cpu_totals(
     samples: &mut Vec<MetricSample>,
     ts: i64,
     dt_ms: u64,
-    cpu_label: &str,
     prev: &CpuTimes,
     cur: &CpuTimes,
-    include_iowait: bool,
 ) {
-    let cur_total = cur.total();
-    let prev_total = prev.total();
-    if cur_total < prev_total
-        || cur.idle < prev.idle
-        || cur.softirq < prev.softirq
-        || cur.iowait < prev.iowait
+    let Some(values) = cpu_percentages(prev, cur) else {
+        if cpu_counters_reset(prev, cur) {
+            samples.push(make_sample(
+                ts,
+                metrics::SYS_CPU_UTILIZATION,
+                MetricUnit::Percent,
+                MetricKind::Gauge,
+                vec![label("cpu", "total")],
+                Some(dt_ms),
+                DataQuality::CounterReset,
+                CoverageState::Partial,
+                None,
+            ));
+        }
+        return;
+    };
+    for (metric, value) in [
+        metrics::SYS_CPU_UTILIZATION,
+        metrics::SYS_CPU_SOFTIRQ_PCT,
+        metrics::SYS_CPU_IOWAIT_PCT,
+    ]
+    .into_iter()
+    .zip(values)
     {
         samples.push(make_sample(
             ts,
-            metrics::SYS_CPU_UTILIZATION,
+            metric,
             MetricUnit::Percent,
             MetricKind::Gauge,
-            vec![label("cpu", cpu_label)],
-            Some(dt_ms),
-            DataQuality::CounterReset,
-            CoverageState::Partial,
-            None,
-        ));
-        return;
-    }
-    let total_delta = cur_total - prev_total;
-    if total_delta == 0 {
-        return;
-    }
-    let idle_delta = cur.idle_all().saturating_sub(prev.idle_all());
-    let busy_delta = total_delta.saturating_sub(idle_delta);
-    let softirq_delta = cur.softirq - prev.softirq;
-    let iowait_delta = cur.iowait - prev.iowait;
-
-    let util_pct = ((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0);
-    let softirq_pct = ((softirq_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0);
-
-    samples.push(make_sample(
-        ts,
-        metrics::SYS_CPU_UTILIZATION,
-        MetricUnit::Percent,
-        MetricKind::Gauge,
-        vec![label("cpu", cpu_label)],
-        Some(dt_ms),
-        DataQuality::Ok,
-        CoverageState::Full,
-        Some(Value::GaugeValue(util_pct)),
-    ));
-    samples.push(make_sample(
-        ts,
-        metrics::SYS_CPU_SOFTIRQ_PCT,
-        MetricUnit::Percent,
-        MetricKind::Gauge,
-        vec![label("cpu", cpu_label)],
-        Some(dt_ms),
-        DataQuality::Ok,
-        CoverageState::Full,
-        Some(Value::GaugeValue(softirq_pct)),
-    ));
-    if include_iowait {
-        let iowait_pct = ((iowait_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0);
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_CPU_IOWAIT_PCT,
-            MetricUnit::Percent,
-            MetricKind::Gauge,
-            vec![label("cpu", cpu_label)],
+            vec![label("cpu", "total")],
             Some(dt_ms),
             DataQuality::Ok,
             CoverageState::Full,
-            Some(Value::GaugeValue(iowait_pct)),
+            Some(Value::GaugeValue(value)),
         ));
     }
 }
 
-fn emit_softirq_rates(
+fn emit_softirq_total(
     samples: &mut Vec<MetricSample>,
     ts: i64,
     dt_ms: u64,
-    prev: &SoftirqCounts,
-    cur: &SoftirqCounts,
+    metric: &str,
+    prev: u64,
+    current: u64,
 ) {
-    let dt_sec = (dt_ms as f64) / 1000.0;
-    if dt_sec <= 0.0 || prev.cpu_names != cur.cpu_names {
-        return;
-    }
-
-    let mut total_rx_delta = 0u64;
-    let mut total_tx_delta = 0u64;
-    let mut any_rx_reset = false;
-    let mut any_tx_reset = false;
-
-    for (idx, cpu_name) in cur.cpu_names.iter().enumerate() {
-        let p_rx = prev.net_rx[idx];
-        let c_rx = cur.net_rx[idx];
-        if c_rx < p_rx {
-            any_rx_reset = true;
-            samples.push(make_sample(
-                ts,
-                metrics::SYS_SOFTIRQ_NET_RX_RATE,
-                MetricUnit::CountPerSec,
-                MetricKind::Rate,
-                vec![label("cpu", cpu_name)],
-                Some(dt_ms),
-                DataQuality::CounterReset,
-                CoverageState::Partial,
-                None,
-            ));
-        } else {
-            let delta = c_rx - p_rx;
-            total_rx_delta = total_rx_delta.saturating_add(delta);
-            let rate = (delta as f64) / dt_sec;
-            samples.push(make_sample(
-                ts,
-                metrics::SYS_SOFTIRQ_NET_RX_RATE,
-                MetricUnit::CountPerSec,
-                MetricKind::Rate,
-                vec![label("cpu", cpu_name)],
-                Some(dt_ms),
+    let (quality, coverage, value) = match current.checked_sub(prev) {
+        Some(delta) => {
+            let rate = delta as f64 * 1000.0 / dt_ms as f64;
+            (
                 DataQuality::Ok,
                 CoverageState::Full,
                 Some(Value::RateValue(RateValue {
@@ -496,105 +446,179 @@ fn emit_softirq_rates(
                     delta,
                     peak_per_sec: rate,
                 })),
-            ));
+            )
         }
+        None => (DataQuality::CounterReset, CoverageState::Partial, None),
+    };
+    samples.push(make_sample(
+        ts,
+        metric,
+        MetricUnit::CountPerSec,
+        MetricKind::Rate,
+        vec![label("cpu", "total")],
+        Some(dt_ms),
+        quality,
+        coverage,
+        value,
+    ));
+}
 
-        let p_tx = prev.net_tx[idx];
-        let c_tx = cur.net_tx[idx];
-        if c_tx < p_tx {
-            any_tx_reset = true;
-            samples.push(make_sample(
-                ts,
-                metrics::SYS_SOFTIRQ_NET_TX_RATE,
-                MetricUnit::CountPerSec,
-                MetricKind::Rate,
-                vec![label("cpu", cpu_name)],
-                Some(dt_ms),
-                DataQuality::CounterReset,
-                CoverageState::Partial,
-                None,
-            ));
-        } else {
-            let delta = c_tx - p_tx;
-            total_tx_delta = total_tx_delta.saturating_add(delta);
-            let rate = (delta as f64) / dt_sec;
-            samples.push(make_sample(
-                ts,
-                metrics::SYS_SOFTIRQ_NET_TX_RATE,
-                MetricUnit::CountPerSec,
-                MetricKind::Rate,
-                vec![label("cpu", cpu_name)],
-                Some(dt_ms),
-                DataQuality::Ok,
-                CoverageState::Full,
-                Some(Value::RateValue(RateValue {
-                    value_per_sec: rate,
-                    delta,
-                    peak_per_sec: rate,
-                })),
-            ));
-        }
+#[derive(Default)]
+pub(crate) struct CpuDetailCollector {
+    prev_cpu: Option<ProcStatSnapshot>,
+    prev_softirq: Option<(SoftirqCounts, Instant)>,
+}
+
+impl CpuDetailCollector {
+    pub fn collect(
+        &mut self,
+        source: &dyn ProcSource,
+        now: Instant,
+    ) -> Result<Vec<CpuCoreSample>, SourceError> {
+        let current = match source.read_stat() {
+            Ok(stat) => stat,
+            Err(err) => {
+                *self = Self::default();
+                return Err(err);
+            }
+        };
+        let softirq = source.read_softirqs().ok();
+        let last_cpu = self.prev_cpu.as_ref().map(|snapshot| {
+            snapshot
+                .per_cpu
+                .iter()
+                .map(|(cpu, times)| (cpu.as_str(), times))
+                .collect::<HashMap<_, _>>()
+        });
+        let rates = match (&self.prev_softirq, &softirq) {
+            (Some((prev, then)), Some(cur)) => {
+                let secs = now.saturating_duration_since(*then).as_secs_f64();
+                let previous: HashMap<_, _> = prev
+                    .cpu_names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cpu)| (cpu.as_str(), i))
+                    .collect();
+                cur.cpu_names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, cpu)| {
+                        let j = *previous.get(cpu.as_str())?;
+                        if secs <= 0.0 {
+                            return None;
+                        }
+                        let rx = cur.net_rx[i]
+                            .checked_sub(prev.net_rx[j])
+                            .map(|n| n as f64 / secs);
+                        let tx = cur.net_tx[i]
+                            .checked_sub(prev.net_tx[j])
+                            .map(|n| n as f64 / secs);
+                        Some((cpu.as_str(), (rx, tx)))
+                    })
+                    .collect::<HashMap<_, _>>()
+            }
+            _ => HashMap::new(),
+        };
+
+        let mut cores: Vec<_> = current
+            .per_cpu
+            .iter()
+            .filter_map(|(name, times)| {
+                let cpu = name.strip_prefix("cpu")?.parse().ok()?;
+                let [utilization_pct, softirq_pct, iowait_pct] = last_cpu
+                    .as_ref()
+                    .and_then(|prev| cpu_percentages(prev.get(name.as_str())?, times))
+                    .map(|values| values.map(Some))
+                    .unwrap_or([None; 3]);
+                let (net_rx_per_sec, net_tx_per_sec) =
+                    rates.get(name.as_str()).copied().unwrap_or_default();
+                Some(CpuCoreSample {
+                    cpu,
+                    utilization_pct,
+                    softirq_pct,
+                    iowait_pct,
+                    net_rx_per_sec,
+                    net_tx_per_sec,
+                })
+            })
+            .collect();
+        cores.sort_unstable_by_key(|core| core.cpu);
+        cores.truncate(pilotd_proto::MAX_CPU_DETAIL_CORES);
+        self.prev_cpu = Some(current);
+        self.prev_softirq = softirq.map(|snapshot| (snapshot, now));
+        Ok(cores)
     }
+}
 
-    if any_rx_reset {
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SOFTIRQ_NET_RX_RATE,
-            MetricUnit::CountPerSec,
-            MetricKind::Rate,
-            vec![label("cpu", "total")],
-            Some(dt_ms),
-            DataQuality::CounterReset,
-            CoverageState::Partial,
-            None,
-        ));
-    } else {
-        let rate = (total_rx_delta as f64) / dt_sec;
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SOFTIRQ_NET_RX_RATE,
-            MetricUnit::CountPerSec,
-            MetricKind::Rate,
-            vec![label("cpu", "total")],
-            Some(dt_ms),
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::RateValue(RateValue {
-                value_per_sec: rate,
-                delta: total_rx_delta,
-                peak_per_sec: rate,
-            })),
-        ));
-    }
+#[cfg(test)]
+mod cpu_detail_tests {
+    use super::*;
+    use crate::source::FsProcSource;
+    use std::{fs, time::Duration};
 
-    if any_tx_reset {
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SOFTIRQ_NET_TX_RATE,
-            MetricUnit::CountPerSec,
-            MetricKind::Rate,
-            vec![label("cpu", "total")],
-            Some(dt_ms),
-            DataQuality::CounterReset,
-            CoverageState::Partial,
-            None,
-        ));
-    } else {
-        let rate = (total_tx_delta as f64) / dt_sec;
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SOFTIRQ_NET_TX_RATE,
-            MetricUnit::CountPerSec,
-            MetricKind::Rate,
-            vec![label("cpu", "total")],
-            Some(dt_ms),
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::RateValue(RateValue {
-                value_per_sec: rate,
-                delta: total_tx_delta,
-                peak_per_sec: rate,
-            })),
-        ));
+    #[test]
+    fn cpu_detail_baseline_is_scoped_to_a_lease_and_recovers_from_cpu_changes() {
+        let root = std::env::temp_dir().join(format!("pilotd-cpu-detail-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let source = FsProcSource::new(root.clone());
+        let start = Instant::now();
+        let write = |cpus: &str, softirqs: &str| {
+            fs::write(
+                root.join("stat"),
+                format!("cpu 100 0 100 100 0 0 0 0\n{cpus}"),
+            )
+            .unwrap();
+            fs::write(root.join("softirqs"), softirqs).unwrap();
+        };
+        write(
+            "cpu0 100 0 100 100 0 0 0 0\ncpu1 100 0 100 100 0 0 0 0\n",
+            " CPU0 CPU1\nNET_RX: 100 100\nNET_TX: 100 100\n",
+        );
+        let mut collector = CpuDetailCollector::default();
+        let first = collector.collect(&source, start).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].utilization_pct, None);
+        assert_eq!(first[0].net_rx_per_sec, None);
+
+        write(
+            "cpu0 120 0 100 170 5 0 5 0\ncpu1 120 0 100 170 0 0 0 0\n",
+            " CPU0 CPU1\nNET_RX: 140 110\nNET_TX: 120 110\n",
+        );
+        let stable = collector
+            .collect(&source, start + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(stable[0].utilization_pct, Some(25.0));
+        assert_eq!(stable[0].iowait_pct, Some(5.0));
+        assert_eq!(stable[0].net_rx_per_sec, Some(40.0));
+
+        write(
+            "cpu0 1 0 1 1 0 0 0 0\ncpu2 400 0 400 400 0 0 0 0\n",
+            " CPU0 CPU2\nNET_RX: 2 900\nNET_TX: 130 900\n",
+        );
+        let changed = collector
+            .collect(&source, start + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            changed.iter().map(|core| core.cpu).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert_eq!(changed[0].utilization_pct, None);
+        assert_eq!(changed[0].net_rx_per_sec, None);
+        assert_eq!(changed[0].net_tx_per_sec, Some(10.0));
+        assert_eq!(changed[1].utilization_pct, None);
+        assert_eq!(changed[1].net_tx_per_sec, None);
+
+        let mut next_lease = CpuDetailCollector::default();
+        let reentered = next_lease
+            .collect(&source, start + Duration::from_secs(30))
+            .unwrap();
+        assert!(reentered
+            .iter()
+            .all(|core| core.utilization_pct.is_none() && core.net_tx_per_sec.is_none()));
+        write("cpu0 corrupt counters\n", " CPU0\nNET_RX: 9\nNET_TX: 3\n");
+        assert!(source.read_stat().is_err());
+        assert_eq!(source.read_total_cpu().unwrap().user, 100);
+        assert_eq!(source.read_softirq_totals().unwrap().net_rx, 9);
+        fs::remove_dir_all(root).unwrap();
     }
 }

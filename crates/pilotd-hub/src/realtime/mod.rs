@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pilotd_proto::v1::metric_sample::Value;
-use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, MetricSample, TopologySnapshot};
+use pilotd_proto::v1::{
+    CoverageState, CpuCoreSample, CpuDetailSnapshot, DataQuality, FlowSnapshot, MetricSample,
+    TopologySnapshot,
+};
 use prost::Message;
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -19,6 +22,7 @@ pub const DEFAULT_MAX_POINTS_PER_SERIES: usize = 900;
 pub const DEFAULT_MAX_TOTAL_POINTS: usize = 200_000;
 pub const DEFAULT_GLOBAL_MEMORY_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 const ESTIMATED_POINT_BYTES: usize = 128;
+const MAX_CPU_DETAIL_SNAPSHOTS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SeriesKey {
@@ -39,6 +43,13 @@ pub struct RealtimePoint {
     pub kind: i32,
     pub provisional: bool,
     pub commit_id: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct CpuDetailSeries {
+    pub available: Vec<u32>,
+    pub cpu: Option<u32>,
+    pub samples: Vec<(i64, CpuCoreSample)>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +100,8 @@ struct RealtimeInner {
     displaced: HashMap<(SeriesKey, i64, u64), RealtimePoint>,
     flows: HashMap<String, (FlowSnapshot, usize)>,
     flow_bytes: usize,
+    cpu_details: HashMap<String, VecDeque<(CpuDetailSnapshot, usize)>>,
+    cpu_detail_bytes: usize,
     topologies: HashMap<String, (TopologySnapshot, usize)>,
     topology_pending: HashMap<String, PendingTopologyAssembly>,
     topology_bytes: usize,
@@ -134,6 +147,8 @@ impl RealtimeStore {
                 displaced: HashMap::new(),
                 flows: HashMap::new(),
                 flow_bytes: 0,
+                cpu_details: HashMap::new(),
+                cpu_detail_bytes: 0,
                 topologies: HashMap::new(),
                 topology_pending: HashMap::new(),
                 topology_bytes: 0,
@@ -451,6 +466,102 @@ impl RealtimeStore {
         }
     }
 
+    pub(super) fn store_cpu_detail(
+        &self,
+        node_id: &str,
+        snapshot: CpuDetailSnapshot,
+        now_ms: i64,
+    ) -> bool {
+        let mut store = self.inner.lock().expect("realtime store");
+        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
+        if store
+            .cpu_details
+            .get(node_id)
+            .and_then(|ring| ring.back())
+            .is_some_and(|(latest, _)| latest.collected_at_ms >= snapshot.collected_at_ms)
+        {
+            return false;
+        }
+        let bytes = snapshot.cores.capacity() * std::mem::size_of::<CpuCoreSample>()
+            + snapshot.lease_id.capacity()
+            + 2 * std::mem::size_of::<(CpuDetailSnapshot, usize)>()
+            + node_id.len();
+        store.prune_cpu_details(cutoff);
+        if store.estimated_bytes().saturating_add(bytes) > store.memory_budget_bytes {
+            store.prune_expired(cutoff);
+        }
+        while store.estimated_bytes().saturating_add(bytes) > store.memory_budget_bytes
+            || store
+                .cpu_details
+                .get(node_id)
+                .is_some_and(|ring| ring.len() >= MAX_CPU_DETAIL_SNAPSHOTS)
+        {
+            let Some((_, freed)) = store
+                .cpu_details
+                .get_mut(node_id)
+                .and_then(VecDeque::pop_front)
+            else {
+                store.cpu_details.remove(node_id);
+                return false;
+            };
+            store.cpu_detail_bytes -= freed;
+        }
+        store
+            .cpu_details
+            .entry(node_id.to_owned())
+            .or_default()
+            .push_back((snapshot, bytes));
+        store.cpu_detail_bytes += bytes;
+        self.record_peak(store.estimated_bytes());
+        true
+    }
+
+    pub(super) fn clear_cpu_detail(&self, node_id: &str) {
+        let mut store = self.inner.lock().expect("realtime store");
+        if let Some(ring) = store.cpu_details.remove(node_id) {
+            store.cpu_detail_bytes -= ring.into_iter().map(|(_, bytes)| bytes).sum::<usize>();
+        }
+    }
+
+    pub(super) fn cpu_detail_series(
+        &self,
+        node_id: &str,
+        requested: Option<u32>,
+        oldest_snapshot_ms: i64,
+    ) -> CpuDetailSeries {
+        let store = self.inner.lock().expect("realtime store");
+        let Some(ring) = store.cpu_details.get(node_id) else {
+            return CpuDetailSeries::default();
+        };
+        let Some((latest, _)) = ring
+            .back()
+            .filter(|(frame, _)| frame.collected_at_ms >= oldest_snapshot_ms)
+        else {
+            return CpuDetailSeries::default();
+        };
+        let available: Vec<_> = latest.cores.iter().map(|core| core.cpu).collect();
+        let cpu = requested
+            .filter(|cpu| available.binary_search(cpu).is_ok())
+            .or_else(|| available.first().copied());
+        let mut samples = cpu
+            .map(|cpu| {
+                ring.iter()
+                    .rev()
+                    .map_while(|(snapshot, _)| {
+                        let index = snapshot.cores.binary_search_by_key(&cpu, |c| c.cpu).ok()?;
+                        Some((snapshot.collected_at_ms, snapshot.cores[index]))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        samples.reverse();
+        CpuDetailSeries {
+            available,
+            cpu,
+            samples,
+        }
+    }
+
     pub fn ingest_topology_chunk(&self, node_id: &str, mut snap: TopologySnapshot) -> bool {
         if snap.chunk_total > MAX_TOPOLOGY_CHUNKS {
             return false;
@@ -633,7 +744,24 @@ impl RealtimeInner {
             .saturating_add(self.displaced.len())
             .saturating_mul(ESTIMATED_POINT_BYTES)
             .saturating_add(self.flow_bytes)
+            .saturating_add(self.cpu_detail_bytes)
             .saturating_add(self.topology_bytes)
+    }
+
+    fn prune_cpu_details(&mut self, cutoff_ms: i64) {
+        let mut freed = 0;
+        self.cpu_details.retain(|_, ring| {
+            while ring
+                .front()
+                .is_some_and(|(snapshot, _)| snapshot.collected_at_ms < cutoff_ms)
+            {
+                if let Some((_, bytes)) = ring.pop_front() {
+                    freed += bytes;
+                }
+            }
+            !ring.is_empty()
+        });
+        self.cpu_detail_bytes -= freed;
     }
 
     fn prune_expired(&mut self, cutoff_ms: i64) {

@@ -102,7 +102,7 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
             metric_id: "sys.cpu.softirq_pct".into(),
             unit: MetricUnit::Percent as i32,
             kind: MetricKind::Gauge as i32,
-            labels: vec![lbl("cpu", "cpu0")],
+            labels: vec![lbl("cpu", "total")],
             quality: DataQuality::Ok as i32,
             coverage: CoverageState::Full as i32,
             value: Some(Value::GaugeValue(6.25)),
@@ -113,7 +113,7 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
             metric_id: "sys.softirq.net_rx_rate".into(),
             unit: MetricUnit::CountPerSec as i32,
             kind: MetricKind::Rate as i32,
-            labels: vec![lbl("cpu", "cpu0")],
+            labels: vec![lbl("cpu", "total")],
             quality: DataQuality::Ok as i32,
             coverage: CoverageState::Full as i32,
             value: Some(Value::RateValue(RateValue {
@@ -128,7 +128,7 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
             metric_id: "sys.softirq.net_tx_rate".into(),
             unit: MetricUnit::CountPerSec as i32,
             kind: MetricKind::Rate as i32,
-            labels: vec![lbl("cpu", "cpu0")],
+            labels: vec![lbl("cpu", "total")],
             quality: DataQuality::Ok as i32,
             coverage: CoverageState::Full as i32,
             value: Some(Value::RateValue(RateValue {
@@ -249,7 +249,7 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
     let (ov, _ser) = build_node_view(&rec, &rt, &leases, now);
 
     assert_eq!(ov.pppoe_uptime_secs, Some(3661));
-    assert_eq!(ov.available_cpus, vec!["total", "cpu0"]);
+    assert_eq!(ov.available_cpus, vec!["total"]);
     assert!(ov.available_ifaces.contains(&"wg0".to_string()));
     assert!(ov.available_ifaces.contains(&"eth0".to_string()));
     assert_eq!(ov.capabilities.len(), 2);
@@ -273,8 +273,8 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
     assert_eq!(ov.probes[0].loss_ppm.value, Some(0.0));
     assert_eq!(ov.probes[0].loss_ppm.quality, "ok");
 
-    let det = build_node_detail_series("rtr-1", Some("cpu0"), Some("wg0"), &rt);
-    assert_eq!(det.cpu, "cpu0");
+    let det = build_node_detail_series("rtr-1", Some("wg0"), &rt);
+    assert_eq!(det.cpu, "total");
     assert_eq!(det.iface.as_deref(), Some("wg0"));
     assert_eq!(det.cpu_softirq_pct[0].value, Some(6.25));
     assert_eq!(det.softirq_net_rx_rate[0].value, Some(1200.0));
@@ -282,7 +282,7 @@ fn router_detail_and_overview_expose_conntrack_probes_per_cpu_and_per_iface() {
     assert_eq!(det.if_rx_bytes_rate[0].value, Some(4096.0));
     assert_eq!(det.if_rx_pps[0].value, Some(42.0));
 
-    let det_gap = build_node_detail_series("rtr-1", Some("total"), Some("eth0"), &rt);
+    let det_gap = build_node_detail_series("rtr-1", Some("eth0"), &rt);
     assert_eq!(det_gap.if_rx_bytes_rate[0].value, None);
     assert_eq!(det_gap.if_rx_bytes_rate[0].quality, "gap");
 }

@@ -36,6 +36,9 @@ use crate::api::{build_router, WebState};
 use crate::auth::{LoginRateLimiter, SessionStore, StreamRegistry, TokenStore};
 use crate::config::HubConfig;
 use crate::grpc::PilotdGrpcService;
+use crate::ingest::{IngestConfig, IngestService};
+use crate::node::NodeRegistry;
+use crate::realtime::RealtimeStore;
 use crate::server::ConnMuxService;
 use crate::storage::{HubDb, StorageError};
 use crate::version::BuildInfo;
@@ -58,8 +61,12 @@ pub enum HubError {
 pub struct HubHandles {
     pub listen_addr: SocketAddr,
     pub uds_path: Option<PathBuf>,
+    pub db: HubDb,
     pub tokens: TokenStore,
     pub sessions: SessionStore,
+    pub ingest: IngestService,
+    pub realtime: RealtimeStore,
+    pub nodes: NodeRegistry,
     pub shutdown_tx: watch::Sender<bool>,
 }
 
@@ -158,9 +165,16 @@ pub async fn start_server(
 
     let db = HubDb::open(&cfg.effective_db_path(), &cfg.storage.sqlite_synchronous)?;
     let streams = StreamRegistry::default();
-    let tokens = TokenStore::new(db, streams);
+    let tokens = TokenStore::new(db.clone(), streams);
     let sessions = SessionStore::new(cfg.auth.session_ttl_secs);
     let rate_limiter = LoginRateLimiter::new(cfg.auth.login_rate_limit_per_min);
+    let realtime = RealtimeStore::default();
+    let nodes = NodeRegistry::default();
+    let ingest_cfg = IngestConfig {
+        flush_interval_ms: cfg.storage.commit_interval_ms.max(10),
+        ..IngestConfig::default()
+    };
+    let ingest = IngestService::start(db.clone(), realtime.clone(), nodes.clone(), ingest_cfg);
 
     let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
     let tcp = TcpListener::bind(listen_addr).await?;
@@ -216,9 +230,16 @@ pub async fn start_server(
         sessions: sessions.clone(),
         rate_limiter,
         tokens: tokens.clone(),
+        ingest: ingest.clone(),
         trusted_origins: cfg.auth.trusted_origins.clone(),
     });
-    let grpc_svc = PilotdGrpcService::new(tokens.clone()).into_server();
+    let grpc_svc = PilotdGrpcService::with_services(
+        tokens.clone(),
+        ingest.clone(),
+        realtime.clone(),
+        nodes.clone(),
+    )
+    .into_server();
     let grpc_router = Routes::new(grpc_svc.clone()).into_axum_router();
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -228,8 +249,12 @@ pub async fn start_server(
     let handles = HubHandles {
         listen_addr: bound_addr,
         uds_path: cfg.server.uds_path.clone(),
+        db,
         tokens,
         sessions: sessions.clone(),
+        ingest: ingest.clone(),
+        realtime,
+        nodes,
         shutdown_tx: shutdown_tx.clone(),
     };
 
@@ -306,6 +331,7 @@ pub async fn start_server(
         if let Some(t) = uds_task {
             let _ = t.await;
         }
+        ingest.shutdown().await;
         if let Some(p) = uds_path_cleanup {
             remove_if_exists(&p);
         }

@@ -73,6 +73,8 @@ pub struct StorageConfig {
     pub db_path: Option<PathBuf>,
     #[serde(default = "default_sync_mode")]
     pub sqlite_synchronous: String,
+    #[serde(default = "default_commit_interval_ms")]
+    pub commit_interval_ms: u64,
 }
 
 impl Default for StorageConfig {
@@ -81,6 +83,7 @@ impl Default for StorageConfig {
             data_dir: default_data_dir(),
             db_path: None,
             sqlite_synchronous: default_sync_mode(),
+            commit_interval_ms: default_commit_interval_ms(),
         }
     }
 }
@@ -132,6 +135,9 @@ fn default_data_dir() -> PathBuf {
 }
 fn default_sync_mode() -> String {
     "NORMAL".to_string()
+}
+fn default_commit_interval_ms() -> u64 {
+    1_000
 }
 fn default_session_ttl_secs() -> u64 {
     28_800

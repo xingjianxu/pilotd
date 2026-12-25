@@ -16,6 +16,7 @@ use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenMetadata,
     TokenStore, SESSION_COOKIE_NAME,
 };
+use crate::ingest::{IngestHealthSnapshot, IngestService};
 use crate::version::BuildInfo;
 
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +28,7 @@ pub struct WebState {
     pub sessions: SessionStore,
     pub rate_limiter: LoginRateLimiter,
     pub tokens: TokenStore,
+    pub ingest: IngestService,
     pub trusted_origins: Vec<String>,
 }
 
@@ -49,6 +51,7 @@ struct HealthResponse<'a> {
     build_time: &'static str,
     protocol_version: u32,
     proto: &'a str,
+    ingest: IngestHealthSnapshot,
 }
 
 #[derive(Deserialize)]
@@ -126,8 +129,9 @@ async fn healthz(State(state): State<WebState>, version: Version) -> impl IntoRe
         Version::HTTP_2 => "HTTP/2",
         _ => "other",
     };
+    let ingest = state.ingest.health();
     Json(HealthResponse {
-        status: "ok",
+        status: if ingest.storage_ok { "ok" } else { "degraded" },
         service: state.build.service,
         version: state.build.version,
         git_sha: state.build.git_sha,
@@ -135,6 +139,7 @@ async fn healthz(State(state): State<WebState>, version: Version) -> impl IntoRe
         build_time: state.build.build_time,
         protocol_version: state.build.protocol_version,
         proto,
+        ingest,
     })
 }
 

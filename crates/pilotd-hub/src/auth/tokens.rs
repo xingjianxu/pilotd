@@ -294,6 +294,10 @@ impl TokenStore {
         &self.streams
     }
 
+    pub fn db(&self) -> &HubDb {
+        &self.db
+    }
+
     fn generate_secret(&self) -> Result<(String, String), TokenError> {
         let mut id_bytes = [0u8; 12];
         let mut secret_bytes = [0u8; 32];

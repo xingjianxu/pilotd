@@ -158,27 +158,126 @@ pub struct CollectorSection {
     pub use_netlink: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_topology_every_n() -> u32 {
+    10
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleSnapshotConfig {
     pub enabled: bool,
     pub interval_ms: u32,
+    #[serde(default = "default_topology_every_n")]
+    pub topology_every_n: u32,
+    #[serde(default)]
+    pub details_allowed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EffectiveConfigSnapshot {
     pub version: u64,
     pub modules: HashMap<String, ModuleSnapshotConfig>,
+    #[serde(default)]
+    pub last_ack_status: String,
+    #[serde(default)]
+    pub last_ack_reason: String,
 }
 
 impl EffectiveConfigSnapshot {
+    pub fn file_path(state_dir: &Path) -> PathBuf {
+        state_dir.join("effective-config.json")
+    }
+
     pub fn load_from_state_dir(state_dir: &Path) -> Option<Self> {
-        let path = state_dir.join("effective-config.json");
+        let path = Self::file_path(state_dir);
         let raw = fs::read_to_string(path).ok()?;
         let parsed: Self = serde_json::from_str(&raw).ok()?;
         if parsed.version == 0 {
             return None;
         }
         Some(parsed)
+    }
+
+    pub fn save_atomic(&self, state_dir: &Path) -> Result<(), std::io::Error> {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::create_dir_all(state_dir)?;
+        let target = Self::file_path(state_dir);
+        let tmp = state_dir.join(format!(".effective-config.json.tmp.{}", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&tmp, &target)?;
+        if let Ok(dir) = fs::File::open(state_dir) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_module_policy(
+    module_id: &str,
+    requested_enabled: bool,
+    requested_details: bool,
+    policy: &PolicyConfig,
+) -> Result<(), String> {
+    match module_id {
+        "sys" | "net_if" => {
+            if requested_details {
+                return Err(format!("{module_id} does not support details"));
+            }
+            Ok(())
+        }
+        "conntrack" => {
+            if requested_details && !policy.allow_conntrack_details {
+                return Err(
+                    "conntrack details denied by local policy (allow_conntrack_details=false)"
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+        "ebpf_net" => {
+            if requested_enabled && !policy.allow_ebpf_tc && !policy.allow_ebpf_cgroup {
+                return Err(
+                    "ebpf_net denied by local policy (allow_ebpf_tc=false, allow_ebpf_cgroup=false)"
+                        .into(),
+                );
+            }
+            if requested_details {
+                return Err("ebpf_net does not support connection details".into());
+            }
+            Ok(())
+        }
+        "lan_clients" => {
+            if requested_enabled && !policy.allow_ebpf_tc {
+                return Err("lan_clients denied by local policy (allow_ebpf_tc=false)".into());
+            }
+            if requested_details {
+                return Err("lan_clients does not support connection details".into());
+            }
+            Ok(())
+        }
+        "probe" => {
+            if requested_enabled && policy.probe_targets.is_empty() {
+                return Err("probe denied by local policy (probe_targets is empty)".into());
+            }
+            if requested_details {
+                return Err("probe does not support connection details".into());
+            }
+            Ok(())
+        }
+        other => {
+            if requested_enabled || requested_details {
+                Err(format!("unknown module '{other}' denied by local policy"))
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 

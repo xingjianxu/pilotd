@@ -12,6 +12,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
+use pilotd_proto::v1::{ConfigPush, HubControl, ModuleConfig, ModuleState};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -19,9 +21,11 @@ use tracing::{info, warn};
 
 use crate::api::assets::serve_embedded_path;
 use crate::api::dto::{
-    IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto, RevokeTokenResponseDto,
-    RotateTokenRequestDto, RotateTokenResponseDto, SessionResponseDto, TokenListResponseDto,
-    TokenMetadataDto, WsClientMessage, WsServerMessage,
+    BufferStatsDto, IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto,
+    ModuleCapabilityDto, ModuleConfigDto, ModuleHealthDto, NodeConfigDetailDto,
+    NodeConfigsListResponseDto, NodeIngestStatsDto, RevokeTokenResponseDto, RotateTokenRequestDto,
+    RotateTokenResponseDto, SequenceGapDto, SessionResponseDto, TokenListResponseDto,
+    TokenMetadataDto, UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{build_node_view, build_overview_snapshot, build_storage_summary};
 use crate::auth::{
@@ -106,6 +110,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/auth/session", get(get_session))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/overview", get(get_overview))
+        .route("/api/v1/nodes/configs", get(list_node_configs))
+        .route(
+            "/api/v1/nodes/{node_id}/config",
+            get(get_node_config).put(update_node_config),
+        )
         .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
@@ -312,6 +321,256 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     resp.headers_mut().insert(SET_COOKIE, clear_cookie_header());
     resp
+}
+
+fn map_module_state(code: i32) -> String {
+    match ModuleState::try_from(code).unwrap_or(ModuleState::Unspecified) {
+        ModuleState::Ok => "ok",
+        ModuleState::Disabled => "disabled",
+        ModuleState::Unauthorized => "unauthorized",
+        ModuleState::Unsupported => "unsupported",
+        ModuleState::PermissionDenied => "permission_denied",
+        ModuleState::Degraded => "degraded",
+        ModuleState::Error => "error",
+        ModuleState::Unspecified => "unspecified",
+    }
+    .to_string()
+}
+
+fn to_module_config_dtos(mods: Vec<crate::storage::StoredModuleConfig>) -> Vec<ModuleConfigDto> {
+    mods.into_iter()
+        .map(|m| ModuleConfigDto {
+            module_id: m.module_id,
+            enabled: m.enabled,
+            interval_ms: m.interval_ms,
+            topology_every_n: m.topology_every_n,
+            details_allowed: m.details_allowed,
+        })
+        .collect()
+}
+
+fn build_node_config_detail(state: &WebState, node_id: &str) -> NodeConfigDetailDto {
+    let rec = state.nodes.get(node_id);
+    let stored = state.db.get_node_config(node_id).ok().flatten();
+    let ingest_sum = state
+        .db
+        .query_node_ingest_summary(node_id)
+        .unwrap_or_default();
+    let gaps = state
+        .db
+        .query_sequence_gaps(Some(node_id))
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .take(50)
+        .map(|g| SequenceGapDto {
+            first_seq: g.first_seq,
+            last_seq: g.last_seq,
+            reason: g.reason,
+            recorded_at_ms: g.recorded_at_ms,
+        })
+        .collect();
+
+    let (online, capabilities, modules, buffer) = if let Some(r) = rec {
+        let caps = r
+            .capabilities
+            .into_iter()
+            .map(|c| ModuleCapabilityDto {
+                module_id: c.module_id,
+                state: map_module_state(c.state),
+                min_interval_ms: c.min_interval_ms,
+                supports_details: c.supports_details,
+                reason: c.reason,
+            })
+            .collect();
+        let mods = r
+            .modules
+            .into_iter()
+            .map(|m| ModuleHealthDto {
+                module_id: m.module_id,
+                state: map_module_state(m.state),
+                active_interval_ms: m.active_interval_ms,
+                samples_emitted: m.samples_emitted,
+                errors: m.errors,
+                drops: m.drops,
+                reason: m.reason,
+            })
+            .collect();
+        let buf = r.buffer.map(|b| BufferStatsDto {
+            buffered_batches: b.buffered_batches,
+            buffered_bytes: b.buffered_bytes,
+            in_flight_batches: b.in_flight_batches,
+            oldest_batch_age_ms: b.oldest_batch_age_ms,
+            evicted_batches: b.evicted_batches,
+            dropped_oversize_samples: b.dropped_oversize_samples,
+        });
+        (r.online, caps, mods, buf)
+    } else {
+        (false, Vec::new(), Vec::new(), None)
+    };
+
+    let (
+        desired_version,
+        desired_modules,
+        effective_version,
+        effective_modules,
+        last_ack_status,
+        last_ack_reason,
+        updated_at_ms,
+    ) = match stored {
+        Some(s) => (
+            s.desired_version,
+            to_module_config_dtos(s.desired_modules),
+            s.effective_version,
+            to_module_config_dtos(s.effective_modules),
+            s.last_ack_status,
+            s.last_ack_reason,
+            s.updated_at_ms,
+        ),
+        None => (
+            0,
+            Vec::new(),
+            0,
+            Vec::new(),
+            "default".to_string(),
+            String::new(),
+            0,
+        ),
+    };
+
+    NodeConfigDetailDto {
+        node_id: node_id.to_string(),
+        online,
+        desired_version,
+        desired_modules,
+        effective_version,
+        effective_modules,
+        last_ack_status,
+        last_ack_reason,
+        updated_at_ms,
+        capabilities,
+        modules,
+        buffer,
+        ingest_stats: NodeIngestStatsDto {
+            dropped_expired_samples: ingest_sum.dropped_expired_samples,
+            dropped_anomaly_samples: ingest_sum.dropped_anomaly_samples,
+            gap_count: ingest_sum.gap_count,
+        },
+        gaps,
+    }
+}
+
+async fn list_node_configs(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for r in state.nodes.list() {
+        ids.insert(r.node_id);
+    }
+    if let Ok(cfgs) = state.db.list_node_configs() {
+        for c in cfgs {
+            ids.insert(c.node_id);
+        }
+    }
+    let nodes: Vec<NodeConfigDetailDto> = ids
+        .into_iter()
+        .map(|id| build_node_config_detail(&state, &id))
+        .collect();
+    let storage = build_storage_summary(&state.db, &state.ingest);
+    (
+        StatusCode::OK,
+        Json(NodeConfigsListResponseDto { nodes, storage }),
+    )
+        .into_response()
+}
+
+async fn get_node_config(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(build_node_config_detail(&state, &node_id)),
+    )
+        .into_response()
+}
+
+async fn update_node_config(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Json(req): Json<UpdateNodeConfigRequestDto>,
+) -> Response {
+    if let Err(resp) = require_session_and_csrf(&state, &headers) {
+        return resp;
+    }
+    let nid = node_id.trim();
+    if nid.is_empty() || nid.len() > 128 {
+        return json_error(StatusCode::BAD_REQUEST, "invalid node_id");
+    }
+    if req.modules.is_empty() || req.modules.len() > 32 {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "modules must contain 1..=32 entries",
+        );
+    }
+    let mut stored_mods = Vec::with_capacity(req.modules.len());
+    for m in &req.modules {
+        let mid = m.module_id.trim();
+        if mid.is_empty() || mid.len() > 64 {
+            return json_error(StatusCode::BAD_REQUEST, "invalid module_id");
+        }
+        if m.interval_ms < 100 {
+            return json_error(StatusCode::BAD_REQUEST, "interval_ms must be >= 100");
+        }
+        stored_mods.push(crate::storage::StoredModuleConfig {
+            module_id: mid.to_string(),
+            enabled: m.enabled,
+            interval_ms: m.interval_ms,
+            topology_every_n: if m.topology_every_n == 0 {
+                10
+            } else {
+                m.topology_every_n
+            },
+            details_allowed: m.details_allowed,
+        });
+    }
+
+    let saved = match state
+        .db
+        .save_desired_node_config(nid, &stored_mods, now_ms())
+    {
+        Ok(s) => s,
+        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    let wait_rx = state.nodes.wait_config_ack(nid, saved.desired_version);
+    let push = HubControl {
+        body: Some(HubCtrlBody::ConfigPush(ConfigPush {
+            version: saved.desired_version,
+            modules: saved
+                .desired_modules
+                .iter()
+                .map(|m| ModuleConfig {
+                    module_id: m.module_id.clone(),
+                    enabled: m.enabled,
+                    interval_ms: m.interval_ms,
+                    topology_every_n: m.topology_every_n,
+                    details_allowed: m.details_allowed,
+                })
+                .collect(),
+        })),
+    };
+    if state.nodes.send_control(nid, push) {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1500), wait_rx).await;
+    }
+    let detail = build_node_config_detail(&state, nid);
+    (StatusCode::OK, Json(detail)).into_response()
 }
 
 async fn get_overview(State(state): State<WebState>, headers: HeaderMap) -> Response {

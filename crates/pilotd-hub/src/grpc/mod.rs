@@ -6,8 +6,8 @@ use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer};
 use pilotd_proto::v1::{
-    AgentControl, ControlPong, ErrorCode, ErrorNotice, FlowSnapshot, FlowStreamAck, HelloAck,
-    HubControl, MetricAck, TelemetryFrame,
+    AgentControl, ConfigAckStatus, ConfigPush, ControlPong, ErrorCode, ErrorNotice, FlowSnapshot,
+    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, TelemetryFrame,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -88,6 +88,7 @@ struct ControlStreamGuard {
 impl Drop for ControlStreamGuard {
     fn drop(&mut self) {
         if let Some(cid) = self.conn_id.take() {
+            self.nodes.remove_control_sender(&self.node_id, &cid);
             self.streams.remove_control(&self.token_id, &cid);
             if self.cancel.reason() != CancelReason::SessionSuperseded
                 && self.nodes.on_disconnect(&self.node_id, &cid)
@@ -349,6 +350,7 @@ impl PilotdService for PilotdGrpcService {
                             resync_required,
                             "control stream established"
                         );
+                        let conn_id_saved = conn_id.clone();
                         let ack = HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
                                 conn_id,
@@ -366,6 +368,28 @@ impl PilotdService for PilotdGrpcService {
                         };
                         if tx.send(Ok(ack)).await.is_err() {
                             break;
+                        }
+                        nodes.register_control_sender(&auth_node_id, &conn_id_saved, tx.clone());
+                        if let Ok(Some(desired)) = tokens.db().get_node_config(&auth_node_id) {
+                            if desired.desired_version > hello.config_version {
+                                let push = HubControl {
+                                    body: Some(HubCtrlBody::ConfigPush(ConfigPush {
+                                        version: desired.desired_version,
+                                        modules: desired
+                                            .desired_modules
+                                            .into_iter()
+                                            .map(|m| ModuleConfig {
+                                                module_id: m.module_id,
+                                                enabled: m.enabled,
+                                                interval_ms: m.interval_ms,
+                                                topology_every_n: m.topology_every_n,
+                                                details_allowed: m.details_allowed,
+                                            })
+                                            .collect(),
+                                    })),
+                                };
+                                let _ = tx.send(Ok(push)).await;
+                            }
                         }
                     }
                     Some(AgentCtrlBody::Ping(ping)) => {
@@ -399,7 +423,49 @@ impl PilotdService for PilotdGrpcService {
                         };
                         nodes.on_status_report_for_conn(&auth_node_id, cid, &report);
                     }
-                    Some(AgentCtrlBody::ConfigAck(_)) | Some(AgentCtrlBody::LeaseAck(_)) => {
+                    Some(AgentCtrlBody::ConfigAck(ack)) => {
+                        let Some(cid) = guard.conn_id.as_deref() else {
+                            let _ = tx
+                                .send(Err(Status::failed_precondition(
+                                    "HelloReq required before control messages",
+                                )))
+                                .await;
+                            break;
+                        };
+                        let status_str = match ConfigAckStatus::try_from(ack.status)
+                            .unwrap_or(ConfigAckStatus::Unspecified)
+                        {
+                            ConfigAckStatus::Applied => "applied",
+                            ConfigAckStatus::Clamped => "clamped",
+                            ConfigAckStatus::RejectedPolicy => "rejected_policy",
+                            ConfigAckStatus::RejectedStale => "rejected_stale",
+                            ConfigAckStatus::RejectedInvalid => "rejected_invalid",
+                            ConfigAckStatus::Unspecified => "unspecified",
+                        };
+                        let eff: Vec<crate::storage::StoredModuleConfig> = ack
+                            .effective_modules
+                            .iter()
+                            .map(|m| crate::storage::StoredModuleConfig {
+                                module_id: m.module_id.clone(),
+                                enabled: m.enabled,
+                                interval_ms: m.interval_ms,
+                                topology_every_n: m.topology_every_n,
+                                details_allowed: m.details_allowed,
+                            })
+                            .collect();
+                        if nodes.on_config_ack_for_conn(&auth_node_id, cid, &ack) {
+                            let _ = tokens.db().record_node_config_ack(
+                                &auth_node_id,
+                                ack.version,
+                                status_str,
+                                &eff,
+                                &ack.reason,
+                                now_ms(),
+                            );
+                            realtime.notify_node_status(&auth_node_id, true);
+                        }
+                    }
+                    Some(AgentCtrlBody::LeaseAck(_)) => {
                         if guard.conn_id.is_none() {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(

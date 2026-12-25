@@ -1,0 +1,401 @@
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use pilotd_agent::collector::{
+    CollectContext, CollectOutput, Collector, CollectorError, CollectorMeta, EffectiveModuleConfig,
+    InitContext,
+};
+use pilotd_agent::config::{
+    EffectiveConfigSnapshot, LimitsConfig, ModuleSnapshotConfig, PolicyConfig,
+};
+use pilotd_agent::scheduler::{CollectorScheduler, SchedulerConfig};
+use pilotd_agent::source::SystemSources;
+use pilotd_proto::v1::{ConfigAckStatus, ConfigPush, ModuleCapability, ModuleConfig, ModuleState};
+
+struct DummyCollector {
+    module_id: &'static str,
+    min_interval_ms: u32,
+    supports_details: bool,
+}
+
+impl Collector for DummyCollector {
+    fn meta(&self) -> CollectorMeta {
+        CollectorMeta {
+            module_id: self.module_id,
+            min_interval_ms: self.min_interval_ms,
+            default_interval_ms: 15_000,
+            supports_details: self.supports_details,
+            required_caps: 0,
+        }
+    }
+
+    fn init(&mut self, _ctx: &InitContext) -> ModuleCapability {
+        ModuleCapability {
+            module_id: self.module_id.into(),
+            state: ModuleState::Ok as i32,
+            min_interval_ms: self.min_interval_ms,
+            supports_details: self.supports_details,
+            reason: String::new(),
+        }
+    }
+
+    fn reconfigure(&mut self, _cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
+        Ok(())
+    }
+
+    fn collect(&mut self, _ctx: &CollectContext) -> Result<CollectOutput, CollectorError> {
+        Ok(CollectOutput::ok(vec![]))
+    }
+
+    fn shutdown(&mut self) {}
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("pilotd-i16-agent-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn dummy_sources() -> SystemSources {
+    SystemSources::from_paths(
+        PathBuf::from("/proc"),
+        PathBuf::from("/sys"),
+        PathBuf::from("/nonexistent-dbus"),
+        false,
+    )
+}
+
+#[tokio::test]
+async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection() {
+    let dir = temp_dir("push");
+    let cfg = SchedulerConfig {
+        limits: LimitsConfig {
+            min_interval_ms: 3_000,
+            max_boost_ttl_secs: 60,
+            max_flow_entries: 2000,
+        },
+        policy: PolicyConfig::default(),
+        state_dir: dir.clone(),
+        default_interval_ms: 15_000,
+        ..SchedulerConfig::default()
+    };
+    let collectors: Vec<Box<dyn Collector>> = vec![
+        Box::new(DummyCollector {
+            module_id: "sys",
+            min_interval_ms: 1_000,
+            supports_details: false,
+        }),
+        Box::new(DummyCollector {
+            module_id: "net_if",
+            min_interval_ms: 1_000,
+            supports_details: false,
+        }),
+        Box::new(DummyCollector {
+            module_id: "conntrack",
+            min_interval_ms: 2_000,
+            supports_details: true,
+        }),
+    ];
+
+    let (sched, _rx) = CollectorScheduler::start(collectors, dummy_sources(), cfg, None);
+    assert_eq!(sched.config_version(), 0);
+
+    // 1. Version 0 rejected.
+    let ack0 = sched.apply_config_push(&ConfigPush {
+        version: 0,
+        modules: vec![],
+    });
+    assert_eq!(ack0.status, ConfigAckStatus::RejectedInvalid as i32);
+
+    // 2. Version 1 with interval below local floor 3000ms -> CLAMPED and atomically persisted.
+    let ack1 = sched.apply_config_push(&ConfigPush {
+        version: 1,
+        modules: vec![ModuleConfig {
+            module_id: "sys".into(),
+            enabled: true,
+            interval_ms: 1_000,
+            topology_every_n: 5,
+            details_allowed: false,
+        }],
+    });
+    assert_eq!(ack1.status, ConfigAckStatus::Clamped as i32);
+    assert_eq!(ack1.version, 1);
+    assert!(ack1.reason.contains("3000"));
+    let sys_eff = ack1
+        .effective_modules
+        .iter()
+        .find(|m| m.module_id == "sys")
+        .unwrap();
+    assert_eq!(sys_eff.interval_ms, 3_000);
+    assert_eq!(sys_eff.topology_every_n, 5);
+    assert_eq!(sched.config_version(), 1);
+    let saved = EffectiveConfigSnapshot::load_from_state_dir(&dir).unwrap();
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.modules["sys"].interval_ms, 3_000);
+
+    // 3. Duplicate version 1 -> idempotent response (no bump).
+    let ack1_dup = sched.apply_config_push(&ConfigPush {
+        version: 1,
+        modules: vec![ModuleConfig {
+            module_id: "sys".into(),
+            enabled: false,
+            interval_ms: 60_000,
+            topology_every_n: 1,
+            details_allowed: false,
+        }],
+    });
+    assert_eq!(ack1_dup.version, 1);
+    assert_eq!(ack1_dup.status, ConfigAckStatus::Clamped as i32);
+    assert!(
+        ack1_dup
+            .effective_modules
+            .iter()
+            .find(|m| m.module_id == "sys")
+            .unwrap()
+            .enabled
+    );
+
+    // 4. Policy widening attempts (ebpf_net, conntrack details, probe) -> REJECTED_POLICY; v1 preserved!
+    for bad in [
+        ModuleConfig {
+            module_id: "ebpf_net".into(),
+            enabled: true,
+            interval_ms: 5_000,
+            topology_every_n: 10,
+            details_allowed: false,
+        },
+        ModuleConfig {
+            module_id: "conntrack".into(),
+            enabled: true,
+            interval_ms: 5_000,
+            topology_every_n: 10,
+            details_allowed: true,
+        },
+        ModuleConfig {
+            module_id: "probe".into(),
+            enabled: true,
+            interval_ms: 5_000,
+            topology_every_n: 10,
+            details_allowed: false,
+        },
+    ] {
+        let rej = sched.apply_config_push(&ConfigPush {
+            version: 2,
+            modules: vec![bad],
+        });
+        assert_eq!(rej.status, ConfigAckStatus::RejectedPolicy as i32);
+        assert!(!rej.reason.is_empty());
+        assert_eq!(sched.config_version(), 1);
+        assert_eq!(
+            EffectiveConfigSnapshot::load_from_state_dir(&dir)
+                .unwrap()
+                .version,
+            1
+        );
+    }
+
+    // 5. Valid version 3 applied cleanly.
+    let ack3 = sched.apply_config_push(&ConfigPush {
+        version: 3,
+        modules: vec![ModuleConfig {
+            module_id: "sys".into(),
+            enabled: true,
+            interval_ms: 5_000,
+            topology_every_n: 8,
+            details_allowed: false,
+        }],
+    });
+    assert_eq!(ack3.status, ConfigAckStatus::Applied as i32);
+    assert_eq!(sched.config_version(), 3);
+
+    // 6. Stale version 2 rejected.
+    let stale = sched.apply_config_push(&ConfigPush {
+        version: 2,
+        modules: vec![],
+    });
+    assert_eq!(stale.status, ConfigAckStatus::RejectedStale as i32);
+    assert_eq!(sched.config_version(), 3);
+
+    // 7. Simulated disk write failure (point state_dir at a regular file) keeps v3 intact.
+    sched.shutdown().await;
+    let file_as_dir = dir.join("not-a-dir");
+    fs::write(&file_as_dir, b"blocker").unwrap();
+    let prev_snap = EffectiveConfigSnapshot::load_from_state_dir(&dir).unwrap();
+    let cfg_fail = SchedulerConfig {
+        limits: LimitsConfig {
+            min_interval_ms: 1_000,
+            ..LimitsConfig::default()
+        },
+        policy: PolicyConfig::default(),
+        state_dir: file_as_dir,
+        default_interval_ms: 15_000,
+        ..SchedulerConfig::default()
+    };
+    let (sched_fail, _rx2) = CollectorScheduler::start(
+        vec![Box::new(DummyCollector {
+            module_id: "sys",
+            min_interval_ms: 1_000,
+            supports_details: false,
+        })],
+        dummy_sources(),
+        cfg_fail,
+        Some(&prev_snap),
+    );
+    let fail_ack = sched_fail.apply_config_push(&ConfigPush {
+        version: 4,
+        modules: vec![ModuleConfig {
+            module_id: "sys".into(),
+            enabled: true,
+            interval_ms: 2_000,
+            topology_every_n: 10,
+            details_allowed: false,
+        }],
+    });
+    assert_eq!(fail_ack.status, ConfigAckStatus::RejectedInvalid as i32);
+    assert_eq!(sched_fail.config_version(), 3);
+    sched_fail.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt_snapshot() {
+    let dir = temp_dir("offline");
+
+    // 1. Missing snapshot -> only sys and net_if enabled at safe low frequency.
+    let (sched_missing, _rx) = CollectorScheduler::start(
+        vec![
+            Box::new(DummyCollector {
+                module_id: "sys",
+                min_interval_ms: 1_000,
+                supports_details: false,
+            }),
+            Box::new(DummyCollector {
+                module_id: "net_if",
+                min_interval_ms: 1_000,
+                supports_details: false,
+            }),
+            Box::new(DummyCollector {
+                module_id: "conntrack",
+                min_interval_ms: 2_000,
+                supports_details: true,
+            }),
+        ],
+        dummy_sources(),
+        SchedulerConfig {
+            state_dir: dir.clone(),
+            default_interval_ms: 15_000,
+            ..SchedulerConfig::default()
+        },
+        None,
+    );
+    assert_eq!(sched_missing.config_version(), 0);
+    let eff = sched_missing.effective_modules();
+    assert!(eff.iter().find(|m| m.module_id == "sys").unwrap().enabled);
+    assert!(
+        eff.iter()
+            .find(|m| m.module_id == "net_if")
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        !eff.iter()
+            .find(|m| m.module_id == "conntrack")
+            .unwrap()
+            .enabled
+    );
+    sched_missing.shutdown().await;
+
+    // 2. Corrupt snapshot -> treated as missing.
+    fs::write(EffectiveConfigSnapshot::file_path(&dir), b"{broken").unwrap();
+    assert!(EffectiveConfigSnapshot::load_from_state_dir(&dir).is_none());
+
+    // 3. Valid snapshot created when policy was permissive, then restarted with tighter local limits/policy!
+    let mut mods = HashMap::new();
+    mods.insert(
+        "sys".to_string(),
+        ModuleSnapshotConfig {
+            enabled: true,
+            interval_ms: 1_000,
+            topology_every_n: 5,
+            details_allowed: false,
+        },
+    );
+    mods.insert(
+        "conntrack".to_string(),
+        ModuleSnapshotConfig {
+            enabled: true,
+            interval_ms: 1_000,
+            topology_every_n: 10,
+            details_allowed: true,
+        },
+    );
+    mods.insert(
+        "ebpf_net".to_string(),
+        ModuleSnapshotConfig {
+            enabled: true,
+            interval_ms: 1_000,
+            topology_every_n: 10,
+            details_allowed: false,
+        },
+    );
+    EffectiveConfigSnapshot {
+        version: 7,
+        modules: mods,
+        last_ack_status: "applied".into(),
+        last_ack_reason: String::new(),
+    }
+    .save_atomic(&dir)
+    .unwrap();
+    let mode = fs::metadata(EffectiveConfigSnapshot::file_path(&dir))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let loaded = EffectiveConfigSnapshot::load_from_state_dir(&dir).unwrap();
+    let (sched_tight, _rx2) = CollectorScheduler::start(
+        vec![
+            Box::new(DummyCollector {
+                module_id: "sys",
+                min_interval_ms: 1_000,
+                supports_details: false,
+            }),
+            Box::new(DummyCollector {
+                module_id: "conntrack",
+                min_interval_ms: 2_000,
+                supports_details: true,
+            }),
+        ],
+        dummy_sources(),
+        SchedulerConfig {
+            state_dir: dir.clone(),
+            default_interval_ms: 15_000,
+            limits: LimitsConfig {
+                min_interval_ms: 10_000,
+                ..LimitsConfig::default()
+            },
+            policy: PolicyConfig {
+                allow_conntrack_details: false,
+                allow_ebpf_tc: false,
+                allow_ebpf_cgroup: false,
+                ..PolicyConfig::default()
+            },
+            ..SchedulerConfig::default()
+        },
+        Some(&loaded),
+    );
+    assert_eq!(sched_tight.config_version(), 7);
+    let eff2 = sched_tight.effective_modules();
+    let sys2 = eff2.iter().find(|m| m.module_id == "sys").unwrap();
+    assert_eq!(sys2.interval_ms, 10_000, "re-clamped to new local floor");
+    let ct2 = eff2.iter().find(|m| m.module_id == "conntrack").unwrap();
+    assert!(!ct2.enabled && !ct2.details_allowed);
+    let ebpf2 = eff2.iter().find(|m| m.module_id == "ebpf_net").unwrap();
+    assert!(!ebpf2.enabled, "revoked ebpf_net must stay disabled");
+    sched_tight.shutdown().await;
+    let _ = fs::remove_dir_all(&dir);
+}

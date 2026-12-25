@@ -2,7 +2,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{BufferStats, HelloReq, ModuleCapability, ModuleStatus, NodeStatusReport};
+use pilotd_proto::v1::{
+    BufferStats, ConfigAck, ConfigAckStatus, HelloReq, HubControl, ModuleCapability, ModuleStatus,
+    NodeStatusReport,
+};
+use tokio::sync::{mpsc, oneshot};
+use tonic::Status;
 
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
@@ -27,9 +32,14 @@ pub struct NodeRecord {
     pub acked_seq: u64,
 }
 
+type ControlSenderMap = HashMap<String, (String, mpsc::Sender<Result<HubControl, Status>>)>;
+type ConfigWaiterMap = HashMap<(String, u64), Vec<oneshot::Sender<ConfigAck>>>;
+
 #[derive(Clone, Default)]
 pub struct NodeRegistry {
     nodes: Arc<Mutex<HashMap<String, NodeRecord>>>,
+    controls: Arc<Mutex<ControlSenderMap>>,
+    config_waiters: Arc<Mutex<ConfigWaiterMap>>,
 }
 
 fn now_ms() -> i64 {
@@ -174,6 +184,82 @@ impl NodeRegistry {
             .unwrap_or_default();
         out.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         out
+    }
+
+    pub fn register_control_sender(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+        tx: mpsc::Sender<Result<HubControl, Status>>,
+    ) {
+        if let Ok(mut guard) = self.controls.lock() {
+            guard.insert(node_id.to_string(), (conn_id.to_string(), tx));
+        }
+    }
+
+    pub fn remove_control_sender(&self, node_id: &str, conn_id: &str) {
+        if let Ok(mut guard) = self.controls.lock() {
+            if guard.get(node_id).map(|(c, _)| c.as_str()) == Some(conn_id) {
+                guard.remove(node_id);
+            }
+        }
+    }
+
+    pub fn send_control(&self, node_id: &str, msg: HubControl) -> bool {
+        let tx = self
+            .controls
+            .lock()
+            .ok()
+            .and_then(|g| g.get(node_id).map(|(_, tx)| tx.clone()));
+        match tx {
+            Some(tx) => tx.try_send(Ok(msg)).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn wait_config_ack(&self, node_id: &str, version: u64) -> oneshot::Receiver<ConfigAck> {
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut guard) = self.config_waiters.lock() {
+            guard
+                .entry((node_id.to_string(), version))
+                .or_default()
+                .push(tx);
+        }
+        rx
+    }
+
+    pub fn on_config_ack_for_conn(&self, node_id: &str, conn_id: &str, ack: &ConfigAck) -> bool {
+        let now = now_ms();
+        let accepted = matches!(
+            ConfigAckStatus::try_from(ack.status).unwrap_or(ConfigAckStatus::Unspecified),
+            ConfigAckStatus::Applied | ConfigAckStatus::Clamped
+        );
+        let valid = if let Ok(mut guard) = self.nodes.lock() {
+            if let Some(node) = guard.get_mut(node_id) {
+                if node.conn_id.as_deref() != Some(conn_id) {
+                    return false;
+                }
+                if accepted {
+                    node.config_version = node.config_version.max(ack.version);
+                }
+                node.last_seen_ms = now;
+                true
+            } else {
+                false
+            }
+        } else {
+            return false;
+        };
+        if valid {
+            if let Ok(mut waiters) = self.config_waiters.lock() {
+                if let Some(list) = waiters.remove(&(node_id.to_string(), ack.version)) {
+                    for w in list {
+                        let _ = w.send(ack.clone());
+                    }
+                }
+            }
+        }
+        valid
     }
 
     pub fn get(&self, node_id: &str) -> Option<NodeRecord> {

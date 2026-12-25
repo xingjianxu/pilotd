@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::{
-    CoverageState, MetricSample, ModuleCapability, ModuleState, ModuleStatus, TopologySnapshot,
+    ConfigAck, ConfigAckStatus, ConfigPush, CoverageState, MetricSample, ModuleCapability,
+    ModuleConfig, ModuleState, ModuleStatus, TopologySnapshot,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -13,7 +15,10 @@ use tracing::{info, warn};
 use crate::collector::{
     CollectContext, Collector, CollectorMeta, EffectiveModuleConfig, InitContext,
 };
-use crate::config::{EffectiveConfigSnapshot, LimitsConfig};
+use crate::config::{
+    validate_module_policy, EffectiveConfigSnapshot, LimitsConfig, ModuleSnapshotConfig,
+    PolicyConfig,
+};
 use crate::source::SystemSources;
 
 #[derive(Debug, Clone)]
@@ -27,6 +32,8 @@ pub struct CollectedBatch {
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
     pub limits: LimitsConfig,
+    pub policy: PolicyConfig,
+    pub state_dir: PathBuf,
     pub default_interval_ms: u32,
     pub collect_timeout_ms: u64,
     pub shutdown_timeout_ms: u64,
@@ -38,6 +45,8 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             limits: LimitsConfig::default(),
+            policy: PolicyConfig::default(),
+            state_dir: PathBuf::new(),
             default_interval_ms: 15_000,
             collect_timeout_ms: 5_000,
             shutdown_timeout_ms: 3_000,
@@ -51,14 +60,229 @@ struct ModuleRuntimeState {
     status: ModuleStatus,
 }
 
-pub struct CollectorScheduler {
+struct SchedulerConfigState {
+    version: u64,
+    last_ack_status: ConfigAckStatus,
+    last_ack_reason: String,
+    effective_modules: HashMap<String, ModuleSnapshotConfig>,
+}
+
+#[derive(Clone)]
+pub struct SchedulerHandle {
     capabilities: Vec<ModuleCapability>,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
     schedule_txs: HashMap<String, watch::Sender<EffectiveModuleConfig>>,
+    limits: LimitsConfig,
+    policy: PolicyConfig,
+    state_dir: PathBuf,
+    metas: HashMap<String, CollectorMeta>,
+    config_state: Arc<Mutex<SchedulerConfigState>>,
+}
+
+impl SchedulerHandle {
+    pub fn capabilities(&self) -> Vec<ModuleCapability> {
+        self.capabilities.clone()
+    }
+
+    pub fn module_statuses(&self) -> Vec<ModuleStatus> {
+        read_statuses(&self.statuses)
+    }
+
+    pub fn config_version(&self) -> u64 {
+        self.config_state.lock().map(|g| g.version).unwrap_or(0)
+    }
+
+    pub fn effective_modules(&self) -> Vec<ModuleConfig> {
+        let Ok(guard) = self.config_state.lock() else {
+            return Vec::new();
+        };
+        let mut out: Vec<ModuleConfig> = guard
+            .effective_modules
+            .iter()
+            .map(|(module_id, m)| ModuleConfig {
+                module_id: module_id.clone(),
+                enabled: m.enabled,
+                interval_ms: m.interval_ms,
+                topology_every_n: m.topology_every_n,
+                details_allowed: m.details_allowed,
+            })
+            .collect();
+        out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        out
+    }
+
+    pub fn apply_config_push(&self, push: &ConfigPush) -> ConfigAck {
+        let current_snapshot = |guard: &SchedulerConfigState| -> Vec<ModuleConfig> {
+            let mut out: Vec<ModuleConfig> = guard
+                .effective_modules
+                .iter()
+                .map(|(id, m)| ModuleConfig {
+                    module_id: id.clone(),
+                    enabled: m.enabled,
+                    interval_ms: m.interval_ms,
+                    topology_every_n: m.topology_every_n,
+                    details_allowed: m.details_allowed,
+                })
+                .collect();
+            out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+            out
+        };
+
+        let mut guard = match self.config_state.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return ConfigAck {
+                    version: push.version,
+                    status: ConfigAckStatus::RejectedInvalid as i32,
+                    effective_modules: Vec::new(),
+                    reason: "scheduler config lock poisoned".into(),
+                };
+            }
+        };
+
+        if push.version == 0 {
+            return ConfigAck {
+                version: 0,
+                status: ConfigAckStatus::RejectedInvalid as i32,
+                effective_modules: current_snapshot(&guard),
+                reason: "config version must be >= 1".into(),
+            };
+        }
+        if push.version < guard.version {
+            return ConfigAck {
+                version: push.version,
+                status: ConfigAckStatus::RejectedStale as i32,
+                effective_modules: current_snapshot(&guard),
+                reason: format!(
+                    "stale config version {} < active version {}",
+                    push.version, guard.version
+                ),
+            };
+        }
+        if push.version == guard.version {
+            return ConfigAck {
+                version: guard.version,
+                status: guard.last_ack_status as i32,
+                effective_modules: current_snapshot(&guard),
+                reason: if guard.last_ack_reason.is_empty() {
+                    "idempotent duplicate config version".into()
+                } else {
+                    guard.last_ack_reason.clone()
+                },
+            };
+        }
+
+        // Validate every module against local policy before touching disk or workers.
+        let mut next_modules = guard.effective_modules.clone();
+        let mut clamped_reasons: Vec<String> = Vec::new();
+        for m in &push.modules {
+            let mid = m.module_id.trim();
+            if mid.is_empty() {
+                return ConfigAck {
+                    version: push.version,
+                    status: ConfigAckStatus::RejectedInvalid as i32,
+                    effective_modules: current_snapshot(&guard),
+                    reason: "module_id must be non-empty".into(),
+                };
+            }
+            if let Err(reason) =
+                validate_module_policy(mid, m.enabled, m.details_allowed, &self.policy)
+            {
+                return ConfigAck {
+                    version: push.version,
+                    status: ConfigAckStatus::RejectedPolicy as i32,
+                    effective_modules: current_snapshot(&guard),
+                    reason,
+                };
+            }
+            let meta_min = self
+                .metas
+                .get(mid)
+                .map(|meta| meta.min_interval_ms)
+                .unwrap_or(1_000);
+            let clamped = clamp_interval_ms(m.interval_ms, meta_min, self.limits.min_interval_ms);
+            if clamped != m.interval_ms {
+                clamped_reasons.push(format!(
+                    "{mid}.interval_ms clamped from {} to {clamped} (local floor)",
+                    m.interval_ms
+                ));
+            }
+            let topology_every_n = if m.topology_every_n == 0 {
+                10
+            } else {
+                m.topology_every_n
+            };
+            next_modules.insert(
+                mid.to_string(),
+                ModuleSnapshotConfig {
+                    enabled: m.enabled,
+                    interval_ms: clamped,
+                    topology_every_n,
+                    details_allowed: m.details_allowed,
+                },
+            );
+        }
+
+        let ack_status = if clamped_reasons.is_empty() {
+            ConfigAckStatus::Applied
+        } else {
+            ConfigAckStatus::Clamped
+        };
+        let ack_reason = clamped_reasons.join("; ");
+        let status_label = match ack_status {
+            ConfigAckStatus::Clamped => "clamped",
+            _ => "applied",
+        };
+
+        // Atomically persist BEFORE updating live scheduler state or emitting success ACK.
+        if !self.state_dir.as_os_str().is_empty() {
+            let snapshot = EffectiveConfigSnapshot {
+                version: push.version,
+                modules: next_modules.clone(),
+                last_ack_status: status_label.to_string(),
+                last_ack_reason: ack_reason.clone(),
+            };
+            if let Err(err) = snapshot.save_atomic(&self.state_dir) {
+                return ConfigAck {
+                    version: push.version,
+                    status: ConfigAckStatus::RejectedInvalid as i32,
+                    effective_modules: current_snapshot(&guard),
+                    reason: format!("failed to persist effective-config.json: {err}"),
+                };
+            }
+        }
+
+        guard.version = push.version;
+        guard.last_ack_status = ack_status;
+        guard.last_ack_reason = ack_reason.clone();
+        guard.effective_modules = next_modules;
+
+        for (module_id, cfg) in &guard.effective_modules {
+            if self.metas.contains_key(module_id) {
+                if let Some(tx) = self.schedule_txs.get(module_id) {
+                    let _ = tx.send(EffectiveModuleConfig {
+                        enabled: cfg.enabled,
+                        interval_ms: cfg.interval_ms,
+                        topology_every_n: cfg.topology_every_n,
+                        include_details: false,
+                    });
+                }
+            }
+        }
+
+        ConfigAck {
+            version: guard.version,
+            status: ack_status as i32,
+            effective_modules: current_snapshot(&guard),
+            reason: ack_reason,
+        }
+    }
+}
+
+pub struct CollectorScheduler {
+    handle: SchedulerHandle,
     workers: Vec<JoinHandle<()>>,
     cancel: CancellationToken,
-    limits: LimitsConfig,
-    metas: HashMap<String, CollectorMeta>,
 }
 
 fn now_ms() -> i64 {
@@ -96,6 +320,8 @@ impl CollectorScheduler {
         let mut schedule_txs = HashMap::new();
         let mut workers = Vec::new();
         let mut metas = HashMap::new();
+        let mut effective_map: HashMap<String, ModuleSnapshotConfig> = HashMap::new();
+        let mut init_clamped_reasons: Vec<String> = Vec::new();
 
         for mut collector in collectors {
             let meta = collector.meta();
@@ -119,32 +345,63 @@ impl CollectorScheduler {
             let init_state =
                 ModuleState::try_from(capability.state).unwrap_or(ModuleState::Unspecified);
 
-            // 2. Determine initial schedule from offline snapshot or safe low-freq defaults.
-            // Without a valid offline snapshot, ONLY low-frequency `sys` and `net_if` are enabled.
+            // 2. Determine initial schedule from offline snapshot (re-validated against local policy/limits!)
+            //    or safe low-freq defaults (ONLY `sys` and basic `net_if` enabled).
             let default_enabled = matches!(meta.module_id, "sys" | "net_if");
-            let requested_cfg = offline_snapshot
+            let (mut req_enabled, req_interval, req_topo_n, mut req_details) = offline_snapshot
                 .and_then(|snap| snap.modules.get(&module_id))
-                .map(|m| EffectiveModuleConfig {
-                    enabled: m.enabled,
-                    interval_ms: m.interval_ms,
-                    include_details: false,
+                .map(|m| {
+                    (
+                        m.enabled,
+                        m.interval_ms,
+                        if m.topology_every_n == 0 {
+                            10
+                        } else {
+                            m.topology_every_n
+                        },
+                        m.details_allowed,
+                    )
                 })
-                .unwrap_or(EffectiveModuleConfig {
-                    enabled: default_enabled,
-                    interval_ms: meta.default_interval_ms.max(cfg.default_interval_ms),
-                    include_details: false,
-                });
+                .unwrap_or((
+                    default_enabled,
+                    meta.default_interval_ms.max(cfg.default_interval_ms),
+                    10,
+                    false,
+                ));
+
+            if let Err(reason) =
+                validate_module_policy(&module_id, req_enabled, req_details, &cfg.policy)
+            {
+                req_enabled = false;
+                req_details = false;
+                init_clamped_reasons.push(reason);
+            }
 
             let clamped_interval = clamp_interval_ms(
-                requested_cfg.interval_ms,
+                req_interval,
                 meta.min_interval_ms,
                 cfg.limits.min_interval_ms,
             );
+            if clamped_interval != req_interval {
+                init_clamped_reasons.push(format!(
+                    "{module_id}.interval_ms clamped from {req_interval} to {clamped_interval}"
+                ));
+            }
             let effective_cfg = EffectiveModuleConfig {
-                enabled: requested_cfg.enabled,
+                enabled: req_enabled,
                 interval_ms: clamped_interval,
-                include_details: requested_cfg.include_details && meta.supports_details,
+                topology_every_n: req_topo_n,
+                include_details: false,
             };
+            effective_map.insert(
+                module_id.clone(),
+                ModuleSnapshotConfig {
+                    enabled: effective_cfg.enabled,
+                    interval_ms: effective_cfg.interval_ms,
+                    topology_every_n: effective_cfg.topology_every_n,
+                    details_allowed: req_details && meta.supports_details,
+                },
+            );
 
             let runnable = matches!(init_state, ModuleState::Ok | ModuleState::Degraded);
             let initial_status_state = if !runnable {
@@ -210,30 +467,111 @@ impl CollectorScheduler {
             }
         }
 
+        if let Some(snap) = offline_snapshot {
+            for (module_id, m) in &snap.modules {
+                if effective_map.contains_key(module_id) {
+                    continue;
+                }
+                let mut enabled = m.enabled;
+                let mut details_allowed = m.details_allowed;
+                if let Err(reason) =
+                    validate_module_policy(module_id, enabled, details_allowed, &cfg.policy)
+                {
+                    enabled = false;
+                    details_allowed = false;
+                    init_clamped_reasons.push(reason);
+                }
+                let clamped = clamp_interval_ms(m.interval_ms, 1_000, cfg.limits.min_interval_ms);
+                effective_map.insert(
+                    module_id.clone(),
+                    ModuleSnapshotConfig {
+                        enabled,
+                        interval_ms: clamped,
+                        topology_every_n: if m.topology_every_n == 0 {
+                            10
+                        } else {
+                            m.topology_every_n
+                        },
+                        details_allowed,
+                    },
+                );
+            }
+        }
+
+        let initial_version = offline_snapshot.map(|s| s.version).unwrap_or(0);
+        let initial_ack_status = if !init_clamped_reasons.is_empty() {
+            ConfigAckStatus::Clamped
+        } else if offline_snapshot.is_some() {
+            match offline_snapshot
+                .map(|s| s.last_ack_status.as_str())
+                .unwrap_or("applied")
+            {
+                "clamped" => ConfigAckStatus::Clamped,
+                _ => ConfigAckStatus::Applied,
+            }
+        } else {
+            ConfigAckStatus::Applied
+        };
+        let initial_ack_reason = if !init_clamped_reasons.is_empty() {
+            init_clamped_reasons.join("; ")
+        } else {
+            offline_snapshot
+                .map(|s| s.last_ack_reason.clone())
+                .unwrap_or_default()
+        };
+
+        let handle = SchedulerHandle {
+            capabilities,
+            statuses,
+            schedule_txs,
+            limits: cfg.limits,
+            policy: cfg.policy,
+            state_dir: cfg.state_dir,
+            metas,
+            config_state: Arc::new(Mutex::new(SchedulerConfigState {
+                version: initial_version,
+                last_ack_status: initial_ack_status,
+                last_ack_reason: initial_ack_reason,
+                effective_modules: effective_map,
+            })),
+        };
+
         (
             Self {
-                capabilities,
-                statuses,
-                schedule_txs,
+                handle,
                 workers,
                 cancel,
-                limits: cfg.limits,
-                metas,
             },
             sample_rx,
         )
     }
 
+    pub fn handle(&self) -> SchedulerHandle {
+        self.handle.clone()
+    }
+
     pub fn capabilities(&self) -> Vec<ModuleCapability> {
-        self.capabilities.clone()
+        self.handle.capabilities()
     }
 
     pub fn module_statuses(&self) -> Vec<ModuleStatus> {
-        read_statuses(&self.statuses)
+        self.handle.module_statuses()
+    }
+
+    pub fn config_version(&self) -> u64 {
+        self.handle.config_version()
+    }
+
+    pub fn effective_modules(&self) -> Vec<ModuleConfig> {
+        self.handle.effective_modules()
+    }
+
+    pub fn apply_config_push(&self, push: &ConfigPush) -> ConfigAck {
+        self.handle.apply_config_push(push)
     }
 
     pub fn status_reader(&self) -> Arc<dyn Fn() -> Vec<ModuleStatus> + Send + Sync> {
-        let statuses = self.statuses.clone();
+        let statuses = self.handle.statuses.clone();
         Arc::new(move || read_statuses(&statuses))
     }
 
@@ -244,15 +582,16 @@ impl CollectorScheduler {
         requested_interval_ms: u32,
         include_details: bool,
     ) -> Option<EffectiveModuleConfig> {
-        let meta = self.metas.get(module_id)?;
-        let tx = self.schedule_txs.get(module_id)?;
+        let meta = self.handle.metas.get(module_id)?;
+        let tx = self.handle.schedule_txs.get(module_id)?;
         let eff = EffectiveModuleConfig {
             enabled,
             interval_ms: clamp_interval_ms(
                 requested_interval_ms,
                 meta.min_interval_ms,
-                self.limits.min_interval_ms,
+                self.handle.limits.min_interval_ms,
             ),
+            topology_every_n: 10,
             include_details: include_details && meta.supports_details,
         };
         let _ = tx.send(eff.clone());

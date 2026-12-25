@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ingest::aggregate::{BucketDelta, BucketKey};
@@ -14,6 +15,7 @@ use crate::ingest::aggregate::{BucketDelta, BucketKey};
 const MIGRATION_0001_NODE_TOKENS: &str = include_str!("../../migrations/0001_node_tokens.sql");
 const MIGRATION_0002_METRICS_10S_AND_INGEST: &str =
     include_str!("../../migrations/0002_metrics_10s_and_ingest.sql");
+const MIGRATION_0003_NODE_CONFIGS: &str = include_str!("../../migrations/0003_node_configs.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -34,6 +36,36 @@ pub struct SessionCommitUpdate {
     pub dropped_expired_delta: u64,
     pub dropped_anomaly_delta: u64,
     pub gap_count_delta: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredModuleConfig {
+    pub module_id: String,
+    pub enabled: bool,
+    pub interval_ms: u32,
+    #[serde(default)]
+    pub topology_every_n: u32,
+    #[serde(default)]
+    pub details_allowed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredNodeConfig {
+    pub node_id: String,
+    pub desired_version: u64,
+    pub desired_modules: Vec<StoredModuleConfig>,
+    pub effective_version: u64,
+    pub effective_modules: Vec<StoredModuleConfig>,
+    pub last_ack_status: String,
+    pub last_ack_reason: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeIngestSummary {
+    pub dropped_expired_samples: u64,
+    pub dropped_anomaly_samples: u64,
+    pub gap_count: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -353,6 +385,180 @@ impl HubDb {
             Ok(out)
         })
     }
+
+    pub fn save_desired_node_config(
+        &self,
+        node_id: &str,
+        modules: &[StoredModuleConfig],
+        now_ms: i64,
+    ) -> Result<StoredNodeConfig, StorageError> {
+        let json = serde_json::to_string(modules).unwrap_or_else(|_| "[]".to_string());
+        self.with_conn(|conn| {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let current_ver: u64 = tx
+                .query_row(
+                    "SELECT desired_version FROM node_configs WHERE node_id = ?1",
+                    [node_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .unwrap_or(0)
+                .max(0) as u64;
+            let next_ver = current_ver.saturating_add(1);
+            tx.execute(
+                "INSERT INTO node_configs
+                 (node_id, desired_version, desired_modules_json, effective_version, effective_modules_json,
+                  last_ack_status, last_ack_reason, updated_at_ms)
+                 VALUES (?1, ?2, ?3, 0, '[]', 'pending', '', ?4)
+                 ON CONFLICT(node_id) DO UPDATE SET
+                   desired_version = excluded.desired_version,
+                   desired_modules_json = excluded.desired_modules_json,
+                   last_ack_status = 'pending',
+                   last_ack_reason = '',
+                   updated_at_ms = excluded.updated_at_ms",
+                params![node_id, next_ver as i64, json, now_ms],
+            )?;
+            let row = tx.query_row(
+                "SELECT node_id, desired_version, desired_modules_json, effective_version,
+                        effective_modules_json, last_ack_status, last_ack_reason, updated_at_ms
+                 FROM node_configs WHERE node_id = ?1",
+                [node_id],
+                map_node_config_row,
+            )?;
+            tx.commit()?;
+            Ok(row)
+        })
+    }
+
+    pub fn record_node_config_ack(
+        &self,
+        node_id: &str,
+        version: u64,
+        status: &str,
+        effective_modules: &[StoredModuleConfig],
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let eff_json =
+            serde_json::to_string(effective_modules).unwrap_or_else(|_| "[]".to_string());
+        let accepted = matches!(status, "applied" | "clamped");
+        self.with_conn(|conn| {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let exists: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT desired_version, effective_version FROM node_configs WHERE node_id = ?1",
+                    [node_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((_desired_ver, cur_eff)) = exists {
+                if accepted && (version as i64) >= cur_eff {
+                    tx.execute(
+                        "UPDATE node_configs
+                         SET effective_version = ?1, effective_modules_json = ?2,
+                             last_ack_status = ?3, last_ack_reason = ?4, updated_at_ms = ?5
+                         WHERE node_id = ?6",
+                        params![version as i64, eff_json, status, reason, now_ms, node_id],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE node_configs
+                         SET last_ack_status = ?1, last_ack_reason = ?2, updated_at_ms = ?3
+                         WHERE node_id = ?4",
+                        params![status, reason, now_ms, node_id],
+                    )?;
+                }
+            } else {
+                let eff_ver = if accepted { version as i64 } else { 0 };
+                let eff_mod_json = if accepted { eff_json.as_str() } else { "[]" };
+                tx.execute(
+                    "INSERT INTO node_configs
+                     (node_id, desired_version, desired_modules_json, effective_version, effective_modules_json,
+                      last_ack_status, last_ack_reason, updated_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        node_id,
+                        version as i64,
+                        eff_mod_json,
+                        eff_ver,
+                        eff_mod_json,
+                        status,
+                        reason,
+                        now_ms
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn get_node_config(&self, node_id: &str) -> Result<Option<StoredNodeConfig>, StorageError> {
+        self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT node_id, desired_version, desired_modules_json, effective_version,
+                        effective_modules_json, last_ack_status, last_ack_reason, updated_at_ms
+                 FROM node_configs WHERE node_id = ?1",
+                [node_id],
+                map_node_config_row,
+            )
+            .optional()
+        })
+    }
+
+    pub fn list_node_configs(&self) -> Result<Vec<StoredNodeConfig>, StorageError> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT node_id, desired_version, desired_modules_json, effective_version,
+                        effective_modules_json, last_ack_status, last_ack_reason, updated_at_ms
+                 FROM node_configs ORDER BY node_id ASC",
+            )?;
+            let mut out = Vec::new();
+            let rows = stmt.query_map([], map_node_config_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn query_node_ingest_summary(
+        &self,
+        node_id: &str,
+    ) -> Result<NodeIngestSummary, StorageError> {
+        self.with_read_conn(|conn| {
+            let row = conn.query_row(
+                "SELECT COALESCE(SUM(dropped_expired_samples), 0),
+                        COALESCE(SUM(dropped_anomaly_samples), 0),
+                        COALESCE(SUM(gap_count), 0)
+                 FROM ingest_sessions WHERE node_id = ?1",
+                [node_id],
+                |r| {
+                    Ok(NodeIngestSummary {
+                        dropped_expired_samples: r.get::<_, i64>(0)?.max(0) as u64,
+                        dropped_anomaly_samples: r.get::<_, i64>(1)?.max(0) as u64,
+                        gap_count: r.get::<_, i64>(2)?.max(0) as u64,
+                    })
+                },
+            )?;
+            Ok(row)
+        })
+    }
+}
+
+fn map_node_config_row(r: &rusqlite::Row<'_>) -> Result<StoredNodeConfig, rusqlite::Error> {
+    let desired_json: String = r.get(2)?;
+    let effective_json: String = r.get(4)?;
+    Ok(StoredNodeConfig {
+        node_id: r.get(0)?,
+        desired_version: r.get::<_, i64>(1)?.max(0) as u64,
+        desired_modules: serde_json::from_str(&desired_json).unwrap_or_default(),
+        effective_version: r.get::<_, i64>(3)?.max(0) as u64,
+        effective_modules: serde_json::from_str(&effective_json).unwrap_or_default(),
+        last_ack_status: r.get(5)?,
+        last_ack_reason: r.get(6)?,
+        updated_at_ms: r.get(7)?,
+    })
 }
 
 fn map_metric_row(r: &rusqlite::Row<'_>) -> Result<Metric10sRow, rusqlite::Error> {
@@ -577,6 +783,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
             "0002_metrics_10s_and_ingest",
             MIGRATION_0002_METRICS_10S_AND_INGEST,
         ),
+        ("0003_node_configs", MIGRATION_0003_NODE_CONFIGS),
     ];
     for (version, sql) in migrations {
         let applied: bool = conn.query_row(

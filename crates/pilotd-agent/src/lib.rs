@@ -88,6 +88,15 @@ struct StatusSnapshot<'a> {
     listening_sockets: usize,
     connected: bool,
     acked_seq: u64,
+    buffered_batches: usize,
+    buffered_bytes: u64,
+    in_flight_batches: u32,
+    oldest_batch_age_ms: u64,
+    evicted_batches: u64,
+    dropped_oversize_samples: u64,
+    hub_regression_events: u64,
+    session_id_prefix: String,
+    last_error: Option<String>,
     modules: Vec<ModuleStatusSummary>,
 }
 
@@ -97,7 +106,7 @@ fn ensure_dir_0750(dir: &Path) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, content: &[u8], mode: u32) -> Result<(), AgentError> {
+fn write_atomic(path: &Path, content: &[u8], mode: u32, sync: bool) -> Result<(), AgentError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -105,7 +114,9 @@ fn write_atomic(path: &Path, content: &[u8], mode: u32) -> Result<(), AgentError
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(content)?;
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
     }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
     fs::rename(&tmp, path)?;
@@ -197,9 +208,23 @@ fn write_status(
             listening_sockets,
             connected: transport.connected,
             acked_seq: transport.acked_seq,
+            buffered_batches: transport.buffered_batches,
+            buffered_bytes: transport.buffered_bytes,
+            in_flight_batches: transport.in_flight_batches,
+            oldest_batch_age_ms: transport.oldest_batch_age_ms,
+            evicted_batches: transport.evicted_batches,
+            dropped_oversize_samples: transport.dropped_oversize_samples,
+            hub_regression_events: transport.hub_regression_events,
+            session_id_prefix: transport.session_id_prefix.clone(),
+            last_error: transport.last_error.clone(),
             modules: statuses.iter().map(ModuleStatusSummary::from).collect(),
         };
-        write_atomic(status_file, serde_json::to_string(&snap)?.as_bytes(), 0o640)?;
+        write_atomic(
+            status_file,
+            serde_json::to_string(&snap)?.as_bytes(),
+            0o640,
+            false,
+        )?;
     }
     Ok(())
 }
@@ -252,6 +277,7 @@ pub async fn run_with_shutdown(
             pid_file,
             format!("{}\n", std::process::id()).as_bytes(),
             0o640,
+            false,
         )?;
     }
     write_status(
@@ -274,8 +300,11 @@ pub async fn run_with_shutdown(
         "pilotd-agent ready"
     );
 
-    let mut status_tick = tokio::time::interval(Duration::from_secs(1));
+    let status_interval_ms = (default_interval_ms as u64).clamp(1_000, 15_000);
+    let mut status_tick = tokio::time::interval(Duration::from_millis(status_interval_ms));
     status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_listening_sockets = listening_sockets;
+    let mut last_socket_scan = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -285,11 +314,15 @@ pub async fn run_with_shutdown(
                 }
             }
             _ = status_tick.tick() => {
+                if last_socket_scan.elapsed() >= Duration::from_secs(30) {
+                    last_listening_sockets = count_listening_sockets();
+                    last_socket_scan = tokio::time::Instant::now();
+                }
                 let _ = write_status(
                     &cfg,
                     &build,
                     &cap_eff,
-                    count_listening_sockets(),
+                    last_listening_sockets,
                     &transport.status(),
                     &scheduler.module_statuses(),
                 );

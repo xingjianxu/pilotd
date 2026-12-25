@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pilotd_proto::v1::{DataQuality, ModuleState};
 
 use crate::api::dto::{
-    MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto, OverviewSnapshotDto,
-    PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto,
+    BufferStatsDto, MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto,
+    OverviewSnapshotDto, PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -224,6 +224,20 @@ pub fn build_node_view(
         net_tx,
     };
 
+    let buffer = record.buffer.as_ref().map(|b| BufferStatsDto {
+        buffered_batches: b.buffered_batches,
+        buffered_bytes: b.buffered_bytes,
+        in_flight_batches: b.in_flight_batches,
+        oldest_batch_age_ms: b.oldest_batch_age_ms,
+        evicted_batches: b.evicted_batches,
+        dropped_oversize_samples: b.dropped_oversize_samples,
+    });
+    let backfilling = record.online
+        && buffer
+            .as_ref()
+            .map(|b| b.buffered_batches > 8 || b.oldest_batch_age_ms >= 2_000)
+            .unwrap_or(false);
+
     let overview = NodeOverviewDto {
         node_id: record.node_id.clone(),
         online: record.online,
@@ -236,6 +250,9 @@ pub fn build_node_view(
         last_sample_at_ms: latest_sample_ts,
         data_age_ms,
         acked_seq: record.acked_seq,
+        session_changes: record.session_changes,
+        backfilling,
+        buffer,
         cpu_utilization,
         softirq_pct,
         mem_used_pct,

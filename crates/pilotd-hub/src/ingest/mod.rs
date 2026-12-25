@@ -2,7 +2,7 @@ pub mod aggregate;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::telemetry_frame::Body as TelBody;
 use pilotd_proto::v1::{DataQuality, MetricSample, TelemetryFrame};
@@ -124,6 +124,8 @@ struct PendingItem {
     commit_id: u64,
     session: SessionKey,
     encoded_bytes: usize,
+    enqueued_at: Instant,
+    is_backfill: bool,
     payload: PendingPayload,
     waiters: Vec<oneshot::Sender<Result<u64, IngestError>>>,
 }
@@ -443,10 +445,15 @@ impl IngestService {
                         now,
                     );
 
+                    let is_backfill = samples
+                        .iter()
+                        .any(|s| now.saturating_sub(s.collected_at_ms) >= 5_000);
                     guard.pending.push(PendingItem {
                         commit_id,
                         session: session_key.clone(),
                         encoded_bytes,
+                        enqueued_at: Instant::now(),
+                        is_backfill,
                         payload: PendingPayload::Batch { seq, samples },
                         waiters: vec![tx],
                     });
@@ -454,8 +461,17 @@ impl IngestService {
                     if let Some(p) = guard.sessions.get_mut(&session_key) {
                         p.staged_seq = seq;
                     }
+                    let (node_batches, node_bytes) = guard
+                        .pending
+                        .iter()
+                        .filter(|it| it.session.node_id == node_id)
+                        .fold((0usize, 0usize), |(c, b), it| {
+                            (c + 1, b.saturating_add(it.encoded_bytes))
+                        });
                     should_notify = guard.pending.len() >= self.cfg.early_flush_batches
-                        || guard.pending_bytes >= self.cfg.early_flush_bytes;
+                        || guard.pending_bytes >= self.cfg.early_flush_bytes
+                        || node_batches >= self.cfg.early_flush_batches
+                        || node_bytes >= self.cfg.early_flush_bytes;
                     outcome = EnqueueOutcome::PendingCommit(rx);
                 }
                 Some(TelBody::Gap(gap)) => {
@@ -517,6 +533,8 @@ impl IngestService {
                         commit_id,
                         session: session_key.clone(),
                         encoded_bytes,
+                        enqueued_at: Instant::now(),
+                        is_backfill: false,
                         payload: PendingPayload::Gap {
                             first_seq: eff_first,
                             last_seq: eff_last,
@@ -603,7 +621,24 @@ impl IngestService {
 
     async fn writer_loop(&self) {
         let interval = Duration::from_millis(self.cfg.flush_interval_ms.max(10));
+        let backfill_max_wait = Duration::from_secs(1);
         loop {
+            let sleep_dur = {
+                let oldest_backfill_wait = self.state.lock().ok().and_then(|g| {
+                    g.pending
+                        .iter()
+                        .filter(|it| it.is_backfill)
+                        .map(|it| it.enqueued_at)
+                        .min()
+                });
+                match oldest_backfill_wait {
+                    Some(ts) => {
+                        let rem = backfill_max_wait.saturating_sub(ts.elapsed());
+                        interval.min(rem.max(Duration::from_millis(20)))
+                    }
+                    None => interval,
+                }
+            };
             tokio::select! {
                 _ = self.cancel.cancelled() => {
                     let _ = self.flush_pending_once().await;
@@ -612,7 +647,7 @@ impl IngestService {
                 _ = self.notify.notified() => {
                     let _ = self.flush_pending_once().await;
                 }
-                _ = tokio::time::sleep(interval) => {
+                _ = tokio::time::sleep(sleep_dur) => {
                     let _ = self.flush_pending_once().await;
                 }
             }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{HelloReq, ModuleCapability, ModuleStatus, NodeStatusReport};
+use pilotd_proto::v1::{BufferStats, HelloReq, ModuleCapability, ModuleStatus, NodeStatusReport};
 
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
@@ -10,6 +10,8 @@ pub struct NodeRecord {
     pub online: bool,
     pub conn_id: Option<String>,
     pub session_id: Vec<u8>,
+    pub session_changes: u64,
+    pub session_started_at_ms: i64,
     pub agent_version: String,
     pub hostname: String,
     pub kernel_release: String,
@@ -17,6 +19,8 @@ pub struct NodeRecord {
     pub config_version: u64,
     pub capabilities: Vec<ModuleCapability>,
     pub modules: Vec<ModuleStatus>,
+    pub buffer: Option<BufferStats>,
+    pub active_leases_count: u64,
     pub connected_at_ms: i64,
     pub last_seen_ms: i64,
     pub last_sample_at_ms: Option<i64>,
@@ -55,6 +59,8 @@ impl NodeRegistry {
                     online: true,
                     conn_id: Some(conn_id.to_string()),
                     session_id: hello.session_id.clone(),
+                    session_changes: 0,
+                    session_started_at_ms: now,
                     agent_version: hello.agent_version.clone(),
                     hostname: hello.hostname.clone(),
                     kernel_release: hello.kernel_release.clone(),
@@ -62,11 +68,17 @@ impl NodeRegistry {
                     config_version: hello.config_version,
                     capabilities: hello.capabilities.clone(),
                     modules: Vec::new(),
+                    buffer: None,
+                    active_leases_count: 0,
                     connected_at_ms: now,
                     last_seen_ms: now,
                     last_sample_at_ms: None,
                     acked_seq,
                 });
+            if entry.session_id != hello.session_id {
+                entry.session_changes = entry.session_changes.saturating_add(1);
+                entry.session_started_at_ms = now;
+            }
             entry.online = true;
             entry.conn_id = Some(conn_id.to_string());
             entry.session_id = hello.session_id.clone();
@@ -88,6 +100,8 @@ impl NodeRegistry {
             if let Some(node) = guard.get_mut(node_id) {
                 node.config_version = report.config_version;
                 node.modules = report.modules.clone();
+                node.buffer = report.buffer;
+                node.active_leases_count = report.active_leases;
                 node.last_seen_ms = now;
             }
         }
@@ -107,6 +121,8 @@ impl NodeRegistry {
                 }
                 node.config_version = report.config_version;
                 node.modules = report.modules.clone();
+                node.buffer = report.buffer;
+                node.active_leases_count = report.active_leases;
                 node.last_seen_ms = now;
                 return true;
             }

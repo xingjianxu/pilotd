@@ -114,16 +114,27 @@ export function OverviewPage({ overview, theme }: Props) {
         key: "age",
         title: "数据年龄",
         dataIndex: "last_sample_at_ms",
-        width: 115,
+        width: 150,
         render: (_v, row) => {
           const ageText = formatDataAge(row.last_sample_at_ms, estimatedServerNowMs);
           const stale =
             !row.online ||
+            row.backfilling ||
             (row.last_sample_at_ms !== null && estimatedServerNowMs - row.last_sample_at_ms > 30_000);
           return (
             <div className="cell-stack tabular">
               <span>{ageText}</span>
               {stale && row.last_sample_at_ms !== null && <span className="muted">历史快照</span>}
+              {row.backfilling && row.buffer && (
+                <span className="muted">
+                  {`补传积压 ${row.buffer.buffered_batches} 批 (${Math.round(row.buffer.oldest_batch_age_ms / 1000)}s)`}
+                </span>
+              )}
+              {row.buffer && (row.buffer.evicted_batches > 0 || row.buffer.dropped_oversize_samples > 0) && (
+                <span className="muted">
+                  {`淘汰 ${row.buffer.evicted_batches} · 超限丢弃 ${row.buffer.dropped_oversize_samples}`}
+                </span>
+              )}
             </div>
           );
         },

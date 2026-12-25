@@ -12,10 +12,10 @@ use pilotd_proto::v1::{
     TopologySnapshot, TrafficDelta, TrafficDirection, TrafficSource, WireGuardPeer,
 };
 use pilotd_proto::validate::{
-    validate_flow_snapshot, validate_hello_req, validate_metric_sample, validate_telemetry_frame,
-    ProtocolError,
+    validate_flow_snapshot, validate_hello_req, validate_metric_sample, validate_stream_binding,
+    validate_telemetry_frame, validate_topology_snapshot, ProtocolError,
 };
-use pilotd_proto::{FILE_DESCRIPTOR_SET, PROTOCOL_VERSION};
+use pilotd_proto::{FILE_DESCRIPTOR_SET, META_CONN_ID, META_NODE_ID, PROTOCOL_VERSION};
 use prost::Message;
 use prost_types::FileDescriptorSet;
 
@@ -543,6 +543,114 @@ fn rejects_unsupported_versions_and_invalid_frames_and_ignores_unknown_fields() 
     let mut bad_flow = sample_flow_snapshot();
     bad_flow.entries[0].src_ip = vec![10, 0, 0, 1, 9];
     assert!(validate_flow_snapshot(&bad_flow).is_err());
+
+    let mut bad_port = sample_flow_snapshot();
+    bad_port.entries[0].dst_port = 70_000;
+    assert!(validate_flow_snapshot(&bad_port).is_err());
+
+    let mut bad_proto = sample_flow_snapshot();
+    bad_proto.entries[0].proto = 256;
+    assert!(validate_flow_snapshot(&bad_proto).is_err());
+
+    // HelloReq whitespace & seq range edge cases
+    let mut ws_hello = sample_hello();
+    ws_hello.node_id = " router-main ".into();
+    assert!(validate_hello_req(&ws_hello).is_err());
+
+    let mut bad_local_first = sample_hello();
+    bad_local_first.local_first_seq = 0;
+    bad_local_first.local_last_seq = 5;
+    assert!(validate_hello_req(&bad_local_first).is_err());
+
+    let mut bad_local_last = sample_hello();
+    bad_local_last.local_last_seq = bad_local_last.last_assigned_seq + 1;
+    assert!(validate_hello_req(&bad_local_last).is_err());
+
+    // Telemetry batch must be present
+    let none_batch = TelemetryFrame {
+        session_id: vec![0x22; 16],
+        body: Some(TelBody::Batch(MetricBatchFrame {
+            seq: 1,
+            batch: None,
+        })),
+    };
+    assert!(validate_telemetry_frame(&none_batch).is_err());
+
+    // Sample quality/value & non-finite float checks
+    let mut ok_empty = bad_nodata.clone();
+    ok_empty.quality = DataQuality::Ok as i32;
+    ok_empty.value = None;
+    assert!(validate_metric_sample(&ok_empty).is_err());
+
+    let mut unknown_q = ok_empty.clone();
+    unknown_q.quality = 999;
+    assert!(validate_metric_sample(&unknown_q).is_err());
+
+    let mut nan_gauge = ok_empty.clone();
+    nan_gauge.value = Some(SampleValue::GaugeValue(f64::NAN));
+    assert!(validate_metric_sample(&nan_gauge).is_err());
+
+    let mut inf_rate = ok_empty.clone();
+    inf_rate.value = Some(SampleValue::RateValue(RateValue {
+        value_per_sec: f64::INFINITY,
+        delta: 1,
+        peak_per_sec: 1.0,
+    }));
+    assert!(validate_metric_sample(&inf_rate).is_err());
+
+    let mut bad_td = ok_empty;
+    bad_td.value = Some(SampleValue::TrafficDelta(TrafficDelta {
+        client_ip: vec![1, 2, 3],
+        client_mac: vec![0; 6],
+        ..Default::default()
+    }));
+    assert!(validate_metric_sample(&bad_td).is_err());
+    bad_td.value = Some(SampleValue::TrafficDelta(TrafficDelta {
+        client_ip: vec![10, 0, 0, 1],
+        client_mac: vec![0; 5],
+        ..Default::default()
+    }));
+    assert!(validate_metric_sample(&bad_td).is_err());
+
+    // Topology validation negative cases
+    let bad_route_topo = TopologySnapshot {
+        routes: vec![RouteEntry {
+            dst_ip: vec![10, 0, 0, 0],
+            prefix_len: 33,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(validate_topology_snapshot(&bad_route_topo).is_err());
+
+    let bad_wg_topo = TopologySnapshot {
+        wg_peers: vec![WireGuardPeer {
+            public_key: vec![1; 31],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(validate_topology_snapshot(&bad_wg_topo).is_err());
+
+    let bad_mac_topo = TopologySnapshot {
+        neighbors: vec![NeighborEntry {
+            ip: vec![10, 0, 0, 2],
+            mac: vec![1, 2, 3],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(validate_topology_snapshot(&bad_mac_topo).is_err());
+
+    // Metadata binding validation
+    let mut meta = tonic::metadata::MetadataMap::new();
+    assert!(validate_stream_binding(&meta).is_err());
+    meta.insert(META_NODE_ID, "n1".parse().unwrap());
+    assert!(validate_stream_binding(&meta).is_err());
+    meta.insert(META_CONN_ID, "n1-1".parse().unwrap());
+    let binding = validate_stream_binding(&meta).unwrap();
+    assert_eq!(binding.node_id, "n1");
+    assert_eq!(binding.conn_id, "n1-1");
 
     // Forward compatibility: append unknown proto3 varint field tag 99 (wire type 0 => (99<<3)|0 = 792)
     let mut bytes = sample_hello().encode_to_vec();

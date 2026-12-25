@@ -120,17 +120,30 @@ pub fn validate_stream_binding(metadata: &MetadataMap) -> Result<StreamBinding, 
 
 pub fn validate_hello_req(req: &HelloReq) -> Result<(), ProtocolError> {
     validate_protocol_version(req.protocol_version)?;
-    if req.node_id.trim().is_empty() {
+    let trimmed = req.node_id.trim();
+    if trimmed.is_empty() || trimmed != req.node_id {
         return Err(ProtocolError::InvalidField {
             field: "hello.node_id",
-            reason: "must be non-empty".into(),
+            reason: "must be non-empty with no leading/trailing whitespace".into(),
         });
     }
     validate_session_id("hello.session_id", &req.session_id)?;
+    if req.local_first_seq == 0 && req.local_last_seq > 0 {
+        return Err(ProtocolError::InvalidField {
+            field: "hello.local_first_seq",
+            reason: "must be >= 1 when local_last_seq > 0".into(),
+        });
+    }
     if req.local_first_seq > 0 && req.local_last_seq < req.local_first_seq {
         return Err(ProtocolError::InvalidField {
             field: "hello.local_last_seq",
             reason: "must be >= local_first_seq when local_first_seq > 0".into(),
+        });
+    }
+    if req.local_last_seq > 0 && req.local_last_seq > req.last_assigned_seq {
+        return Err(ProtocolError::InvalidField {
+            field: "hello.local_last_seq",
+            reason: "must be <= last_assigned_seq".into(),
         });
     }
     Ok(())
@@ -143,14 +156,38 @@ pub fn validate_metric_sample(sample: &MetricSample) -> Result<(), ProtocolError
             reason: "must be non-empty".into(),
         });
     }
-    let quality = DataQuality::try_from(sample.quality).unwrap_or(DataQuality::Unspecified);
+    let quality =
+        DataQuality::try_from(sample.quality).map_err(|_| ProtocolError::InvalidField {
+            field: "sample.quality",
+            reason: format!("unknown DataQuality discriminant: {}", sample.quality),
+        })?;
     if quality == DataQuality::NoData && sample.value.is_some() {
         return Err(ProtocolError::InvalidField {
             field: "sample.value",
             reason: "must be unset when quality is DATA_QUALITY_NO_DATA".into(),
         });
     }
+    if quality == DataQuality::Ok && sample.value.is_none() {
+        return Err(ProtocolError::InvalidField {
+            field: "sample.value",
+            reason: "must be set when quality is DATA_QUALITY_OK".into(),
+        });
+    }
     match sample.value.as_ref() {
+        Some(metric_sample::Value::GaugeValue(v)) if !v.is_finite() => {
+            return Err(ProtocolError::InvalidField {
+                field: "sample.gauge_value",
+                reason: "must be finite".into(),
+            });
+        }
+        Some(metric_sample::Value::RateValue(r))
+            if !r.value_per_sec.is_finite() || !r.peak_per_sec.is_finite() =>
+        {
+            return Err(ProtocolError::InvalidField {
+                field: "sample.rate_value",
+                reason: "rate fields must be finite".into(),
+            });
+        }
         Some(metric_sample::Value::RatioValue(r)) => {
             if let Some(ppm) = r.loss_ppm {
                 if ppm > MAX_LOSS_PPM {
@@ -224,13 +261,18 @@ pub fn validate_telemetry_frame(frame: &TelemetryFrame) -> Result<(), ProtocolEr
                     reason: "must be >= 1".into(),
                 });
             }
-            if let Some(batch) = batch_frame.batch.as_ref() {
-                for s in &batch.samples {
-                    validate_metric_sample(s)?;
-                }
-                for topo in &batch.topologies {
-                    validate_topology_snapshot(topo)?;
-                }
+            let batch = batch_frame
+                .batch
+                .as_ref()
+                .ok_or(ProtocolError::InvalidField {
+                    field: "telemetry.batch.batch",
+                    reason: "must be present".into(),
+                })?;
+            for s in &batch.samples {
+                validate_metric_sample(s)?;
+            }
+            for topo in &batch.topologies {
+                validate_topology_snapshot(topo)?;
             }
             Ok(())
         }
@@ -266,5 +308,24 @@ fn validate_flow_entry(entry: &FlowEntry) -> Result<(), ProtocolError> {
     validate_compact_ip("flow.entry.dst_ip", &entry.dst_ip, false)?;
     validate_compact_ip("flow.entry.nat_src_ip", &entry.nat_src_ip, true)?;
     validate_compact_ip("flow.entry.nat_dst_ip", &entry.nat_dst_ip, true)?;
+    for (field, port) in [
+        ("flow.entry.src_port", entry.src_port),
+        ("flow.entry.dst_port", entry.dst_port),
+        ("flow.entry.nat_src_port", entry.nat_src_port),
+        ("flow.entry.nat_dst_port", entry.nat_dst_port),
+    ] {
+        if port > u16::MAX as u32 {
+            return Err(ProtocolError::InvalidField {
+                field,
+                reason: format!("port exceeds {}: {port}", u16::MAX),
+            });
+        }
+    }
+    if entry.proto > u8::MAX as u32 {
+        return Err(ProtocolError::InvalidField {
+            field: "flow.entry.proto",
+            reason: format!("IP protocol exceeds {}: {}", u8::MAX, entry.proto),
+        });
+    }
     Ok(())
 }

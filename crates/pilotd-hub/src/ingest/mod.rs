@@ -18,6 +18,10 @@ use tracing::{debug, warn};
 use crate::ingest::aggregate::{aggregate_sample, BucketDelta, BucketKey};
 use crate::node::NodeRegistry;
 use crate::realtime::RealtimeStore;
+use crate::storage::lan_client_hourly::{
+    aggregate_lan_client_sample, LanClientHourlyDelta, LanClientHourlyKey,
+    DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
+};
 use crate::storage::rollup::{
     count_pending_dirty, run_retention_cleanup_once, run_rollup_once, RetentionReport, RollupReport,
 };
@@ -54,6 +58,7 @@ pub struct IngestConfig {
     pub max_pending_bytes: usize,
     pub retention_ms: i64,
     pub max_future_skew_ms: i64,
+    pub lan_client_max_dims_per_node_hour: usize,
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -67,6 +72,7 @@ impl Default for IngestConfig {
             max_pending_bytes: 8 * 1024 * 1024,
             retention_ms: DEFAULT_RETENTION_MS,
             max_future_skew_ms: DEFAULT_MAX_FUTURE_SKEW_MS,
+            lan_client_max_dims_per_node_hour: DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
             clock: Arc::new(system_now_ms),
         }
     }
@@ -738,6 +744,8 @@ impl IngestService {
         let future_limit = now.saturating_add(self.cfg.max_future_skew_ms);
 
         let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
+        let mut lan_client_deltas: BTreeMap<LanClientHourlyKey, LanClientHourlyDelta> =
+            BTreeMap::new();
         let mut gaps: Vec<GapRecord> = Vec::new();
         let mut sess_updates: HashMap<SessionKey, SessionCommitUpdate> = HashMap::new();
         let mut latest_sample_by_node: HashMap<String, i64> = HashMap::new();
@@ -782,6 +790,11 @@ impl IngestService {
                             continue;
                         }
                         aggregate_sample(&mut buckets, &item.session.node_id, s);
+                        aggregate_lan_client_sample(
+                            &mut lan_client_deltas,
+                            &item.session.node_id,
+                            s,
+                        );
                         latest_sample_by_node
                             .entry(item.session.node_id.clone())
                             .and_modify(|ts| *ts = (*ts).max(s.collected_at_ms))
@@ -810,9 +823,17 @@ impl IngestService {
         let updates_vec: Vec<SessionCommitUpdate> = sess_updates.values().cloned().collect();
         let db = self.db.clone();
         let prune_cutoff = Some(retention_cutoff);
+        let lan_max_dims = self.cfg.lan_client_max_dims_per_node_hour;
 
         let commit_res = tokio::task::spawn_blocking(move || {
-            let pruned = db.commit_ingest_batch(&buckets, &gaps, &updates_vec, prune_cutoff)?;
+            let pruned = db.commit_ingest_batch_with_hourly(
+                &buckets,
+                &lan_client_deltas,
+                lan_max_dims,
+                &gaps,
+                &updates_vec,
+                prune_cutoff,
+            )?;
             let has_expired_dirty: bool = db
                 .with_read_conn(|conn| {
                     conn.query_row(

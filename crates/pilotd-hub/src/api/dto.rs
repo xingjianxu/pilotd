@@ -399,6 +399,92 @@ pub struct NodeLanClientsResponseDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LanClientHourlyRankDto {
+    pub scope: String,
+    pub observation_point: String,
+    pub source: String,
+    pub ip: String,
+    pub mac: String,
+    pub hostname: String,
+    pub evidence: String,
+    pub policy: String,
+    #[ts(type = "number")]
+    pub upload_bytes: u64,
+    #[ts(type = "number")]
+    pub download_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub covered_duration_ms: u64,
+    #[ts(type = "number")]
+    pub sample_count: u64,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+    pub is_overflow: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LanClientPolicyRankDto {
+    pub scope: String,
+    pub observation_point: String,
+    pub source: String,
+    pub policy: String,
+    #[ts(type = "number")]
+    pub upload_bytes: u64,
+    #[ts(type = "number")]
+    pub download_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub client_count: u64,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LanClientHourlyBucketDto {
+    #[ts(type = "number")]
+    pub bucket_start_ms: i64,
+    #[ts(type = "number")]
+    pub upload_bytes: u64,
+    #[ts(type = "number")]
+    pub download_bytes: u64,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub covered_duration_ms: u64,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+    #[ts(type = "number")]
+    pub merged_rows: u64,
+    #[ts(type = "number")]
+    pub merged_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeLanClientsHistoryResponseDto {
+    pub node_id: String,
+    #[ts(type = "number")]
+    pub window_start_ms: i64,
+    #[ts(type = "number")]
+    pub window_end_ms: i64,
+    pub retention_days: u32,
+    pub truncated: bool,
+    #[ts(type = "number")]
+    pub merged_rows: u64,
+    #[ts(type = "number")]
+    pub merged_bytes: u64,
+    #[ts(type = "number")]
+    pub total_clients: u64,
+    #[ts(type = "number")]
+    pub returned_clients: u64,
+    pub source_note: String,
+    pub clients: Vec<LanClientHourlyRankDto>,
+    pub policies: Vec<LanClientPolicyRankDto>,
+    pub hourly: Vec<LanClientHourlyBucketDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConntrackSummaryDto {
     pub node_id: String,
     pub count: MetricDatumDto,
@@ -759,6 +845,10 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeTrafficSummaryDto::export_all_to(out_dir)?;
     LanClientRankDto::export_all_to(out_dir)?;
     NodeLanClientsResponseDto::export_all_to(out_dir)?;
+    LanClientHourlyRankDto::export_all_to(out_dir)?;
+    LanClientPolicyRankDto::export_all_to(out_dir)?;
+    LanClientHourlyBucketDto::export_all_to(out_dir)?;
+    NodeLanClientsHistoryResponseDto::export_all_to(out_dir)?;
     ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;

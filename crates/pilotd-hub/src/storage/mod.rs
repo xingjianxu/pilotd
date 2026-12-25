@@ -1,3 +1,4 @@
+pub mod lan_client_hourly;
 pub mod rollup;
 
 use std::collections::BTreeMap;
@@ -20,6 +21,8 @@ const MIGRATION_0002_METRICS_10S_AND_INGEST: &str =
 const MIGRATION_0003_NODE_CONFIGS: &str = include_str!("../../migrations/0003_node_configs.sql");
 const MIGRATION_0004_DOWNSAMPLING_TIERS: &str =
     include_str!("../../migrations/0004_downsampling_tiers.sql");
+const MIGRATION_0005_LAN_CLIENT_HOURLY: &str =
+    include_str!("../../migrations/0005_lan_client_hourly.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -238,6 +241,29 @@ impl HubDb {
         sessions: &[SessionCommitUpdate],
         prune_before_ms: Option<i64>,
     ) -> Result<usize, StorageError> {
+        let empty = BTreeMap::new();
+        self.commit_ingest_batch_with_hourly(
+            buckets,
+            &empty,
+            lan_client_hourly::DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
+            gaps,
+            sessions,
+            prune_before_ms,
+        )
+    }
+
+    pub fn commit_ingest_batch_with_hourly(
+        &self,
+        buckets: &BTreeMap<BucketKey, BucketDelta>,
+        lan_client_deltas: &BTreeMap<
+            lan_client_hourly::LanClientHourlyKey,
+            lan_client_hourly::LanClientHourlyDelta,
+        >,
+        lan_client_max_dims_per_node_hour: usize,
+        gaps: &[GapRecord],
+        sessions: &[SessionCommitUpdate],
+        prune_before_ms: Option<i64>,
+    ) -> Result<usize, StorageError> {
         self.with_conn(|conn| {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
@@ -254,6 +280,12 @@ impl HubDb {
                     mark_ts,
                 )?;
             }
+
+            lan_client_hourly::upsert_lan_client_hourly_tx(
+                &tx,
+                lan_client_deltas,
+                lan_client_max_dims_per_node_hour,
+            )?;
 
             for gap in gaps {
                 tx.execute(
@@ -811,6 +843,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
         ),
         ("0003_node_configs", MIGRATION_0003_NODE_CONFIGS),
         ("0004_downsampling_tiers", MIGRATION_0004_DOWNSAMPLING_TIERS),
+        ("0005_lan_client_hourly", MIGRATION_0005_LAN_CLIENT_HOURLY),
     ];
     for (version, sql) in migrations {
         let applied: bool = conn.query_row(

@@ -439,6 +439,7 @@ fn round_trip_config_lease_and_golden_fixtures() {
             interval_ms: 1000,
             topology_every_n: 10,
             details_allowed: false,
+            probe_targets: vec![],
         }],
     };
     let ack = ConfigAck {

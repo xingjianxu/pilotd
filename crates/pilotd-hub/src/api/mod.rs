@@ -30,8 +30,8 @@ use crate::api::dto::{
     UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{
-    active_lease_dtos, build_node_view, build_overview_snapshot, build_storage_summary,
-    empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
+    active_lease_dtos, build_node_probes_dto, build_node_view, build_overview_snapshot,
+    build_storage_summary, empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -140,6 +140,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
         .route("/api/v1/nodes/{node_id}/history", get(get_node_history))
         .route("/api/v1/nodes/{node_id}/topology", get(get_node_topology))
+        .route("/api/v1/nodes/{node_id}/probes", get(get_node_probes))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -369,6 +370,7 @@ fn to_module_config_dtos(mods: Vec<crate::storage::StoredModuleConfig>) -> Vec<M
             interval_ms: m.interval_ms,
             topology_every_n: m.topology_every_n,
             details_allowed: m.details_allowed,
+            probe_targets: m.probe_targets,
         })
         .collect()
 }
@@ -562,6 +564,7 @@ async fn update_node_config(
                 m.topology_every_n
             },
             details_allowed: m.details_allowed,
+            probe_targets: m.probe_targets.clone(),
         });
     }
 
@@ -586,6 +589,7 @@ async fn update_node_config(
                     interval_ms: m.interval_ms,
                     topology_every_n: m.topology_every_n,
                     details_allowed: m.details_allowed,
+                    probe_targets: m.probe_targets.clone(),
                 })
                 .collect(),
         })),
@@ -818,6 +822,18 @@ async fn get_node_topology(
         Some(snap) => topology_to_dto(&node_id, &snap),
         None => empty_topology_dto(&node_id),
     };
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
+async fn get_node_probes(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = build_node_probes_dto(&node_id, &state.realtime);
     (StatusCode::OK, Json(dto)).into_response()
 }
 

@@ -28,11 +28,50 @@ pub struct AgentConfig {
     #[serde(default)]
     pub limits: LimitsConfig,
     #[serde(default)]
+    pub probe: ProbeConfig,
+    #[serde(default)]
     pub collector: CollectorSection,
     #[serde(default)]
     pub transport: TransportBufferConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeConfig {
+    #[serde(default = "default_probe_max_concurrency")]
+    pub max_concurrency: usize,
+    #[serde(default = "default_probe_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_probe_count_per_cycle")]
+    pub count_per_cycle: u32,
+    #[serde(default = "default_probe_max_targets")]
+    pub max_targets: usize,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrency: default_probe_max_concurrency(),
+            timeout_ms: default_probe_timeout_ms(),
+            count_per_cycle: default_probe_count_per_cycle(),
+            max_targets: default_probe_max_targets(),
+        }
+    }
+}
+
+fn default_probe_max_concurrency() -> usize {
+    4
+}
+fn default_probe_timeout_ms() -> u64 {
+    1_000
+}
+fn default_probe_count_per_cycle() -> u32 {
+    3
+}
+fn default_probe_max_targets() -> usize {
+    16
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -170,6 +209,8 @@ pub struct ModuleSnapshotConfig {
     pub topology_every_n: u32,
     #[serde(default)]
     pub details_allowed: bool,
+    #[serde(default)]
+    pub probe_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,6 +517,31 @@ impl AgentConfig {
             return Err(ConfigError::Invalid(
                 "limits.max_flow_entries must be > 0".into(),
             ));
+        }
+        if self.probe.max_concurrency == 0 || self.probe.max_concurrency > 32 {
+            return Err(ConfigError::Invalid(
+                "probe.max_concurrency must be 1..=32".into(),
+            ));
+        }
+        if self.probe.timeout_ms < 50 || self.probe.timeout_ms > 10_000 {
+            return Err(ConfigError::Invalid(
+                "probe.timeout_ms must be 50..=10000".into(),
+            ));
+        }
+        if self.probe.count_per_cycle == 0 || self.probe.count_per_cycle > 20 {
+            return Err(ConfigError::Invalid(
+                "probe.count_per_cycle must be 1..=20".into(),
+            ));
+        }
+        if self.probe.max_targets == 0 || self.probe.max_targets > 64 {
+            return Err(ConfigError::Invalid(
+                "probe.max_targets must be 1..=64".into(),
+            ));
+        }
+        for raw in &self.policy.probe_targets {
+            crate::source::probe::parse_allow_rule(raw).map_err(|e| {
+                ConfigError::Invalid(format!("invalid policy.probe_targets entry '{raw}': {e}"))
+            })?;
         }
         let t = &self.transport;
         if t.flush_window_ms < 10 {

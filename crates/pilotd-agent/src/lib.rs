@@ -19,9 +19,10 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use crate::collector::{Collector, NetIfCollector, SysCollector};
+use crate::collector::{Collector, NetIfCollector, ProbeCollector, SysCollector};
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
+use crate::source::probe::ProbeBudget;
 use crate::source::SystemSources;
 use crate::transport::{TransportRunner, TransportStatus};
 use crate::version::BuildInfo;
@@ -178,9 +179,20 @@ pub fn count_listening_sockets() -> usize {
 
 pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
     let interval = cfg.effective_default_interval_ms();
+    let probe_budget = ProbeBudget {
+        max_concurrency: cfg.probe.max_concurrency,
+        timeout_ms: cfg.probe.timeout_ms,
+        count_per_cycle: cfg.probe.count_per_cycle,
+        max_targets: cfg.probe.max_targets,
+    };
     vec![
         Box::new(SysCollector::new(interval)),
         Box::new(NetIfCollector::new(interval)),
+        Box::new(ProbeCollector::new(
+            interval,
+            cfg.policy.probe_targets.clone(),
+            probe_budget,
+        )),
     ]
 }
 

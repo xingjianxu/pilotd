@@ -34,6 +34,7 @@ function defaultModuleDraft(node: NodeConfigDetailDto): ModuleConfigDto[] {
       interval_ms: id === "sys" || id === "net_if" ? 15000 : 15000,
       topology_every_n: 10,
       details_allowed: false,
+      probe_targets: [],
     };
   });
 }

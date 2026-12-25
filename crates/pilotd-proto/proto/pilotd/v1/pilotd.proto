@@ -197,6 +197,7 @@ message ModuleConfig {
   uint32 interval_ms = 3;
   uint32 topology_every_n = 4;
   bool details_allowed = 5;
+  repeated string probe_targets = 6;
 }
 
 message ConfigPush {

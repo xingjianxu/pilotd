@@ -320,6 +320,24 @@ pub struct NodeTopologyDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ProbeTargetSummaryDto {
+    pub target: String,
+    pub protocol: String,
+    pub rtt_ms: MetricDatumDto,
+    pub jitter_ms: MetricDatumDto,
+    pub loss_ppm: MetricDatumDto,
+    pub sent: MetricDatumDto,
+    pub lost: MetricDatumDto,
+    pub dns_duration_ms: MetricDatumDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeProbesResponseDto {
+    pub node_id: String,
+    pub targets: Vec<ProbeTargetSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeOverviewDto {
     pub node_id: String,
     pub online: bool,
@@ -475,6 +493,8 @@ pub struct ModuleConfigDto {
     pub topology_every_n: u32,
     #[serde(default)]
     pub details_allowed: bool,
+    #[serde(default)]
+    pub probe_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -627,6 +647,8 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NeighborEntryDto::export_all_to(out_dir)?;
     WireGuardPeerDto::export_all_to(out_dir)?;
     NodeTopologyDto::export_all_to(out_dir)?;
+    ProbeTargetSummaryDto::export_all_to(out_dir)?;
+    NodeProbesResponseDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;

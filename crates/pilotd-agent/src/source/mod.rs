@@ -1,6 +1,7 @@
 pub mod dbus;
 pub mod hwmon;
 pub mod netlink;
+pub mod probe;
 pub mod procfs;
 pub mod wireguard;
 

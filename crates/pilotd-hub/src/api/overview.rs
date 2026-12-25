@@ -9,8 +9,9 @@ use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, To
 use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, FlowEntryDto, FlowSnapshotDto,
     InterfaceInfoDto, MetricDatumDto, ModuleHealthDto, NeighborEntryDto, NodeOverviewDto,
-    NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto, PrimaryInterfaceDto, RouteEntryDto,
-    SeriesPointDto, StorageSummaryDto, TcpStateCountDto, WireGuardPeerDto,
+    NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto,
+    PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto,
+    TcpStateCountDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -498,5 +499,42 @@ pub fn build_overview_snapshot(
         nodes: node_list,
         series: series_list,
         storage: build_storage_summary(db, ingest, realtime),
+    }
+}
+
+pub fn build_node_probes_dto(node_id: &str, realtime: &RealtimeStore) -> NodeProbesResponseDto {
+    let latest = realtime.latest_for_node(node_id);
+    let mut keys: BTreeSet<(String, String)> = BTreeSet::new();
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id.starts_with("probe.") {
+            if let (Some(target), Some(proto)) = (
+                parse_single_label(labels_json, "target"),
+                parse_single_label(labels_json, "protocol"),
+            ) {
+                keys.insert((target, proto));
+            }
+        }
+    }
+    let mut targets = Vec::with_capacity(keys.len());
+    for (target, protocol) in keys {
+        let mut lbl_map = BTreeMap::new();
+        lbl_map.insert("protocol", protocol.as_str());
+        lbl_map.insert("target", target.as_str());
+        let lbl = serde_json::to_string(&lbl_map).unwrap_or_else(|_| "{}".to_string());
+        let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), lbl.clone())));
+        targets.push(ProbeTargetSummaryDto {
+            target,
+            protocol,
+            rtt_ms: get("probe.rtt_ms"),
+            jitter_ms: get("probe.jitter_ms"),
+            loss_ppm: get("probe.loss_ppm"),
+            sent: get("probe.sent"),
+            lost: get("probe.lost"),
+            dns_duration_ms: get("probe.dns_duration_ms"),
+        });
+    }
+    NodeProbesResponseDto {
+        node_id: node_id.to_string(),
+        targets,
     }
 }

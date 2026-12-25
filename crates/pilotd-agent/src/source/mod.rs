@@ -1,3 +1,4 @@
+pub mod conntrack;
 pub mod dbus;
 pub mod hwmon;
 pub mod netlink;

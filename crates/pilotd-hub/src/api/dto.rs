@@ -338,6 +338,21 @@ pub struct NodeProbesResponseDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ConntrackSummaryDto {
+    pub node_id: String,
+    pub count: MetricDatumDto,
+    pub max: MetricDatumDto,
+    pub utilization_pct: MetricDatumDto,
+    pub insert_failed: MetricDatumDto,
+    pub drop: MetricDatumDto,
+    pub early_drop: MetricDatumDto,
+    pub module_state: String,
+    pub reason: String,
+    pub capacity_available: bool,
+    pub stats_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeOverviewDto {
     pub node_id: String,
     pub online: bool,
@@ -649,6 +664,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeTopologyDto::export_all_to(out_dir)?;
     ProbeTargetSummaryDto::export_all_to(out_dir)?;
     NodeProbesResponseDto::export_all_to(out_dir)?;
+    ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;

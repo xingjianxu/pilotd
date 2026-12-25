@@ -30,8 +30,9 @@ use crate::api::dto::{
     UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{
-    active_lease_dtos, build_node_probes_dto, build_node_view, build_overview_snapshot,
-    build_storage_summary, empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
+    active_lease_dtos, build_conntrack_summary_dto, build_node_probes_dto, build_node_view,
+    build_overview_snapshot, build_storage_summary, empty_topology_dto, flow_snapshot_to_dto,
+    topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -141,6 +142,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/nodes/{node_id}/history", get(get_node_history))
         .route("/api/v1/nodes/{node_id}/topology", get(get_node_topology))
         .route("/api/v1/nodes/{node_id}/probes", get(get_node_probes))
+        .route("/api/v1/nodes/{node_id}/conntrack", get(get_node_conntrack))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -834,6 +836,18 @@ async fn get_node_probes(
         return resp;
     }
     let dto = build_node_probes_dto(&node_id, &state.realtime);
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
+async fn get_node_conntrack(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = build_conntrack_summary_dto(&node_id, &state.nodes, &state.realtime);
     (StatusCode::OK, Json(dto)).into_response()
 }
 

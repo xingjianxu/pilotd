@@ -1,3 +1,4 @@
+pub mod conntrack;
 pub mod mock_flow;
 pub mod net_if;
 pub mod probe;
@@ -13,6 +14,7 @@ use thiserror::Error;
 
 use crate::source::SystemSources;
 
+pub use conntrack::ConntrackCollector;
 pub use net_if::NetIfCollector;
 pub use probe::ProbeCollector;
 pub use sys::SysCollector;
@@ -52,6 +54,13 @@ pub mod metrics {
     pub const PROBE_SENT: &str = "probe.sent";
     pub const PROBE_LOST: &str = "probe.lost";
     pub const PROBE_DNS_DURATION_MS: &str = "probe.dns_duration_ms";
+
+    pub const CONNTRACK_COUNT: &str = "conntrack.count";
+    pub const CONNTRACK_MAX: &str = "conntrack.max";
+    pub const CONNTRACK_UTILIZATION_PCT: &str = "conntrack.utilization_pct";
+    pub const CONNTRACK_INSERT_FAILED: &str = "conntrack.insert_failed";
+    pub const CONNTRACK_DROP: &str = "conntrack.drop";
+    pub const CONNTRACK_EARLY_DROP: &str = "conntrack.early_drop";
 }
 
 #[derive(Debug, Error)]

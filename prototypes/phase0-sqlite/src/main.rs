@@ -169,16 +169,23 @@ fn run_replay_bench(
     let mut first_pending_at: Option<Instant> = None;
 
     while acked_seq < total_batches {
-        let in_flight = next_seq - 1 - acked_seq;
-        if next_seq <= total_batches && in_flight < window_batches {
+        while next_seq <= total_batches && (next_seq - 1 - acked_seq) < window_batches {
             pending_times.push(Instant::now());
             pending_seqs.push(next_seq);
             if first_pending_at.is_none() {
                 first_pending_at = Some(Instant::now());
             }
             next_seq += 1;
+            let pending_len = pending_seqs.len() as u64;
             if arrival_delay_ms > 0 {
                 std::thread::sleep(Duration::from_millis(arrival_delay_ms));
+                break;
+            }
+            if early_threshold > 0 && pending_len >= early_threshold {
+                break;
+            }
+            if allow_window_full_commit && pending_len >= window_batches {
+                break;
             }
         }
 
@@ -523,6 +530,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backfill_early_full = run_replay_bench(
         &work_dir.join("backfill_early_full.db"), "FULL", "backfill-early-75pct-1s", 640, 16, 32, 24, 1_000, 0, false,
     )?;
+    let backfill_timer_1s_fallback = run_replay_bench(
+        &work_dir.join("backfill_timer_1s.db"), "NORMAL", "backfill-timer-1s-subthreshold", 10, 16, 32, 24, 1_000, 50, false,
+    )?;
 
     let sync_normal = run_sync_cost(&work_dir.join("sync_normal.db"), "NORMAL", 200)?;
     let sync_full = run_sync_cost(&work_dir.join("sync_full.db"), "FULL", 200)?;
@@ -535,7 +545,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "sqlite_version": sqlite_ver,
-            "replay": [normal_timer, backfill_timer, backfill_early_normal, backfill_early_full],
+            "replay": [normal_timer, backfill_timer, backfill_early_normal, backfill_early_full, backfill_timer_1s_fallback],
             "sync_cost": [sync_normal, sync_full],
             "capacity": [cap_100, cap_500, cap_2000],
         }))?

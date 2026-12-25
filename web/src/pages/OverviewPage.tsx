@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Card, DataTable, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Button, Card, DataTable, Tag, type DataTableColumn } from "@bixlab/mtone";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
-import type { NodeOverviewDto } from "../generated";
+import type { ActiveLeaseDto, NodeOverviewDto } from "../generated";
 import {
   buildAlignedPair,
   formatBytes,
@@ -15,10 +15,12 @@ const SYNC_KEY = "pilotd-overview-sync";
 
 type Props = {
   overview: OverviewState;
+  leasesByNode?: Record<string, ActiveLeaseDto[]>;
   theme: "light" | "dark";
+  onOpenNodeDetail?: (nodeId: string) => void;
 };
 
-export function OverviewPage({ overview, theme }: Props) {
+export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [clockTick, setClockTick] = useState(() => Date.now());
   const [cpuReadout, setCpuReadout] = useState("游标：—");
@@ -192,23 +194,38 @@ export function OverviewPage({ overview, theme }: Props) {
       },
       {
         key: "modules",
-        title: "模块",
+        title: "模块 / 提频",
         dataIndex: "modules",
-        width: 170,
-        render: (_v, row) => (
-          <div className="module-badges">
-            {row.modules.length === 0 ? (
-              <span className="muted">—</span>
-            ) : (
-              row.modules.map((m) => (
-                <Tag key={m.module_id}>{`${m.module_id}:${m.state}`}</Tag>
-              ))
-            )}
-          </div>
-        ),
+        width: 220,
+        render: (_v, row) => {
+          const leases = leasesByNode?.[row.node_id] ?? row.active_leases ?? [];
+          return (
+            <div className="module-badges">
+              {row.modules.length === 0 ? (
+                <span className="muted">—</span>
+              ) : (
+                row.modules.map((m) => (
+                  <Tag key={m.module_id}>{`${m.module_id}:${m.state}`}</Tag>
+                ))
+              )}
+              {leases.map((l) => (
+                <Tag key={l.lease_id}>
+                  {l.accepted
+                    ? `提频 ${l.module_id} ${l.effective_interval_ms}ms`
+                    : `租约拒绝 ${l.module_id}`}
+                </Tag>
+              ))}
+              {onOpenNodeDetail && (
+                <Button size="small" onClick={() => onOpenNodeDetail(row.node_id)}>
+                  详情
+                </Button>
+              )}
+            </div>
+          );
+        },
       },
     ],
-    [effectiveNodeId, estimatedServerNowMs],
+    [effectiveNodeId, estimatedServerNowMs, leasesByNode, onOpenNodeDetail],
   );
 
   return (

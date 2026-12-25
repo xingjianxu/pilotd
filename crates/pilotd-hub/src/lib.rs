@@ -38,7 +38,7 @@ use crate::config::HubConfig;
 use crate::grpc::PilotdGrpcService;
 use crate::ingest::{IngestConfig, IngestService};
 use crate::node::NodeRegistry;
-use crate::realtime::RealtimeStore;
+use crate::realtime::{LeaseConfig, LeaseManager, RealtimeStore};
 use crate::server::ConnMuxService;
 use crate::storage::{HubDb, StorageError};
 use crate::version::BuildInfo;
@@ -66,6 +66,7 @@ pub struct HubHandles {
     pub sessions: SessionStore,
     pub ingest: IngestService,
     pub realtime: RealtimeStore,
+    pub leases: LeaseManager,
     pub nodes: NodeRegistry,
     pub shutdown_tx: watch::Sender<bool>,
 }
@@ -168,8 +169,21 @@ pub async fn start_server(
     let tokens = TokenStore::new(db.clone(), streams);
     let sessions = SessionStore::new(cfg.auth.session_ttl_secs);
     let rate_limiter = LoginRateLimiter::new(cfg.auth.login_rate_limit_per_min);
-    let realtime = RealtimeStore::default();
+    let realtime = RealtimeStore::with_budget(
+        crate::realtime::DEFAULT_MAX_POINTS_PER_SERIES,
+        crate::realtime::DEFAULT_MAX_TOTAL_POINTS,
+        cfg.ws.global_memory_budget_bytes,
+    );
     let nodes = NodeRegistry::default();
+    let leases = LeaseManager::new(
+        LeaseConfig {
+            default_ttl_ms: cfg.ws.lease_ttl_ms,
+            renew_interval_ms: cfg.ws.lease_renew_interval_ms,
+            max_ttl_ms: cfg.ws.max_lease_ttl_ms,
+        },
+        nodes.clone(),
+        realtime.clone(),
+    );
     let ingest_cfg = IngestConfig {
         flush_interval_ms: cfg.storage.commit_interval_ms.max(10),
         ..IngestConfig::default()
@@ -233,14 +247,18 @@ pub async fn start_server(
         tokens: tokens.clone(),
         ingest: ingest.clone(),
         realtime: realtime.clone(),
+        leases: leases.clone(),
         nodes: nodes.clone(),
         trusted_origins: cfg.auth.trusted_origins.clone(),
+        ws_max_pending_bytes: cfg.ws.max_client_pending_bytes,
+        ws_slow_timeout: Duration::from_millis(cfg.ws.slow_client_write_timeout_ms),
     });
-    let grpc_svc = PilotdGrpcService::with_services(
+    let grpc_svc = PilotdGrpcService::with_services_and_leases(
         tokens.clone(),
         ingest.clone(),
         realtime.clone(),
         nodes.clone(),
+        leases.clone(),
     )
     .into_server();
     let grpc_router = Routes::new(grpc_svc.clone()).into_axum_router();
@@ -257,17 +275,21 @@ pub async fn start_server(
         sessions: sessions.clone(),
         ingest: ingest.clone(),
         realtime,
+        leases: leases.clone(),
         nodes,
         shutdown_tx: shutdown_tx.clone(),
     };
 
     let mut sweep_rx = shutdown_rx.clone();
     let sweep_sessions = sessions.clone();
+    let sweep_leases = leases;
     let sweep_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut lease_interval = tokio::time::interval(Duration::from_millis(500));
         loop {
             tokio::select! {
                 _ = interval.tick() => sweep_sessions.sweep_expired(),
+                _ = lease_interval.tick() => sweep_leases.renew_all(),
                 _ = sweep_rx.changed() => break,
             }
         }

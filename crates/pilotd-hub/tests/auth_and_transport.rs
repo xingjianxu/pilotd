@@ -257,6 +257,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             login_rate_limit_per_min: 3,
             trusted_origins: vec!["https://trusted.pilotd.test".into()],
         },
+        ws: Default::default(),
         runtime: RuntimeConfig::default(),
     };
 
@@ -334,6 +335,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],
         },
+        ws: Default::default(),
         runtime: RuntimeConfig::default(),
     };
     let (handles, server_task) = start_server(cfg2).await.unwrap();
@@ -760,6 +762,7 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],
         },
+        ws: Default::default(),
         runtime: RuntimeConfig::default(),
     };
     let (handles, server_task) = start_server(cfg).await.unwrap();
@@ -854,6 +857,7 @@ async fn session_expiry_closes_active_websocket() {
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],
         },
+        ws: Default::default(),
         runtime: RuntimeConfig::default(),
     };
     let (handles, server_task) = start_server(cfg).await.unwrap();

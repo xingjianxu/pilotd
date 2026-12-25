@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchOverview, fetchSession, logout } from "./api/client";
-import { PilotdWsClient, type WsConnectionState } from "./api/ws";
-import type { SessionResponseDto, WsServerMessage } from "./generated";
+import { PilotdWsClient, type SubscribeMessage, type WsConnectionState } from "./api/ws";
+import type {
+  ActiveLeaseDto,
+  FlowSnapshotDto,
+  SessionResponseDto,
+  WsServerMessage,
+} from "./generated";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
+import { NodeDetailPage } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 import {
@@ -15,7 +21,8 @@ import {
   type OverviewState,
 } from "./stores/overviewStore";
 
-type ActiveTab = "overview" | "config" | "tokens";
+type ActiveTab = "overview" | "detail" | "config" | "tokens";
+type DetailSubTab = "metrics" | "flows";
 
 declare global {
   interface Window {
@@ -23,6 +30,9 @@ declare global {
       reconnectWs: () => void;
       getOverviewState: () => OverviewState;
       getWsState: () => WsConnectionState;
+      getFlowState: () => Record<string, FlowSnapshotDto>;
+      getLeasesState: () => Record<string, ActiveLeaseDto[]>;
+      getSubscription: () => SubscribeMessage | null;
     };
   }
 }
@@ -32,14 +42,31 @@ export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [session, setSession] = useState<SessionResponseDto | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
+  const [detailHistoryMode, setDetailHistoryMode] = useState(false);
+  const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
+  const [flowPaused, setFlowPaused] = useState(false);
+  const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
+  const [flowsByNode, setFlowsByNode] = useState<Record<string, FlowSnapshotDto>>({});
+  const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
 
   const wsRef = useRef<PilotdWsClient | null>(null);
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
   const wsStateRef = useRef(wsState);
   wsStateRef.current = wsState;
+  const flowsRef = useRef(flowsByNode);
+  flowsRef.current = flowsByNode;
+  const leasesRef = useRef(leasesByNode);
+  leasesRef.current = leasesByNode;
+
+  useEffect(() => {
+    const onVis = () => setPageHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -61,12 +88,98 @@ export default function App() {
   const handleWsMessage = useCallback((msg: WsServerMessage) => {
     if (msg.type === "snapshot") {
       setOverview((prev) => applySnapshot(prev, msg.snapshot));
+      setLeasesByNode((prev) => {
+        const next = { ...prev };
+        for (const n of msg.snapshot.nodes) {
+          next[n.node_id] = n.active_leases ?? [];
+        }
+        return next;
+      });
     } else if (msg.type === "delta") {
       setOverview((prev) =>
         applyDelta(prev, msg.server_time_ms, msg.node, msg.points, msg.storage),
       );
+      setLeasesByNode((prev) => ({
+        ...prev,
+        [msg.node.node_id]: msg.node.active_leases ?? [],
+      }));
+    } else if (msg.type === "flow_snapshot") {
+      setFlowsByNode((prev) => ({
+        ...prev,
+        [msg.snapshot.node_id]: msg.snapshot,
+      }));
+    } else if (msg.type === "flow_cleared") {
+      setFlowsByNode((prev) => {
+        if (!(msg.node_id in prev)) return prev;
+        const next = { ...prev };
+        delete next[msg.node_id];
+        return next;
+      });
+    } else if (msg.type === "lease_status") {
+      setLeasesByNode((prev) => ({
+        ...prev,
+        [msg.node_id]: msg.leases,
+      }));
     }
   }, []);
+
+  const computeSubscription = useCallback((): SubscribeMessage => {
+    if (pageHidden) {
+      return {
+        type: "subscribe",
+        node_ids: [],
+        modules: ["sys", "net_if"],
+        requests: [],
+        view: "hidden",
+      };
+    }
+    if (activeTab === "detail" && detailNodeId) {
+      if (detailHistoryMode) {
+        return {
+          type: "subscribe",
+          node_ids: [detailNodeId],
+          modules: [],
+          requests: [],
+          view: "history",
+        };
+      }
+      const requests: SubscribeMessage["requests"] = [
+        { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: false },
+        { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },
+      ];
+      if (detailSubTab === "flows" && !flowPaused) {
+        requests.push({
+          node_id: detailNodeId,
+          module_id: "conntrack",
+          interval_ms: 1000,
+          include_details: true,
+        });
+      }
+      return {
+        type: "subscribe",
+        node_ids: [detailNodeId],
+        modules: ["sys", "net_if"],
+        requests,
+        view: "detail",
+      };
+    }
+    if (activeTab === "overview") {
+      return {
+        type: "subscribe",
+        node_ids: [],
+        modules: ["sys", "net_if"],
+        requests: [],
+        view: "overview",
+      };
+    }
+    return {
+      type: "subscribe",
+      node_ids: [],
+      modules: [],
+      requests: [],
+      view: activeTab,
+    };
+  }, [activeTab, detailHistoryMode, detailNodeId, detailSubTab, flowPaused, pageHidden]);
 
   useEffect(() => {
     if (!session) {
@@ -75,7 +188,6 @@ export default function App() {
       return;
     }
 
-    // Fetch initial REST overview immediately while WebSocket connects.
     fetchOverview()
       .then((snap) => setOverview((prev) => applySnapshot(prev, snap)))
       .catch(() => {});
@@ -85,6 +197,7 @@ export default function App() {
       onMessage: handleWsMessage,
     });
     wsRef.current = client;
+    client.setSubscription(computeSubscription());
     client.connect();
 
     return () => {
@@ -96,11 +209,27 @@ export default function App() {
   }, [session, handleWsMessage]);
 
   useEffect(() => {
+    if (!session || !wsRef.current) return;
+    wsRef.current.setSubscription(computeSubscription());
+  }, [session, computeSubscription]);
+
+  useEffect(() => {
     window.__PILOTD_APP__ = {
       reconnectWs: () => wsRef.current?.reconnectNow(),
       getOverviewState: () => overviewRef.current,
       getWsState: () => wsStateRef.current,
+      getFlowState: () => flowsRef.current,
+      getLeasesState: () => leasesRef.current,
+      getSubscription: () => wsRef.current?.getLastSubscription() ?? null,
     };
+  }, []);
+
+  const handleOpenNodeDetail = useCallback((nodeId: string) => {
+    setDetailNodeId(nodeId);
+    setDetailHistoryMode(false);
+    setDetailSubTab("metrics");
+    setFlowPaused(false);
+    setActiveTab("detail");
   }, []);
 
   const handleLogout = async () => {
@@ -114,6 +243,9 @@ export default function App() {
     wsRef.current?.close();
     setSession(null);
     setOverview(initialOverviewState());
+    setFlowsByNode({});
+    setLeasesByNode({});
+    setActiveTab("overview");
   };
 
   if (checkingAuth) {
@@ -195,7 +327,32 @@ export default function App() {
         </Card>
 
         {activeTab === "overview" ? (
-          <OverviewPage overview={overview} theme={theme} />
+          <OverviewPage
+            overview={overview}
+            leasesByNode={leasesByNode}
+            theme={theme}
+            onOpenNodeDetail={handleOpenNodeDetail}
+          />
+        ) : activeTab === "detail" && detailNodeId ? (
+          <NodeDetailPage
+            nodeId={detailNodeId}
+            overview={overview}
+            liveFlow={flowsByNode[detailNodeId] ?? null}
+            leases={leasesByNode[detailNodeId] ?? []}
+            theme={theme}
+            historyMode={detailHistoryMode}
+            flowPaused={flowPaused}
+            subTab={detailSubTab}
+            onBack={() => setActiveTab("overview")}
+            onHistoryModeChange={setDetailHistoryMode}
+            onSubTabChange={(t) => {
+              setDetailSubTab(t);
+              if (t !== "flows") {
+                setFlowPaused(false);
+              }
+            }}
+            onFlowPausedChange={setFlowPaused}
+          />
         ) : activeTab === "config" ? (
           <ConfigSecurityPage csrfToken={session.csrf_token} />
         ) : (

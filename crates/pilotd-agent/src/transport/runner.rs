@@ -13,8 +13,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::collector::mock_flow::build_mock_flow_snapshot;
 use crate::config::AgentConfig;
-use crate::scheduler::{CollectedBatch, SchedulerHandle};
+use crate::scheduler::{CollectedBatch, FlowLeaseTarget, SchedulerHandle};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
 use crate::transport::{connect_hub_channel, read_token_file, AgentGrpcClient};
 use crate::version::BuildInfo;
@@ -351,7 +352,10 @@ async fn run_transport_loop(
                     config_version: scheduler.as_ref().map(|s| s.config_version()).unwrap_or(0),
                     modules: status_provider(),
                     buffer: Some(buffer.stats()),
-                    active_leases: 0,
+                    active_leases: scheduler
+                        .as_ref()
+                        .map(|s| s.active_leases_count())
+                        .unwrap_or(0),
                 })),
             })
             .await;
@@ -366,6 +370,9 @@ async fn run_transport_loop(
         status_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut immediate_reconnect = false;
         let mut last_err: Option<String> = None;
+        let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
+        let mut flow_cancel: Option<CancellationToken> = None;
+        let mut flow_snap_seq = 0u64;
 
         'connected: loop {
             if let Some(gap_frame) = buffer.next_gap_frame(&session_id, &mut sent_gap_up_to) {
@@ -402,10 +409,78 @@ async fn run_transport_loop(
 
             let flush_deadline = agg.deadline();
             let rate_deadline = rate_wait.map(|d| tokio::time::Instant::now() + d);
+            let lease_expiry_dl = scheduler.as_ref().and_then(|s| s.next_lease_expiry());
 
             tokio::select! {
                 _ = cancel.cancelled() => {
                     break 'connected;
+                }
+                _ = async {
+                    if let Some(dl) = lease_expiry_dl {
+                        tokio::time::sleep_until(dl).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    if let Some(ref sched) = scheduler {
+                        sched.expire_due_leases();
+                    }
+                }
+                res = async {
+                    if let Some(ref mut rx) = flow_rx {
+                        rx.changed().await
+                    } else {
+                        std::future::pending().await
+                    }
+                } => {
+                    if res.is_ok() {
+                        if let Some(ref rx) = flow_rx {
+                            let target = rx.borrow().clone();
+                            match (target, flow_cancel.as_ref()) {
+                                (Some(_), Some(_)) => {}
+                                (Some(_), None) => {
+                                    let fc = CancellationToken::new();
+                                    let fc_child = fc.clone();
+                                    let mut flow_client = client.clone();
+                                    let flow_conn_id = conn_id.clone();
+                                    let flow_sess = session_id.clone();
+                                    let mut target_rx = rx.clone();
+                                    let next_seq_base = flow_snap_seq;
+                                    flow_snap_seq = flow_snap_seq.saturating_add(1_000_000);
+                                    tokio::spawn(async move {
+                                        let (ftx, frx) = mpsc::channel(1);
+                                        let send_handle = tokio::spawn(async move {
+                                            let _ = flow_client.send_flow_stream(&flow_conn_id, frx).await;
+                                        });
+                                        let mut seq = next_seq_base;
+                                        loop {
+                                            let cur: Option<FlowLeaseTarget> = target_rx.borrow().clone();
+                                            let Some(tgt) = cur else {
+                                                break;
+                                            };
+                                            seq = seq.saturating_add(1);
+                                            let snap = build_mock_flow_snapshot(&flow_sess, seq, tgt.max_entries);
+                                            let _ = ftx.try_send(snap);
+                                            let sleep_dur = Duration::from_millis(tgt.interval_ms.max(250) as u64);
+                                            tokio::select! {
+                                                _ = fc_child.cancelled() => break,
+                                                _ = target_rx.changed() => {},
+                                                _ = tokio::time::sleep(sleep_dur) => {},
+                                            }
+                                        }
+                                        drop(ftx);
+                                        let _ = tokio::time::timeout(Duration::from_millis(500), send_handle).await;
+                                    });
+                                    flow_cancel = Some(fc);
+                                }
+                                (None, Some(fc)) => {
+                                    fc.cancel();
+                                    flow_cancel = None;
+                                }
+                                (None, None) => {}
+                            }
+                        }
+                    }
                 }
                 maybe_batch = sample_rx.recv() => {
                     let Some(collected) = maybe_batch else {
@@ -477,6 +552,26 @@ async fn run_transport_loop(
                                     }
                                 }
                             }
+                            Some(HubCtrlBody::LeaseUpdate(upd)) => {
+                                if let (Some(ref sched), Some(lease)) = (&scheduler, upd.lease) {
+                                    let ack = sched.apply_boost_lease(&lease);
+                                    if ctrl_tx
+                                        .send(AgentControl {
+                                            body: Some(AgentCtrlBody::LeaseAck(ack)),
+                                        })
+                                        .await
+                                        .is_err()
+                                    {
+                                        last_err = Some("control stream send closed".into());
+                                        break 'connected;
+                                    }
+                                }
+                            }
+                            Some(HubCtrlBody::LeaseRelease(rel)) => {
+                                if let Some(ref sched) = scheduler {
+                                    sched.release_boost_lease(&rel.lease_id);
+                                }
+                            }
                             Some(HubCtrlBody::Error(err)) => {
                                 warn!(code = err.code, msg = %err.message, "hub control error notice");
                                 if err.code == ErrorCode::TokenRevoked as i32 {
@@ -512,7 +607,10 @@ async fn run_transport_loop(
                                 .unwrap_or(0),
                             modules: status_provider(),
                             buffer: Some(buffer.stats()),
-                            active_leases: 0,
+                            active_leases: scheduler
+                                .as_ref()
+                                .map(|s| s.active_leases_count())
+                                .unwrap_or(0),
                         })),
                     };
                     if ctrl_tx.send(report).await.is_err() {
@@ -521,6 +619,13 @@ async fn run_transport_loop(
                     }
                 }
             }
+        }
+
+        if let Some(fc) = flow_cancel.take() {
+            fc.cancel();
+        }
+        if let Some(ref sched) = scheduler {
+            sched.clear_all_leases();
         }
 
         update_status(

@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{DataQuality, ModuleState};
+use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState};
 
 use crate::api::dto::{
-    BufferStatsDto, MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto,
-    OverviewSnapshotDto, PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto,
+    ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, FlowEntryDto, FlowSnapshotDto,
+    MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto, OverviewSnapshotDto,
+    PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
-use crate::realtime::{RealtimePoint, RealtimeStore};
+use crate::realtime::{LeaseManager, RealtimePoint, RealtimeStore};
 use crate::storage::HubDb;
 
 fn now_ms() -> i64 {
@@ -124,7 +126,111 @@ fn to_series_points(pts: Vec<RealtimePoint>) -> Vec<SeriesPointDto> {
         .collect()
 }
 
-pub fn build_storage_summary(db: &HubDb, ingest: &IngestService) -> StorageSummaryDto {
+fn coverage_str(code: i32) -> String {
+    match CoverageState::try_from(code).unwrap_or(CoverageState::Unspecified) {
+        CoverageState::Full => "full",
+        CoverageState::Partial => "partial",
+        CoverageState::Unknown => "unknown",
+        CoverageState::Unavailable => "unavailable",
+        CoverageState::Unspecified => "unspecified",
+    }
+    .to_string()
+}
+
+pub fn format_ip_bytes(bytes: &[u8]) -> Option<String> {
+    match bytes.len() {
+        4 => {
+            let octets: [u8; 4] = bytes.try_into().ok()?;
+            Some(Ipv4Addr::from(octets).to_string())
+        }
+        16 => {
+            let octets: [u8; 16] = bytes.try_into().ok()?;
+            Some(Ipv6Addr::from(octets).to_string())
+        }
+        _ => None,
+    }
+}
+
+pub fn flow_snapshot_to_dto(node_id: &str, snap: &FlowSnapshot) -> FlowSnapshotDto {
+    let entries = snap
+        .entries
+        .iter()
+        .map(|e| FlowEntryDto {
+            src_ip: format_ip_bytes(&e.src_ip).unwrap_or_default(),
+            dst_ip: format_ip_bytes(&e.dst_ip).unwrap_or_default(),
+            src_port: e.src_port,
+            dst_port: e.dst_port,
+            proto: e.proto,
+            nat_src_ip: format_ip_bytes(&e.nat_src_ip),
+            nat_dst_ip: format_ip_bytes(&e.nat_dst_ip),
+            nat_src_port: e.nat_src_port,
+            nat_dst_port: e.nat_dst_port,
+            tcp_state: e.tcp_state.clone(),
+            fwmark: e.fwmark,
+            ctmark: e.ctmark,
+            packets_orig: e.packets_orig,
+            packets_reply: e.packets_reply,
+            acct_available: e.acct_available,
+            bytes_orig: e.bytes_orig,
+            bytes_reply: e.bytes_reply,
+        })
+        .collect();
+    let tcp_state_counts = snap
+        .tcp_state_counts
+        .iter()
+        .map(|c| TcpStateCountDto {
+            state: c.state.clone(),
+            count: c.count,
+        })
+        .collect();
+    let client_active_flows = snap
+        .client_active_flows
+        .iter()
+        .map(|c| ClientActiveFlowsDto {
+            client_ip: format_ip_bytes(&c.client_ip).unwrap_or_default(),
+            active_flows: c.active_flows,
+            truncated: c.truncated,
+        })
+        .collect();
+    FlowSnapshotDto {
+        node_id: node_id.to_string(),
+        snapshot_id: snap.snapshot_id,
+        collected_at_ms: snap.collected_at_ms,
+        aggregation_coverage: coverage_str(snap.aggregation_coverage),
+        display_truncated: snap.display_truncated,
+        scan_incomplete: snap.scan_incomplete,
+        filter_scope: snap.filter_scope.clone(),
+        total_scanned: snap.total_scanned,
+        entries,
+        tcp_state_counts,
+        client_active_flows,
+    }
+}
+
+pub fn active_lease_dtos(leases: &LeaseManager, node_id: &str) -> Vec<ActiveLeaseDto> {
+    leases
+        .active_for_node(node_id)
+        .into_iter()
+        .map(|l| ActiveLeaseDto {
+            lease_id: l.lease_id,
+            module_id: l.module_id,
+            requested_interval_ms: l.requested_interval_ms,
+            effective_interval_ms: l.effective_interval_ms,
+            include_details: l.requested_include_details,
+            effective_include_details: l.effective_include_details,
+            effective_ttl_ms: l.effective_ttl_ms,
+            accepted: l.accepted,
+            reason: l.reason,
+            subscriber_count: l.subscriber_count,
+        })
+        .collect()
+}
+
+pub fn build_storage_summary(
+    db: &HubDb,
+    ingest: &IngestService,
+    realtime: &RealtimeStore,
+) -> StorageSummaryDto {
     let h = ingest.health();
     StorageSummaryDto {
         storage_ok: h.storage_ok,
@@ -135,12 +241,18 @@ pub fn build_storage_summary(db: &HubDb, ingest: &IngestService) -> StorageSumma
         pending_batches: h.pending_batches,
         pending_bytes: h.pending_bytes,
         last_write_error: h.last_write_error,
+        realtime_memory_bytes: realtime.estimated_memory_bytes(),
+        realtime_peak_memory_bytes: realtime.peak_memory_bytes(),
+        realtime_memory_budget_bytes: realtime.memory_budget_bytes(),
+        slow_client_disconnects: realtime.slow_client_disconnects(),
+        flow_snapshot_replacements: realtime.flow_snapshot_replacements(),
     }
 }
 
 pub fn build_node_view(
     record: &NodeRecord,
     realtime: &RealtimeStore,
+    leases: &LeaseManager,
     now: i64,
 ) -> (NodeOverviewDto, NodeSeriesDto) {
     let latest = realtime.latest_for_node(&record.node_id);
@@ -261,6 +373,7 @@ pub fn build_node_view(
         load_1m,
         primary_net_if,
         modules,
+        active_leases: active_lease_dtos(leases, &record.node_id),
     };
 
     (overview, series)
@@ -269,6 +382,7 @@ pub fn build_node_view(
 pub fn build_overview_snapshot(
     nodes: &NodeRegistry,
     realtime: &RealtimeStore,
+    leases: &LeaseManager,
     db: &HubDb,
     ingest: &IngestService,
     filter_nodes: &[String],
@@ -281,7 +395,7 @@ pub fn build_overview_snapshot(
         if !filter_nodes.is_empty() && !filter_nodes.contains(&rec.node_id) {
             continue;
         }
-        let (ov, ser) = build_node_view(&rec, realtime, now);
+        let (ov, ser) = build_node_view(&rec, realtime, leases, now);
         node_list.push(ov);
         series_list.push(ser);
     }
@@ -290,6 +404,6 @@ pub fn build_overview_snapshot(
         server_time_ms: now,
         nodes: node_list,
         series: series_list,
-        storage: build_storage_summary(db, ingest),
+        storage: build_storage_summary(db, ingest, realtime),
     }
 }

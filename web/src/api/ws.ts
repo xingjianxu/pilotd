@@ -1,10 +1,19 @@
 import type { WsClientMessage, WsServerMessage } from "../generated";
 
 export type WsConnectionState = "connecting" | "connected" | "reconnecting" | "closed";
+export type SubscribeMessage = Extract<WsClientMessage, { type: "subscribe" }>;
 
 type Handlers = {
   onState: (state: WsConnectionState) => void;
   onMessage: (msg: WsServerMessage) => void;
+};
+
+export const DEFAULT_SUBSCRIBE_MSG: SubscribeMessage = {
+  type: "subscribe",
+  node_ids: [],
+  modules: ["sys", "net_if"],
+  requests: [],
+  view: "overview",
 };
 
 export class PilotdWsClient {
@@ -13,6 +22,7 @@ export class PilotdWsClient {
   private closed = false;
   private retryMs = 500;
   private timer: number | null = null;
+  private lastSub: SubscribeMessage = DEFAULT_SUBSCRIBE_MSG;
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -21,6 +31,17 @@ export class PilotdWsClient {
   connect(): void {
     this.closed = false;
     this.openSocket(false);
+  }
+
+  setSubscription(sub: SubscribeMessage): void {
+    this.lastSub = sub;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(sub));
+    }
+  }
+
+  getLastSubscription(): SubscribeMessage {
+    return this.lastSub;
   }
 
   reconnectNow(): void {
@@ -65,12 +86,7 @@ export class PilotdWsClient {
       }
       this.retryMs = 500;
       this.handlers.onState("connected");
-      const sub: WsClientMessage = {
-        type: "subscribe",
-        node_ids: [],
-        modules: ["sys", "net_if"],
-      };
-      ws.send(JSON.stringify(sub));
+      ws.send(JSON.stringify(this.lastSub));
     };
 
     ws.onmessage = (ev) => {

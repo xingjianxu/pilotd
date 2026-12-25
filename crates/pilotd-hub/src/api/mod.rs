@@ -2,8 +2,9 @@ pub mod assets;
 pub mod dto;
 pub mod overview;
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path as AxumPath, Query, State};
@@ -27,14 +28,17 @@ use crate::api::dto::{
     RotateTokenResponseDto, SequenceGapDto, SessionResponseDto, TokenListResponseDto,
     TokenMetadataDto, UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
-use crate::api::overview::{build_node_view, build_overview_snapshot, build_storage_summary};
+use crate::api::overview::{
+    active_lease_dtos, build_node_view, build_overview_snapshot, build_storage_summary,
+    flow_snapshot_to_dto,
+};
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
     SESSION_COOKIE_NAME,
 };
 use crate::ingest::{IngestHealthSnapshot, IngestService};
 use crate::node::NodeRegistry;
-use crate::realtime::{RealtimeEvent, RealtimeStore};
+use crate::realtime::{LeaseDemand, LeaseManager, RealtimeEvent, RealtimeStore};
 use crate::storage::HubDb;
 use crate::version::BuildInfo;
 
@@ -50,8 +54,11 @@ pub struct WebState {
     pub tokens: TokenStore,
     pub ingest: IngestService,
     pub realtime: RealtimeStore,
+    pub leases: LeaseManager,
     pub nodes: NodeRegistry,
     pub trusted_origins: Vec<String>,
+    pub ws_max_pending_bytes: usize,
+    pub ws_slow_timeout: Duration,
 }
 
 const CSRF_HEADER: &str = "x-csrf-token";
@@ -477,7 +484,7 @@ async fn list_node_configs(State(state): State<WebState>, headers: HeaderMap) ->
         .into_iter()
         .map(|id| build_node_config_detail(&state, &id))
         .collect();
-    let storage = build_storage_summary(&state.db, &state.ingest);
+    let storage = build_storage_summary(&state.db, &state.ingest, &state.realtime);
     (
         StatusCode::OK,
         Json(NodeConfigsListResponseDto { nodes, storage }),
@@ -577,8 +584,14 @@ async fn get_overview(State(state): State<WebState>, headers: HeaderMap) -> Resp
     if let Err(resp) = require_session(&state, &headers) {
         return resp;
     }
-    let snap =
-        build_overview_snapshot(&state.nodes, &state.realtime, &state.db, &state.ingest, &[]);
+    let snap = build_overview_snapshot(
+        &state.nodes,
+        &state.realtime,
+        &state.leases,
+        &state.db,
+        &state.ingest,
+        &[],
+    );
     (StatusCode::OK, Json(snap)).into_response()
 }
 
@@ -786,15 +799,219 @@ async fn ws_upgrade(
         .into_response()
 }
 
+const MAX_SUBSCRIBE_NODE_IDS: usize = 256;
+const MAX_SUBSCRIBE_REQUESTS: usize = 32;
+
+struct WsClientBuffer {
+    max_bytes: usize,
+    slow_timeout: Duration,
+    p1_control: VecDeque<String>,
+    p2_deltas: HashMap<String, String>,
+    p2_order: VecDeque<String>,
+    p3_flows: HashMap<String, String>,
+    p3_order: VecDeque<String>,
+    pending_bytes: usize,
+    over_limit_since: Option<tokio::time::Instant>,
+}
+
+impl WsClientBuffer {
+    fn new(max_bytes: usize, slow_timeout: Duration) -> Self {
+        Self {
+            max_bytes: max_bytes.max(1024),
+            slow_timeout,
+            p1_control: VecDeque::new(),
+            p2_deltas: HashMap::new(),
+            p2_order: VecDeque::new(),
+            p3_flows: HashMap::new(),
+            p3_order: VecDeque::new(),
+            pending_bytes: 0,
+            over_limit_since: None,
+        }
+    }
+
+    fn enforce_budget(&mut self, realtime: &RealtimeStore) -> bool {
+        while self.pending_bytes > self.max_bytes {
+            if let Some(nid) = self.p3_order.pop_front() {
+                if let Some(old) = self.p3_flows.remove(&nid) {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
+                    realtime.record_flow_snapshot_replacement();
+                    continue;
+                }
+            }
+            if let Some(nid) = self.p2_order.pop_front() {
+                if let Some(old) = self.p2_deltas.remove(&nid) {
+                    self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
+                    continue;
+                }
+            }
+            break;
+        }
+        if self.pending_bytes > self.max_bytes {
+            let now = tokio::time::Instant::now();
+            let since = *self.over_limit_since.get_or_insert(now);
+            if now.duration_since(since) >= self.slow_timeout {
+                return false;
+            }
+        } else {
+            self.over_limit_since = None;
+        }
+        true
+    }
+
+    fn enqueue_p1(&mut self, payload: String, realtime: &RealtimeStore) -> bool {
+        self.pending_bytes = self.pending_bytes.saturating_add(payload.len());
+        self.p1_control.push_back(payload);
+        self.enforce_budget(realtime)
+    }
+
+    fn enqueue_delta(
+        &mut self,
+        node_id: String,
+        payload: String,
+        realtime: &RealtimeStore,
+    ) -> bool {
+        if let Some(old) = self.p2_deltas.insert(node_id.clone(), payload) {
+            self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
+        } else {
+            self.p2_order.push_back(node_id.clone());
+        }
+        let added = self.p2_deltas.get(&node_id).map(|s| s.len()).unwrap_or(0);
+        self.pending_bytes = self.pending_bytes.saturating_add(added);
+        self.enforce_budget(realtime)
+    }
+
+    fn enqueue_flow(&mut self, node_id: String, payload: String, realtime: &RealtimeStore) -> bool {
+        if let Some(old) = self.p3_flows.insert(node_id.clone(), payload) {
+            self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
+            realtime.record_flow_snapshot_replacement();
+        } else {
+            self.p3_order.push_back(node_id.clone());
+        }
+        let added = self.p3_flows.get(&node_id).map(|s| s.len()).unwrap_or(0);
+        self.pending_bytes = self.pending_bytes.saturating_add(added);
+        self.enforce_budget(realtime)
+    }
+
+    fn pop_next(&mut self) -> Option<String> {
+        if let Some(p1) = self.p1_control.pop_front() {
+            self.pending_bytes = self.pending_bytes.saturating_sub(p1.len());
+            if self.pending_bytes <= self.max_bytes {
+                self.over_limit_since = None;
+            }
+            return Some(p1);
+        }
+        while let Some(nid) = self.p2_order.pop_front() {
+            if let Some(p2) = self.p2_deltas.remove(&nid) {
+                self.pending_bytes = self.pending_bytes.saturating_sub(p2.len());
+                if self.pending_bytes <= self.max_bytes {
+                    self.over_limit_since = None;
+                }
+                return Some(p2);
+            }
+        }
+        while let Some(nid) = self.p3_order.pop_front() {
+            if let Some(p3) = self.p3_flows.remove(&nid) {
+                self.pending_bytes = self.pending_bytes.saturating_sub(p3.len());
+                if self.pending_bytes <= self.max_bytes {
+                    self.over_limit_since = None;
+                }
+                return Some(p3);
+            }
+        }
+        None
+    }
+}
+
 struct WsCleanupGuard {
     sessions: SessionStore,
+    leases: LeaseManager,
+    sub_id: u64,
     session_id: String,
     cancel: CancellationToken,
 }
 
 impl Drop for WsCleanupGuard {
     fn drop(&mut self) {
+        self.leases.remove_subscriber(self.sub_id);
         self.sessions.release_ws(&self.session_id, &self.cancel);
+    }
+}
+
+fn queue_realtime_event(
+    ev: RealtimeEvent,
+    state: &WebState,
+    filter_nodes: &[String],
+    detail_nodes: &HashSet<String>,
+    buf: &mut WsClientBuffer,
+) -> bool {
+    match ev {
+        RealtimeEvent::SamplesUpdated { node_id, .. }
+        | RealtimeEvent::NodeStatusChanged { node_id, .. } => {
+            if !filter_nodes.is_empty() && !filter_nodes.contains(&node_id) {
+                return true;
+            }
+            if let Some(rec) = state.nodes.get(&node_id) {
+                let now = now_ms();
+                let (node, points) = build_node_view(&rec, &state.realtime, &state.leases, now);
+                let storage = build_storage_summary(&state.db, &state.ingest, &state.realtime);
+                let msg = WsServerMessage::Delta {
+                    server_time_ms: now,
+                    node: Box::new(node),
+                    points,
+                    storage,
+                };
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    return buf.enqueue_delta(node_id, json, &state.realtime);
+                }
+            }
+            true
+        }
+        RealtimeEvent::FlowUpdated { node_id } => {
+            if !detail_nodes.contains(&node_id) {
+                return true;
+            }
+            if let Some(snap) = state.realtime.latest_flow_snapshot(&node_id) {
+                let msg = WsServerMessage::FlowSnapshot {
+                    snapshot: flow_snapshot_to_dto(&node_id, &snap),
+                };
+                if let Ok(json) = serde_json::to_string(&msg) {
+                    return buf.enqueue_flow(node_id, json, &state.realtime);
+                }
+            }
+            true
+        }
+        RealtimeEvent::FlowCleared { node_id } => {
+            if !filter_nodes.is_empty() && !filter_nodes.contains(&node_id) {
+                return true;
+            }
+            let msg = WsServerMessage::FlowCleared { node_id };
+            if let Ok(json) = serde_json::to_string(&msg) {
+                return buf.enqueue_p1(json, &state.realtime);
+            }
+            true
+        }
+        RealtimeEvent::LeaseChanged { node_id } => {
+            if !filter_nodes.is_empty() && !filter_nodes.contains(&node_id) {
+                return true;
+            }
+            let msg = WsServerMessage::LeaseStatus {
+                leases: active_lease_dtos(&state.leases, &node_id),
+                node_id,
+            };
+            if let Ok(json) = serde_json::to_string(&msg) {
+                return buf.enqueue_p1(json, &state.realtime);
+            }
+            true
+        }
+        RealtimeEvent::CommitFailed { reason, .. } => {
+            let msg = WsServerMessage::Error {
+                message: format!("storage commit failed: {reason}"),
+            };
+            if let Ok(json) = serde_json::to_string(&msg) {
+                return buf.enqueue_p1(json, &state.realtime);
+            }
+            true
+        }
     }
 }
 
@@ -804,8 +1021,11 @@ async fn handle_ws(
     session_id: String,
     cancel: CancellationToken,
 ) {
+    let sub_id = state.leases.next_subscriber_id();
     let _guard = WsCleanupGuard {
         sessions: state.sessions.clone(),
+        leases: state.leases.clone(),
+        sub_id,
         session_id,
         cancel: cancel.clone(),
     };
@@ -813,59 +1033,90 @@ async fn handle_ws(
     let mut rx_events = state.realtime.subscribe();
     let mut subscribed = false;
     let mut filter_nodes: Vec<String> = Vec::new();
+    let mut detail_nodes: HashSet<String> = HashSet::new();
+    let mut buf = WsClientBuffer::new(state.ws_max_pending_bytes, state.ws_slow_timeout);
 
     loop {
+        if subscribed {
+            loop {
+                match rx_events.try_recv() {
+                    Ok(ev) => {
+                        if !queue_realtime_event(ev, &state, &filter_nodes, &detail_nodes, &mut buf)
+                        {
+                            state.realtime.record_slow_client_disconnect();
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                        let snapshot = build_overview_snapshot(
+                            &state.nodes,
+                            &state.realtime,
+                            &state.leases,
+                            &state.db,
+                            &state.ingest,
+                            &filter_nodes,
+                        );
+                        if let Ok(json) =
+                            serde_json::to_string(&WsServerMessage::Snapshot { snapshot })
+                        {
+                            if !buf.enqueue_p1(json, &state.realtime) {
+                                state.realtime.record_slow_client_disconnect();
+                                return;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => return,
+                }
+            }
+        }
+
+        if let Some(frame) = buf.pop_next() {
+            match tokio::time::timeout(
+                state.ws_slow_timeout,
+                socket.send(WsMessage::Text(frame.into())),
+            )
+            .await
+            {
+                Ok(Ok(())) => continue,
+                Err(_) => {
+                    warn!(sub_id, "slow websocket client send timeout; disconnecting");
+                    state.realtime.record_slow_client_disconnect();
+                    return;
+                }
+                Ok(Err(_)) => return,
+            }
+        }
+
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                let _ = socket.send(WsMessage::Close(None)).await;
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    socket.send(WsMessage::Close(None)),
+                ).await;
                 break;
             }
             ev = rx_events.recv(), if subscribed => {
                 match ev {
-                    Ok(RealtimeEvent::SamplesUpdated { node_id, .. })
-                    | Ok(RealtimeEvent::NodeStatusChanged { node_id, .. }) => {
-                        if !filter_nodes.is_empty() && !filter_nodes.contains(&node_id) {
-                            continue;
-                        }
-                        if let Some(rec) = state.nodes.get(&node_id) {
-                            let now = now_ms();
-                            let (node, points) = build_node_view(&rec, &state.realtime, now);
-                            let storage = build_storage_summary(&state.db, &state.ingest);
-                            let msg = WsServerMessage::Delta {
-                                server_time_ms: now,
-                                node: Box::new(node),
-                                points,
-                                storage,
-                            };
-                            if let Ok(json) = serde_json::to_string(&msg) {
-                                if socket.send(WsMessage::Text(json.into())).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Ok(RealtimeEvent::CommitFailed { reason, .. }) => {
-                        let msg = WsServerMessage::Error {
-                            message: format!("storage commit failed: {reason}"),
-                        };
-                        if let Ok(json) = serde_json::to_string(&msg) {
-                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
-                                break;
-                            }
+                    Ok(ev) => {
+                        if !queue_realtime_event(ev, &state, &filter_nodes, &detail_nodes, &mut buf) {
+                            state.realtime.record_slow_client_disconnect();
+                            break;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // Resend full snapshot so lagged client resyncs cleanly.
                         let snapshot = build_overview_snapshot(
                             &state.nodes,
                             &state.realtime,
+                            &state.leases,
                             &state.db,
                             &state.ingest,
                             &filter_nodes,
                         );
                         if let Ok(json) = serde_json::to_string(&WsServerMessage::Snapshot { snapshot }) {
-                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                            if !buf.enqueue_p1(json, &state.realtime) {
+                                state.realtime.record_slow_client_disconnect();
                                 break;
                             }
                         }
@@ -880,26 +1131,85 @@ async fn handle_ws(
                 match msg {
                     WsMessage::Text(text) => {
                         if let Some(rest) = text.strip_prefix("ping:") {
-                            if socket.send(WsMessage::Text(format!("pong:{rest}").into())).await.is_err() {
+                            if !buf.enqueue_p1(format!("pong:{rest}"), &state.realtime) {
+                                state.realtime.record_slow_client_disconnect();
                                 break;
                             }
                             continue;
                         }
                         match serde_json::from_str::<WsClientMessage>(&text) {
-                            Ok(WsClientMessage::Subscribe { node_ids, .. }) => {
+                            Ok(WsClientMessage::Subscribe {
+                                node_ids,
+                                requests,
+                                view,
+                                ..
+                            }) => {
+                                if node_ids.len() > MAX_SUBSCRIBE_NODE_IDS
+                                    || requests.len() > MAX_SUBSCRIBE_REQUESTS
+                                {
+                                    let err_msg = WsServerMessage::Error {
+                                        message: format!(
+                                            "subscription limit exceeded (node_ids <= {MAX_SUBSCRIBE_NODE_IDS}, requests <= {MAX_SUBSCRIBE_REQUESTS})"
+                                        ),
+                                    };
+                                    if let Ok(json) = serde_json::to_string(&err_msg) {
+                                        let _ = buf.enqueue_p1(json, &state.realtime);
+                                    }
+                                    continue;
+                                }
                                 subscribed = true;
                                 filter_nodes = node_ids;
+                                let demands: Vec<LeaseDemand> = if view.as_deref() == Some("history") {
+                                    Vec::new()
+                                } else {
+                                    requests
+                                        .into_iter()
+                                        .map(|r| LeaseDemand {
+                                            node_id: r.node_id,
+                                            module_id: r.module_id,
+                                            interval_ms: r.interval_ms,
+                                            include_details: r.include_details,
+                                        })
+                                        .collect()
+                                };
+                                detail_nodes = demands
+                                    .iter()
+                                    .filter(|d| d.include_details)
+                                    .map(|d| d.node_id.clone())
+                                    .collect();
+                                let affected = state.leases.set_subscription(sub_id, demands);
                                 let snapshot = build_overview_snapshot(
                                     &state.nodes,
                                     &state.realtime,
+                                    &state.leases,
                                     &state.db,
                                     &state.ingest,
                                     &filter_nodes,
                                 );
                                 let out = WsServerMessage::Snapshot { snapshot };
                                 if let Ok(json) = serde_json::to_string(&out) {
-                                    if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                    if !buf.enqueue_p1(json, &state.realtime) {
+                                        state.realtime.record_slow_client_disconnect();
                                         break;
+                                    }
+                                }
+                                for nid in affected {
+                                    let ls = WsServerMessage::LeaseStatus {
+                                        leases: active_lease_dtos(&state.leases, &nid),
+                                        node_id: nid,
+                                    };
+                                    if let Ok(json) = serde_json::to_string(&ls) {
+                                        let _ = buf.enqueue_p1(json, &state.realtime);
+                                    }
+                                }
+                                for nid in &detail_nodes {
+                                    if let Some(snap) = state.realtime.latest_flow_snapshot(nid) {
+                                        let msg = WsServerMessage::FlowSnapshot {
+                                            snapshot: flow_snapshot_to_dto(nid, &snap),
+                                        };
+                                        if let Ok(json) = serde_json::to_string(&msg) {
+                                            let _ = buf.enqueue_flow(nid.clone(), json, &state.realtime);
+                                        }
                                     }
                                 }
                             }
@@ -909,20 +1219,28 @@ async fn handle_ws(
                                     server_time_ms: now_ms(),
                                 };
                                 if let Ok(json) = serde_json::to_string(&out) {
-                                    if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                    if !buf.enqueue_p1(json, &state.realtime) {
+                                        state.realtime.record_slow_client_disconnect();
                                         break;
                                     }
                                 }
                             }
                             Err(_) => {
-                                if socket.send(WsMessage::Text(format!("echo:{text}").into())).await.is_err() {
+                                if !buf.enqueue_p1(format!("echo:{text}"), &state.realtime) {
+                                    state.realtime.record_slow_client_disconnect();
                                     break;
                                 }
                             }
                         }
                     }
                     WsMessage::Ping(data) => {
-                        if socket.send(WsMessage::Pong(data)).await.is_err() {
+                        if tokio::time::timeout(
+                            state.ws_slow_timeout,
+                            socket.send(WsMessage::Pong(data)),
+                        )
+                        .await
+                        .is_err()
+                        {
                             break;
                         }
                     }

@@ -85,6 +85,8 @@ pub struct EbpfConfig {
     pub tc_lan_ifaces: Vec<String>,
     #[serde(default)]
     pub tc_wan_ifaces: Vec<String>,
+    #[serde(default)]
+    pub cgroup_paths: Vec<String>,
     #[serde(default = "default_ebpf_max_map_entries")]
     pub max_map_entries: u32,
     #[serde(default = "default_ebpf_max_map_bytes")]
@@ -99,6 +101,7 @@ impl Default for EbpfConfig {
             obj_path: None,
             tc_lan_ifaces: Vec::new(),
             tc_wan_ifaces: Vec::new(),
+            cgroup_paths: Vec::new(),
             max_map_entries: default_ebpf_max_map_entries(),
             max_map_bytes: default_ebpf_max_map_bytes(),
             software_offload_active: None,

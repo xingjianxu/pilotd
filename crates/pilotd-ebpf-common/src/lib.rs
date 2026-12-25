@@ -4,8 +4,11 @@ pub const HOOK_LAN_INGRESS: u8 = 1;
 pub const HOOK_LAN_EGRESS: u8 = 2;
 pub const HOOK_WAN_INGRESS: u8 = 3;
 pub const HOOK_WAN_EGRESS: u8 = 4;
+pub const HOOK_CGROUP_INGRESS: u8 = 5;
+pub const HOOK_CGROUP_EGRESS: u8 = 6;
 
 pub const MAX_FLOW_KEYS: u32 = 4096;
+pub const MAX_CGROUP_KEYS: u32 = 2048;
 pub const MIN_FLOW_KEYS: u32 = 64;
 pub const PER_CPU_MAP_ENTRY_OVERHEAD_BYTES: usize = 32;
 
@@ -35,6 +38,23 @@ pub struct TcMetaStats {
     pub non_ip_packets: u64,
     pub parse_errors: u64,
     pub vlan_packets: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CgroupFlowKey {
+    pub cgroup_id: u64,
+    pub direction: u8,
+    pub ip_version: u8,
+    pub proto: u8,
+    pub _pad: [u8; 5],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CgroupMetaStats {
+    pub insert_failed: u64,
+    pub parse_errors: u64,
 }
 
 /// Estimates kernel memory footprint of a PerCpuHashMap across `possible_cpus`.
@@ -96,6 +116,10 @@ mod tests {
         assert_eq!(align_of::<FlowStats>(), 8);
         assert_eq!(size_of::<TcMetaStats>(), 32);
         assert_eq!(align_of::<TcMetaStats>(), 8);
+        assert_eq!(size_of::<CgroupFlowKey>(), 16);
+        assert_eq!(align_of::<CgroupFlowKey>(), 8);
+        assert_eq!(size_of::<CgroupMetaStats>(), 16);
+        assert_eq!(align_of::<CgroupMetaStats>(), 8);
     }
 
     #[test]

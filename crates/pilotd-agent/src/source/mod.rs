@@ -1,6 +1,7 @@
 pub mod conntrack;
 pub mod dbus;
 pub mod ebpf;
+pub mod ebpf_cgroup;
 pub mod hwmon;
 pub mod netlink;
 pub mod probe;

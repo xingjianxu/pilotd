@@ -65,6 +65,7 @@ pub mod metrics {
     pub const CONNTRACK_EARLY_DROP: &str = "conntrack.early_drop";
 
     pub const EBPF_TC_TRAFFIC_BYTES: &str = "ebpf.tc.traffic_bytes";
+    pub const EBPF_CGROUP_TRAFFIC_BYTES: &str = "ebpf.cgroup.traffic_bytes";
     pub const EBPF_MAP_ENTRIES_USED: &str = "ebpf.map.entries_used";
     pub const EBPF_MAP_ENTRIES_MAX: &str = "ebpf.map.entries_max";
     pub const EBPF_MAP_INSERT_FAILED: &str = "ebpf.map.insert_failed";

@@ -131,7 +131,7 @@ try {
     `Array.from(document.querySelectorAll("button")).find((b) => b.textContent.includes("实时连接明细")).click()`,
   );
   await waitFor(
-    () => evaluate(cdp, `document.body.innerText.includes("ESTABLISHED") && document.body.innerText.includes("mock:lan_clients")`),
+    () => evaluate(cdp, `document.body.innerText.includes("ctnetlink:") && document.body.innerText.includes("覆盖 ")`),
     10000,
     "live flow snapshot table",
   );

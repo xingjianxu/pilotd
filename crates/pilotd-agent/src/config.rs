@@ -350,6 +350,17 @@ pub fn validate_module_policy(
             }
             Ok(())
         }
+        "domain_attr" => {
+            if requested_enabled && !policy.allow_domain_tracking {
+                return Err(
+                    "domain_attr denied by local policy (allow_domain_tracking=false)".into(),
+                );
+            }
+            if requested_details {
+                return Err("domain_attr does not support connection details".into());
+            }
+            Ok(())
+        }
         "probe" => {
             if requested_enabled && policy.probe_targets.is_empty() {
                 return Err("probe denied by local policy (probe_targets is empty)".into());

@@ -8,18 +8,20 @@ pilotd_require_protoc
 PROFILE="release"
 LOCKED="--locked"
 OUT_BIN_DIR=""
+SKIP_WEB=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release) PROFILE="release" ;;
     --debug) PROFILE="debug" ;;
     --no-locked) LOCKED="" ;;
+    --skip-web) SKIP_WEB=1 ;;
     --out-bin-dir)
       shift
       OUT_BIN_DIR="${1:?--out-bin-dir requires a path}"
       ;;
     -h|--help)
-      echo "usage: $0 [--release|--debug] [--out-bin-dir <dir>] [--no-locked]"
+      echo "usage: $0 [--release|--debug] [--out-bin-dir <dir>] [--no-locked] [--skip-web]"
       exit 0
       ;;
     *)
@@ -29,6 +31,11 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ "$SKIP_WEB" -eq 0 && -f "$PILOTD_REPO_ROOT/web/package.json" ]]; then
+  export PILOTD_WEB_DIST="${PILOTD_WEB_DIST:-$PILOTD_BUILD_DIR/web}"
+  "$PILOTD_REPO_ROOT/scripts/build-web.sh"
+fi
 
 CARGO_ARGS=(build)
 if [[ -n "$LOCKED" ]]; then

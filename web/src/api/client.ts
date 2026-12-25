@@ -1,0 +1,117 @@
+import type {
+  IssueTokenRequestDto,
+  IssuedTokenResponseDto,
+  LoginRequestDto,
+  OverviewSnapshotDto,
+  RevokeTokenResponseDto,
+  RotateTokenRequestDto,
+  RotateTokenResponseDto,
+  SessionResponseDto,
+  TokenListResponseDto,
+} from "../generated";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: "same-origin",
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) msg = data.error;
+    } catch {
+      // ignore parse failure
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return (await res.json()) as T;
+}
+
+export async function fetchSession(): Promise<SessionResponseDto | null> {
+  try {
+    return await requestJson<SessionResponseDto>("/api/v1/auth/session", { method: "GET" });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function login(password: string): Promise<SessionResponseDto> {
+  const body: LoginRequestDto = { password };
+  return requestJson<SessionResponseDto>("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function logout(csrfToken: string): Promise<void> {
+  await requestJson<{ ok: boolean }>("/api/v1/auth/logout", {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: "{}",
+  });
+}
+
+export async function fetchOverview(): Promise<OverviewSnapshotDto> {
+  return requestJson<OverviewSnapshotDto>("/api/v1/overview", { method: "GET" });
+}
+
+export async function fetchTokens(nodeId?: string): Promise<TokenListResponseDto> {
+  const qs = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : "";
+  return requestJson<TokenListResponseDto>(`/api/v1/tokens${qs}`, { method: "GET" });
+}
+
+export async function issueToken(
+  csrfToken: string,
+  req: IssueTokenRequestDto,
+): Promise<IssuedTokenResponseDto> {
+  return requestJson<IssuedTokenResponseDto>("/api/v1/tokens", {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrfToken },
+    body: JSON.stringify(req),
+  });
+}
+
+export async function rotateToken(
+  csrfToken: string,
+  tokenId: string,
+  req: RotateTokenRequestDto,
+): Promise<RotateTokenResponseDto> {
+  return requestJson<RotateTokenResponseDto>(
+    `/api/v1/tokens/${encodeURIComponent(tokenId)}/rotate`,
+    {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(req),
+    },
+  );
+}
+
+export async function revokeToken(
+  csrfToken: string,
+  tokenId: string,
+): Promise<RevokeTokenResponseDto> {
+  return requestJson<RevokeTokenResponseDto>(
+    `/api/v1/tokens/${encodeURIComponent(tokenId)}/revoke`,
+    {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+      body: "{}",
+    },
+  );
+}

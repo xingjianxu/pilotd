@@ -1,10 +1,15 @@
+pub mod assets;
+pub mod dto;
+pub mod overview;
+
 use std::net::{IpAddr, SocketAddr};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::header::{COOKIE, HOST, ORIGIN, RETRY_AFTER, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, Version};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -12,11 +17,21 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use crate::api::assets::serve_embedded_path;
+use crate::api::dto::{
+    IssueTokenRequestDto, IssuedTokenResponseDto, LoginRequestDto, RevokeTokenResponseDto,
+    RotateTokenRequestDto, RotateTokenResponseDto, SessionResponseDto, TokenListResponseDto,
+    TokenMetadataDto, WsClientMessage, WsServerMessage,
+};
+use crate::api::overview::{build_node_view, build_overview_snapshot, build_storage_summary};
 use crate::auth::{
-    verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenMetadata,
-    TokenStore, SESSION_COOKIE_NAME,
+    verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
+    SESSION_COOKIE_NAME,
 };
 use crate::ingest::{IngestHealthSnapshot, IngestService};
+use crate::node::NodeRegistry;
+use crate::realtime::{RealtimeEvent, RealtimeStore};
+use crate::storage::HubDb;
 use crate::version::BuildInfo;
 
 #[derive(Debug, Clone, Copy)]
@@ -25,21 +40,17 @@ pub struct PeerAddr(pub SocketAddr);
 #[derive(Clone)]
 pub struct WebState {
     pub build: BuildInfo,
+    pub db: HubDb,
     pub sessions: SessionStore,
     pub rate_limiter: LoginRateLimiter,
     pub tokens: TokenStore,
     pub ingest: IngestService,
+    pub realtime: RealtimeStore,
+    pub nodes: NodeRegistry,
     pub trusted_origins: Vec<String>,
 }
 
 const CSRF_HEADER: &str = "x-csrf-token";
-
-const INDEX_HTML: &str = r#"<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><title>pilotd</title></head>
-<body><main id="app"><h1>pilotd</h1></main></body>
-</html>
-"#;
 
 #[derive(Serialize)]
 struct HealthResponse<'a> {
@@ -55,59 +66,47 @@ struct HealthResponse<'a> {
 }
 
 #[derive(Deserialize)]
-struct LoginRequest {
-    password: String,
-}
-
-#[derive(Serialize)]
-struct SessionResponse {
-    authenticated: bool,
-    csrf_token: String,
-    expires_at_ms: i64,
-}
-
-#[derive(Deserialize)]
 struct ListTokensQuery {
     node_id: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct IssueTokenRequest {
-    node_id: String,
-    #[serde(default)]
-    label: String,
-    #[serde(default)]
-    ttl_secs: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct RotateTokenRequest {
-    #[serde(default = "default_grace_ttl")]
-    grace_ttl_secs: u64,
-    #[serde(default)]
-    label: Option<String>,
-}
-
-fn default_grace_ttl() -> u64 {
-    300
+struct NodeMetricsQuery {
+    metric_id: String,
+    labels_json: Option<String>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
 }
 
 #[derive(Serialize)]
-struct RotateTokenResponse {
-    token: String,
-    #[serde(flatten)]
-    metadata: TokenMetadata,
-    rotated_from: String,
-    old_expires_at_ms: i64,
+struct MetricBucketDto {
+    bucket_start_ms: i64,
+    sample_count: i64,
+    covered_duration_ms: i64,
+    min_val: Option<f64>,
+    max_val: Option<f64>,
+    weighted_mean: Option<f64>,
+    delta_sum: i64,
+    effective_rate_per_sec: Option<f64>,
+    peak_rate: Option<f64>,
+    quality_flags: i64,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn build_router(state: WebState) -> Router {
     Router::new()
-        .route("/", get(index))
         .route("/healthz", get(healthz))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/session", get(get_session))
         .route("/api/v1/auth/logout", post(logout))
+        .route("/api/v1/overview", get(get_overview))
+        .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -116,11 +115,17 @@ pub fn build_router(state: WebState) -> Router {
             axum::routing::delete(revoke_token),
         )
         .route("/api/v1/ws", get(ws_upgrade))
+        .route("/", get(serve_index))
+        .fallback(serve_static)
         .with_state(state)
 }
 
-async fn index() -> impl IntoResponse {
-    Html(INDEX_HTML)
+async fn serve_index(headers: HeaderMap) -> Response {
+    serve_embedded_path("/", &headers)
+}
+
+async fn serve_static(uri: Uri, headers: HeaderMap) -> Response {
+    serve_embedded_path(uri.path(), &headers)
 }
 
 async fn healthz(State(state): State<WebState>, version: Version) -> impl IntoResponse {
@@ -242,7 +247,7 @@ fn peer_ip(peer: Option<Extension<PeerAddr>>) -> IpAddr {
 async fn login(
     State(state): State<WebState>,
     peer: Option<Extension<PeerAddr>>,
-    Json(req): Json<LoginRequest>,
+    Json(req): Json<LoginRequestDto>,
 ) -> Response {
     let ip = peer_ip(peer);
     if let Err(retry_after) = state.rate_limiter.check_allowed(ip) {
@@ -268,7 +273,7 @@ async fn login(
     info!(peer_ip = %ip, "web session created");
     let mut resp = (
         StatusCode::OK,
-        Json(SessionResponse {
+        Json(SessionResponseDto {
             authenticated: true,
             csrf_token: created.csrf_token,
             expires_at_ms: created.expires_at_ms,
@@ -286,7 +291,7 @@ async fn get_session(State(state): State<WebState>, headers: HeaderMap) -> Respo
     match require_session(&state, &headers) {
         Ok((_, info)) => (
             StatusCode::OK,
-            Json(SessionResponse {
+            Json(SessionResponseDto {
                 authenticated: true,
                 csrf_token: info.csrf_token,
                 expires_at_ms: info.expires_at_ms,
@@ -309,6 +314,66 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     resp
 }
 
+async fn get_overview(State(state): State<WebState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let snap =
+        build_overview_snapshot(&state.nodes, &state.realtime, &state.db, &state.ingest, &[]);
+    (StatusCode::OK, Json(snap)).into_response()
+}
+
+async fn get_node_metrics(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeMetricsQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let now = now_ms();
+    let end = query.end_ms.unwrap_or(now + 10_000);
+    let start = query.start_ms.unwrap_or(now.saturating_sub(3_600_000));
+    match state.db.query_metrics_10s(
+        &node_id,
+        &query.metric_id,
+        query.labels_json.as_deref(),
+        start,
+        end,
+    ) {
+        Ok(rows) => {
+            let buckets: Vec<MetricBucketDto> = rows
+                .into_iter()
+                .map(|r| {
+                    let wm = r.weighted_mean();
+                    let er = r.effective_rate_per_sec();
+                    MetricBucketDto {
+                        bucket_start_ms: r.bucket_start_ms,
+                        sample_count: r.sample_count,
+                        covered_duration_ms: r.covered_duration_ms,
+                        min_val: r.min_val,
+                        max_val: r.max_val,
+                        weighted_mean: wm,
+                        delta_sum: r.delta_sum,
+                        effective_rate_per_sec: er,
+                        peak_rate: r.peak_rate,
+                        quality_flags: r.quality_flags,
+                    }
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(
+                    json!({ "node_id": node_id, "metric_id": query.metric_id, "buckets": buckets }),
+                ),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 async fn list_tokens(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -318,7 +383,12 @@ async fn list_tokens(
         return resp;
     }
     match state.tokens.list(query.node_id.as_deref()) {
-        Ok(items) => (StatusCode::OK, Json(json!({ "tokens": items }))).into_response(),
+        Ok(items) => {
+            let dto = TokenListResponseDto {
+                tokens: items.into_iter().map(TokenMetadataDto::from).collect(),
+            };
+            (StatusCode::OK, Json(dto)).into_response()
+        }
         Err(e) => map_token_err(e),
     }
 }
@@ -326,7 +396,7 @@ async fn list_tokens(
 async fn issue_token(
     State(state): State<WebState>,
     headers: HeaderMap,
-    Json(req): Json<IssueTokenRequest>,
+    Json(req): Json<IssueTokenRequestDto>,
 ) -> Response {
     if let Err(resp) = require_session_and_csrf(&state, &headers) {
         return resp;
@@ -338,7 +408,18 @@ async fn issue_token(
                 token_id = %issued.metadata.token_id,
                 "node token issued"
             );
-            (StatusCode::CREATED, Json(issued)).into_response()
+            let resp = IssuedTokenResponseDto {
+                token: issued.token,
+                token_id: issued.metadata.token_id,
+                node_id: issued.metadata.node_id,
+                label: issued.metadata.label,
+                fingerprint_prefix: issued.metadata.fingerprint_prefix,
+                created_at_ms: issued.metadata.created_at_ms,
+                expires_at_ms: issued.metadata.expires_at_ms,
+                revoked_at_ms: issued.metadata.revoked_at_ms,
+                status: issued.metadata.status.to_string(),
+            };
+            (StatusCode::CREATED, Json(resp)).into_response()
         }
         Err(e) => map_token_err(e),
     }
@@ -348,13 +429,13 @@ async fn rotate_token(
     State(state): State<WebState>,
     headers: HeaderMap,
     AxumPath(token_id): AxumPath<String>,
-    body: Option<Json<RotateTokenRequest>>,
+    body: Option<Json<RotateTokenRequestDto>>,
 ) -> Response {
     if let Err(resp) = require_session_and_csrf(&state, &headers) {
         return resp;
     }
-    let req = body.map(|b| b.0).unwrap_or(RotateTokenRequest {
-        grace_ttl_secs: default_grace_ttl(),
+    let req = body.map(|b| b.0).unwrap_or(RotateTokenRequestDto {
+        grace_ttl_secs: 300,
         label: None,
     });
     match state
@@ -368,16 +449,20 @@ async fn rotate_token(
                 rotated_from = %token_id,
                 "node token rotated"
             );
-            (
-                StatusCode::CREATED,
-                Json(RotateTokenResponse {
-                    token: issued.token,
-                    metadata: issued.metadata,
-                    rotated_from: token_id,
-                    old_expires_at_ms,
-                }),
-            )
-                .into_response()
+            let resp = RotateTokenResponseDto {
+                token: issued.token,
+                token_id: issued.metadata.token_id,
+                node_id: issued.metadata.node_id,
+                label: issued.metadata.label,
+                fingerprint_prefix: issued.metadata.fingerprint_prefix,
+                created_at_ms: issued.metadata.created_at_ms,
+                expires_at_ms: issued.metadata.expires_at_ms,
+                revoked_at_ms: issued.metadata.revoked_at_ms,
+                status: issued.metadata.status.to_string(),
+                rotated_from: token_id,
+                old_expires_at_ms,
+            };
+            (StatusCode::CREATED, Json(resp)).into_response()
         }
         Err(e) => map_token_err(e),
     }
@@ -398,7 +483,12 @@ async fn revoke_token(
                 closed_streams = res.closed_streams,
                 "node token revoked"
             );
-            (StatusCode::OK, Json(res)).into_response()
+            let dto = RevokeTokenResponseDto {
+                token_id: res.token_id,
+                revoked_at_ms: res.revoked_at_ms,
+                closed_streams: res.closed_streams,
+            };
+            (StatusCode::OK, Json(dto)).into_response()
         }
         Err(e) => map_token_err(e),
     }
@@ -433,8 +523,7 @@ async fn ws_upgrade(
     let Some(cancel) = state.sessions.register_ws(&sid) else {
         return json_error(StatusCode::UNAUTHORIZED, "session expired");
     };
-    let sessions = state.sessions.clone();
-    ws.on_upgrade(move |socket| handle_ws(socket, sessions, sid, cancel))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, sid, cancel))
         .into_response()
 }
 
@@ -452,15 +541,20 @@ impl Drop for WsCleanupGuard {
 
 async fn handle_ws(
     mut socket: WebSocket,
-    sessions: SessionStore,
+    state: WebState,
     session_id: String,
     cancel: CancellationToken,
 ) {
     let _guard = WsCleanupGuard {
-        sessions,
+        sessions: state.sessions.clone(),
         session_id,
         cancel: cancel.clone(),
     };
+
+    let mut rx_events = state.realtime.subscribe();
+    let mut subscribed = false;
+    let mut filter_nodes: Vec<String> = Vec::new();
+
     loop {
         tokio::select! {
             biased;
@@ -468,19 +562,104 @@ async fn handle_ws(
                 let _ = socket.send(WsMessage::Close(None)).await;
                 break;
             }
+            ev = rx_events.recv(), if subscribed => {
+                match ev {
+                    Ok(RealtimeEvent::SamplesUpdated { node_id, .. })
+                    | Ok(RealtimeEvent::NodeStatusChanged { node_id, .. }) => {
+                        if !filter_nodes.is_empty() && !filter_nodes.contains(&node_id) {
+                            continue;
+                        }
+                        if let Some(rec) = state.nodes.get(&node_id) {
+                            let now = now_ms();
+                            let (node, points) = build_node_view(&rec, &state.realtime, now);
+                            let storage = build_storage_summary(&state.db, &state.ingest);
+                            let msg = WsServerMessage::Delta {
+                                server_time_ms: now,
+                                node: Box::new(node),
+                                points,
+                                storage,
+                            };
+                            if let Ok(json) = serde_json::to_string(&msg) {
+                                if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Ok(RealtimeEvent::CommitFailed { reason, .. }) => {
+                        let msg = WsServerMessage::Error {
+                            message: format!("storage commit failed: {reason}"),
+                        };
+                        if let Ok(json) = serde_json::to_string(&msg) {
+                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Resend full snapshot so lagged client resyncs cleanly.
+                        let snapshot = build_overview_snapshot(
+                            &state.nodes,
+                            &state.realtime,
+                            &state.db,
+                            &state.ingest,
+                            &filter_nodes,
+                        );
+                        if let Ok(json) = serde_json::to_string(&WsServerMessage::Snapshot { snapshot }) {
+                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
             maybe = socket.recv() => {
                 let Some(Ok(msg)) = maybe else {
                     break;
                 };
                 match msg {
                     WsMessage::Text(text) => {
-                        let reply = if let Some(rest) = text.strip_prefix("ping:") {
-                            format!("pong:{rest}")
-                        } else {
-                            format!("echo:{text}")
-                        };
-                        if socket.send(WsMessage::Text(reply.into())).await.is_err() {
-                            break;
+                        if let Some(rest) = text.strip_prefix("ping:") {
+                            if socket.send(WsMessage::Text(format!("pong:{rest}").into())).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        match serde_json::from_str::<WsClientMessage>(&text) {
+                            Ok(WsClientMessage::Subscribe { node_ids, .. }) => {
+                                subscribed = true;
+                                filter_nodes = node_ids;
+                                let snapshot = build_overview_snapshot(
+                                    &state.nodes,
+                                    &state.realtime,
+                                    &state.db,
+                                    &state.ingest,
+                                    &filter_nodes,
+                                );
+                                let out = WsServerMessage::Snapshot { snapshot };
+                                if let Ok(json) = serde_json::to_string(&out) {
+                                    if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(WsClientMessage::Ping { id }) => {
+                                let out = WsServerMessage::Pong {
+                                    id,
+                                    server_time_ms: now_ms(),
+                                };
+                                if let Ok(json) = serde_json::to_string(&out) {
+                                    if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                if socket.send(WsMessage::Text(format!("echo:{text}").into())).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                     WsMessage::Ping(data) => {

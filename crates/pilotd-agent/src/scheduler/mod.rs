@@ -226,14 +226,12 @@ impl CollectorScheduler {
     }
 
     pub fn module_statuses(&self) -> Vec<ModuleStatus> {
-        let mut out = Vec::new();
-        if let Ok(guard) = self.statuses.lock() {
-            for state in guard.values() {
-                out.push(state.status.clone());
-            }
-        }
-        out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-        out
+        read_statuses(&self.statuses)
+    }
+
+    pub fn status_reader(&self) -> Arc<dyn Fn() -> Vec<ModuleStatus> + Send + Sync> {
+        let statuses = self.statuses.clone();
+        Arc::new(move || read_statuses(&statuses))
     }
 
     pub fn update_schedule(
@@ -432,6 +430,17 @@ fn spawn_module_worker(
         .await;
         info!(module = %module_id, "collector worker stopped");
     })
+}
+
+fn read_statuses(statuses: &Arc<Mutex<HashMap<String, ModuleRuntimeState>>>) -> Vec<ModuleStatus> {
+    let mut out = Vec::new();
+    if let Ok(guard) = statuses.lock() {
+        for state in guard.values() {
+            out.push(state.status.clone());
+        }
+    }
+    out.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+    out
 }
 
 fn update_disabled_status(statuses: &Arc<Mutex<HashMap<String, ModuleRuntimeState>>>, id: &str) {

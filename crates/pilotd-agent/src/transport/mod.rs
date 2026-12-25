@@ -1,13 +1,117 @@
+pub mod runner;
+
+use std::fs;
+use std::time::Duration;
+
+use hyper_util::rt::TokioIo;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, TelemetryFrame,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
+use thiserror::Error;
+use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
-use tonic::transport::Channel;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Uri};
 use tonic::{Request, Status, Streaming};
+use tower::service_fn;
+
+use crate::config::HubLinkConfig;
+
+pub use runner::{TransportRunner, TransportStatus};
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("configuration error: {0}")]
+    Config(String),
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("gRPC transport error: {0}")]
+    Tonic(#[from] tonic::transport::Error),
+    #[error("gRPC status: {0}")]
+    Status(String),
+}
+
+pub fn read_token_file(cfg: &HubLinkConfig) -> Option<String> {
+    let path = cfg.token_file.as_deref()?;
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub async fn connect_hub_channel(cfg: &HubLinkConfig) -> Result<Channel, TransportError> {
+    let ka = Duration::from_secs(cfg.http2_keepalive_secs.max(1));
+    let ka_to = Duration::from_secs(cfg.http2_keepalive_timeout_secs.max(1));
+
+    match cfg.transport.as_str() {
+        "uds" => {
+            let uds_path = cfg
+                .uds_path
+                .clone()
+                .ok_or_else(|| TransportError::Config("hub.uds_path missing".into()))?;
+            let endpoint = Endpoint::try_from("http://[::]:50051")?
+                .connect_timeout(Duration::from_secs(5))
+                .http2_keep_alive_interval(ka)
+                .keep_alive_timeout(ka_to)
+                .keep_alive_while_idle(true);
+            let channel = endpoint
+                .connect_with_connector(service_fn(move |_: Uri| {
+                    let p = uds_path.clone();
+                    async move {
+                        let stream = UnixStream::connect(p).await?;
+                        Ok::<_, std::io::Error>(TokioIo::new(stream))
+                    }
+                }))
+                .await?;
+            Ok(channel)
+        }
+        "tls" => {
+            let url = cfg
+                .url
+                .clone()
+                .ok_or_else(|| TransportError::Config("hub.url missing".into()))?;
+            if !url.starts_with("https://") {
+                return Err(TransportError::Config(
+                    "hub.url must use https:// (plaintext fallback forbidden)".into(),
+                ));
+            }
+            let uri: Uri = url
+                .parse()
+                .map_err(|e| TransportError::Config(format!("invalid hub.url: {e}")))?;
+            let domain = cfg
+                .server_name
+                .clone()
+                .or_else(|| uri.host().map(str::to_string))
+                .ok_or_else(|| TransportError::Config("missing TLS server_name/host".into()))?;
+
+            let mut tls = ClientTlsConfig::new().domain_name(domain);
+            if let Some(ca_path) = cfg.ca_cert.as_deref() {
+                let pem = fs::read(ca_path)?;
+                tls = tls.ca_certificate(Certificate::from_pem(pem));
+            } else {
+                tls = tls.with_enabled_roots();
+            }
+
+            let endpoint = Endpoint::from_shared(url)?
+                .tls_config(tls)?
+                .connect_timeout(Duration::from_secs(5))
+                .http2_keep_alive_interval(ka)
+                .keep_alive_timeout(ka_to)
+                .keep_alive_while_idle(true);
+            let channel = endpoint.connect().await?;
+            Ok(channel)
+        }
+        other => Err(TransportError::Config(format!(
+            "unsupported hub.transport '{other}'"
+        ))),
+    }
+}
 
 #[derive(Clone)]
 pub struct AgentGrpcClient {

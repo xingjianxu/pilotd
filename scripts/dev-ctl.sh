@@ -64,8 +64,12 @@ wait_for_status() {
   local svc="$1"
   local sf
   sf="$(status_file "$svc")"
+  local pf
+  pf="$(pid_file "$svc")"
+  local pid
+  pid="$(cat "$pf" 2>/dev/null || true)"
   for _ in $(seq 1 100); do
-    if ! is_running "$svc"; then
+    if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
       echo "error: pilotd-$svc exited before becoming ready; see $LOG_DIR/$svc.log" >&2
       return 1
     fi

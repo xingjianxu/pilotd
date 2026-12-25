@@ -1,0 +1,278 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use pilotd_proto::v1::{DataQuality, ModuleState};
+
+use crate::api::dto::{
+    MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto, OverviewSnapshotDto,
+    PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto,
+};
+use crate::ingest::IngestService;
+use crate::node::{NodeRecord, NodeRegistry};
+use crate::realtime::{RealtimePoint, RealtimeStore};
+use crate::storage::HubDb;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn quality_str(code: i32) -> String {
+    match DataQuality::try_from(code).unwrap_or(DataQuality::Unspecified) {
+        DataQuality::Ok => "ok",
+        DataQuality::NoData => "no_data",
+        DataQuality::Partial => "partial",
+        DataQuality::Estimated => "estimated",
+        DataQuality::Gap => "gap",
+        DataQuality::ClockAnomaly => "clock_anomaly",
+        DataQuality::CounterReset => "counter_reset",
+        DataQuality::Unspecified => "no_data",
+    }
+    .to_string()
+}
+
+fn module_state_str(code: i32) -> String {
+    match ModuleState::try_from(code).unwrap_or(ModuleState::Unspecified) {
+        ModuleState::Ok => "ok",
+        ModuleState::Disabled => "disabled",
+        ModuleState::Unauthorized => "unauthorized",
+        ModuleState::Unsupported => "unsupported",
+        ModuleState::PermissionDenied => "permission_denied",
+        ModuleState::Degraded => "degraded",
+        ModuleState::Error => "error",
+        ModuleState::Unspecified => "unspecified",
+    }
+    .to_string()
+}
+
+fn point_to_datum(pt: Option<&RealtimePoint>) -> MetricDatumDto {
+    match pt {
+        Some(p) => MetricDatumDto {
+            value: p.value,
+            quality: quality_str(p.quality),
+            collected_at_ms: Some(p.collected_at_ms),
+            provisional: p.provisional,
+        },
+        None => MetricDatumDto::no_data(),
+    }
+}
+
+fn parse_single_label(labels_json: &str, key: &str) -> Option<String> {
+    let map: BTreeMap<String, String> = serde_json::from_str(labels_json).ok()?;
+    map.get(key).cloned()
+}
+
+fn select_primary_iface(
+    latest: &BTreeMap<(String, String), RealtimePoint>,
+) -> Option<PrimaryInterfaceDto> {
+    let mut ifaces: BTreeSet<String> = BTreeSet::new();
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id.starts_with("net_if.") {
+            if let Some(name) = parse_single_label(labels_json, "iface") {
+                ifaces.insert(name);
+            }
+        }
+    }
+    if ifaces.is_empty() {
+        return None;
+    }
+
+    let mut candidates: Vec<(String, String, MetricDatumDto, MetricDatumDto, f64, bool)> =
+        Vec::new();
+    for iface in ifaces {
+        let lbl = format!("{{\"iface\":\"{iface}\"}}");
+        let oper = latest
+            .get(&("net_if.operstate".to_string(), lbl.clone()))
+            .and_then(|p| p.state_text.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let rx = point_to_datum(latest.get(&("net_if.rx_bytes_rate".to_string(), lbl.clone())));
+        let tx = point_to_datum(latest.get(&("net_if.tx_bytes_rate".to_string(), lbl)));
+        let total_rate = rx.value.unwrap_or(0.0) + tx.value.unwrap_or(0.0);
+        let is_lo = iface == "lo";
+        candidates.push((iface, oper, rx, tx, total_rate, is_lo));
+    }
+
+    // Prefer non-loopback, then operstate == "up", then highest total rate, then name.
+    candidates.sort_by(|a, b| {
+        a.5.cmp(&b.5)
+            .then_with(|| (b.1 == "up").cmp(&(a.1 == "up")))
+            .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    candidates
+        .into_iter()
+        .next()
+        .map(|(iface, operstate, rx, tx, _, _)| PrimaryInterfaceDto {
+            iface,
+            operstate,
+            rx_bytes_per_sec: rx,
+            tx_bytes_per_sec: tx,
+        })
+}
+
+fn to_series_points(pts: Vec<RealtimePoint>) -> Vec<SeriesPointDto> {
+    pts.into_iter()
+        .map(|p| SeriesPointDto {
+            ts_ms: p.collected_at_ms,
+            value: p.value,
+            quality: quality_str(p.quality),
+            provisional: p.provisional,
+        })
+        .collect()
+}
+
+pub fn build_storage_summary(db: &HubDb, ingest: &IngestService) -> StorageSummaryDto {
+    let h = ingest.health();
+    StorageSummaryDto {
+        storage_ok: h.storage_ok,
+        db_size_bytes: db.db_size_bytes(),
+        committed_batches: h.committed_batches,
+        committed_gaps: h.committed_gaps,
+        write_errors: h.write_errors,
+        pending_batches: h.pending_batches,
+        pending_bytes: h.pending_bytes,
+        last_write_error: h.last_write_error,
+    }
+}
+
+pub fn build_node_view(
+    record: &NodeRecord,
+    realtime: &RealtimeStore,
+    now: i64,
+) -> (NodeOverviewDto, NodeSeriesDto) {
+    let latest = realtime.latest_for_node(&record.node_id);
+
+    let cpu_lbl = r#"{"cpu":"total"}"#;
+    let empty_lbl = "{}";
+
+    let cpu_utilization =
+        point_to_datum(latest.get(&("sys.cpu.utilization".into(), cpu_lbl.into())));
+    let softirq_pct = point_to_datum(latest.get(&("sys.cpu.softirq_pct".into(), cpu_lbl.into())));
+    let mem_used_pct = point_to_datum(latest.get(&("sys.mem.used_pct".into(), empty_lbl.into())));
+    let mem_used_bytes =
+        point_to_datum(latest.get(&("sys.mem.used_bytes".into(), empty_lbl.into())));
+    let mem_total_bytes =
+        point_to_datum(latest.get(&("sys.mem.total_bytes".into(), empty_lbl.into())));
+    let load_1m = point_to_datum(latest.get(&("sys.load.1m".into(), empty_lbl.into())));
+    let primary_net_if = select_primary_iface(&latest);
+
+    let latest_sample_ts = latest
+        .values()
+        .map(|p| p.collected_at_ms)
+        .max()
+        .or(record.last_sample_at_ms);
+    let data_age_ms = latest_sample_ts.map(|ts| now.saturating_sub(ts).max(0));
+
+    let modules = if !record.modules.is_empty() {
+        record
+            .modules
+            .iter()
+            .map(|m| ModuleHealthDto {
+                module_id: m.module_id.clone(),
+                state: module_state_str(m.state),
+                active_interval_ms: m.active_interval_ms,
+                samples_emitted: m.samples_emitted,
+                errors: m.errors,
+                drops: m.drops,
+                reason: m.reason.clone(),
+            })
+            .collect()
+    } else {
+        record
+            .capabilities
+            .iter()
+            .map(|c| ModuleHealthDto {
+                module_id: c.module_id.clone(),
+                state: module_state_str(c.state),
+                active_interval_ms: c.min_interval_ms,
+                samples_emitted: 0,
+                errors: 0,
+                drops: 0,
+                reason: c.reason.clone(),
+            })
+            .collect()
+    };
+
+    let primary_iface_name = primary_net_if.as_ref().map(|p| p.iface.clone());
+    let (net_rx, net_tx) = if let Some(ref iface) = primary_iface_name {
+        let lbl = format!("{{\"iface\":\"{iface}\"}}");
+        (
+            to_series_points(realtime.series_points(&record.node_id, "net_if.rx_bytes_rate", &lbl)),
+            to_series_points(realtime.series_points(&record.node_id, "net_if.tx_bytes_rate", &lbl)),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let series = NodeSeriesDto {
+        node_id: record.node_id.clone(),
+        primary_iface: primary_iface_name,
+        cpu: to_series_points(realtime.series_points(
+            &record.node_id,
+            "sys.cpu.utilization",
+            cpu_lbl,
+        )),
+        softirq: to_series_points(realtime.series_points(
+            &record.node_id,
+            "sys.cpu.softirq_pct",
+            cpu_lbl,
+        )),
+        net_rx,
+        net_tx,
+    };
+
+    let overview = NodeOverviewDto {
+        node_id: record.node_id.clone(),
+        online: record.online,
+        hostname: record.hostname.clone(),
+        kernel_release: record.kernel_release.clone(),
+        arch: record.arch.clone(),
+        agent_version: record.agent_version.clone(),
+        connected_at_ms: record.connected_at_ms,
+        last_seen_ms: record.last_seen_ms,
+        last_sample_at_ms: latest_sample_ts,
+        data_age_ms,
+        acked_seq: record.acked_seq,
+        cpu_utilization,
+        softirq_pct,
+        mem_used_pct,
+        mem_used_bytes,
+        mem_total_bytes,
+        load_1m,
+        primary_net_if,
+        modules,
+    };
+
+    (overview, series)
+}
+
+pub fn build_overview_snapshot(
+    nodes: &NodeRegistry,
+    realtime: &RealtimeStore,
+    db: &HubDb,
+    ingest: &IngestService,
+    filter_nodes: &[String],
+) -> OverviewSnapshotDto {
+    let now = now_ms();
+    let mut node_list = Vec::new();
+    let mut series_list = Vec::new();
+
+    for rec in nodes.list() {
+        if !filter_nodes.is_empty() && !filter_nodes.contains(&rec.node_id) {
+            continue;
+        }
+        let (ov, ser) = build_node_view(&rec, realtime, now);
+        node_list.push(ov);
+        series_list.push(ser);
+    }
+
+    OverviewSnapshotDto {
+        server_time_ms: now,
+        nodes: node_list,
+        series: series_list,
+        storage: build_storage_summary(db, ingest),
+    }
+}

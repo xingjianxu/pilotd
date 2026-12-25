@@ -16,12 +16,14 @@ use pilotd_proto::v1::{ModuleState, ModuleStatus};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::watch;
-use tracing::{debug, info};
+use tokio_util::sync::CancellationToken;
+use tracing::info;
 
 use crate::collector::{Collector, NetIfCollector, SysCollector};
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
 use crate::source::SystemSources;
+use crate::transport::{TransportRunner, TransportStatus};
 use crate::version::BuildInfo;
 
 #[derive(Debug, Error)]
@@ -84,6 +86,8 @@ struct StatusSnapshot<'a> {
     profile: &'static str,
     cap_eff: String,
     listening_sockets: usize,
+    connected: bool,
+    acked_seq: u64,
     modules: Vec<ModuleStatusSummary>,
 }
 
@@ -173,6 +177,7 @@ fn write_status(
     build: &BuildInfo,
     cap_eff: &str,
     listening_sockets: usize,
+    transport: &TransportStatus,
     statuses: &[ModuleStatus],
 ) -> Result<(), AgentError> {
     if let Some(status_file) = cfg.runtime.status_file.as_deref() {
@@ -190,6 +195,8 @@ fn write_status(
             profile: cfg.profile_name(),
             cap_eff: cap_eff.to_string(),
             listening_sockets,
+            connected: transport.connected,
+            acked_seq: transport.acked_seq,
             modules: statuses.iter().map(ModuleStatusSummary::from).collect(),
         };
         write_atomic(status_file, serde_json::to_string(&snap)?.as_bytes(), 0o640)?;
@@ -222,11 +229,22 @@ pub async fn run_with_shutdown(
         ..SchedulerConfig::default()
     };
 
-    let (scheduler, mut sample_rx) = CollectorScheduler::start(
+    let (scheduler, sample_rx) = CollectorScheduler::start(
         build_default_collectors(&cfg),
         sources,
         sched_cfg,
         offline_snapshot.as_ref(),
+    );
+
+    let cancel = CancellationToken::new();
+    let capabilities = scheduler.capabilities();
+    let status_reader = scheduler.status_reader();
+    let transport = TransportRunner::start(
+        cfg.clone(),
+        capabilities,
+        status_reader,
+        sample_rx,
+        cancel.clone(),
     );
 
     if let Some(pid_file) = cfg.runtime.pid_file.as_deref() {
@@ -241,6 +259,7 @@ pub async fn run_with_shutdown(
         &build,
         &cap_eff,
         listening_sockets,
+        &transport.status(),
         &scheduler.module_statuses(),
     )?;
 
@@ -255,7 +274,7 @@ pub async fn run_with_shutdown(
         "pilotd-agent ready"
     );
 
-    let mut status_tick = tokio::time::interval(Duration::from_secs(2));
+    let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
@@ -265,35 +284,21 @@ pub async fn run_with_shutdown(
                     break;
                 }
             }
-            maybe_batch = sample_rx.recv() => {
-                if let Some(batch) = maybe_batch {
-                    debug!(
-                        module = %batch.module_id,
-                        samples = batch.samples.len(),
-                        collected_at_ms = batch.collected_at_ms,
-                        "collected metric batch"
-                    );
-                    let _ = write_status(
-                        &cfg,
-                        &build,
-                        &cap_eff,
-                        count_listening_sockets(),
-                        &scheduler.module_statuses(),
-                    );
-                }
-            }
             _ = status_tick.tick() => {
                 let _ = write_status(
                     &cfg,
                     &build,
                     &cap_eff,
                     count_listening_sockets(),
+                    &transport.status(),
                     &scheduler.module_statuses(),
                 );
             }
         }
     }
 
+    cancel.cancel();
+    transport.join().await;
     scheduler.shutdown().await;
 
     if let Some(status_file) = cfg.runtime.status_file.as_deref() {

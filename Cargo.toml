@@ -36,6 +36,7 @@ rand = "0.9"
 rcgen = "0.13"
 ring = "0.17"
 rusqlite = { version = "0.33", features = ["bundled"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
@@ -53,6 +54,7 @@ tonic-build = "0.13"
 tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+ts-rs = { version = "11", features = ["no-serde-warnings"] }
 zeroize = "1"
 
 [profile.release]

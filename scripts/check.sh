@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Standard validation entry (requires NO eBPF toolchain).
-# Validates default workspace members, pilotd-ebpf-common layout tests, deploy templates,
-# and verifies no build/generated artifacts leaked into the repository worktree.
+# Validates default workspace members, pilotd-ebpf-common layout tests, ts-rs DTO drift,
+# web typecheck/build into isolated build/web, deploy templates, and worktree hygiene.
 
 # shellcheck source=lib/env.sh
 source "$(dirname "$0")/lib/env.sh"
@@ -11,24 +11,29 @@ pilotd_require_protoc
 
 cd "$PILOTD_REPO_ROOT"
 
-echo "[check] 1/6 workspace metadata (--locked)"
+echo "[check] 1/7 workspace metadata (--locked)"
 cargo metadata --locked --format-version 1 > /dev/null
 
-echo "[check] 2/6 rustfmt"
+echo "[check] 2/7 rustfmt"
 cargo fmt --all -- --check
 
-echo "[check] 3/6 clippy (default members, -D warnings)"
+echo "[check] 3/7 clippy (default members, -D warnings)"
 cargo clippy --locked --all-targets -- -D warnings
 
-echo "[check] 4/6 clippy (pilotd-ebpf-common, -D warnings)"
+echo "[check] 4/7 clippy (pilotd-ebpf-common, -D warnings)"
 cargo clippy --locked -p pilotd-ebpf-common --all-targets -- -D warnings
 
-echo "[check] 5/6 unit & integration tests (default members + pilotd-ebpf-common)"
+echo "[check] 5/7 ts-rs DTO drift & web frontend build"
+"$PILOTD_REPO_ROOT/scripts/check-web-types.sh"
+export PILOTD_WEB_DIST="$PILOTD_BUILD_DIR/web"
+"$PILOTD_REPO_ROOT/scripts/build-web.sh"
+
+echo "[check] 6/7 unit & integration tests (default members + pilotd-ebpf-common)"
 cargo test --locked
 cargo test --locked -p pilotd-ebpf-common
 cargo build --locked --bins
 
-echo "[check] 6/6 deploy templates & worktree hygiene"
+echo "[check] 7/7 deploy templates & worktree hygiene"
 test -f deploy/sysusers.d/pilotd.conf
 test -f deploy/tmpfiles.d/pilotd.conf
 test -f deploy/systemd/pilotd-hub.service
@@ -70,6 +75,10 @@ fi
 
 if [[ -e "$PILOTD_REPO_ROOT/target" ]]; then
   echo "error: build artifacts leaked into $PILOTD_REPO_ROOT/target" >&2
+  exit 1
+fi
+if [[ -e "$PILOTD_REPO_ROOT/web/dist" ]]; then
+  echo "error: web build artifacts leaked into $PILOTD_REPO_ROOT/web/dist" >&2
   exit 1
 fi
 if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' ! -name 'validate.rs' | grep -q .; then

@@ -227,10 +227,13 @@ pub async fn start_server(
 
     let http_router = build_router(WebState {
         build,
+        db: db.clone(),
         sessions: sessions.clone(),
         rate_limiter,
         tokens: tokens.clone(),
         ingest: ingest.clone(),
+        realtime: realtime.clone(),
+        nodes: nodes.clone(),
         trusted_origins: cfg.auth.trusted_origins.clone(),
     });
     let grpc_svc = PilotdGrpcService::with_services(

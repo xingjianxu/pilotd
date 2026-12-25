@@ -1,0 +1,325 @@
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::auth::TokenMetadata;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LoginRequestDto {
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SessionResponseDto {
+    pub authenticated: bool,
+    pub csrf_token: String,
+    #[ts(type = "number")]
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TokenMetadataDto {
+    pub token_id: String,
+    pub node_id: String,
+    pub label: String,
+    pub fingerprint_prefix: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub revoked_at_ms: Option<i64>,
+    pub status: String,
+}
+
+impl From<TokenMetadata> for TokenMetadataDto {
+    fn from(m: TokenMetadata) -> Self {
+        Self {
+            token_id: m.token_id,
+            node_id: m.node_id,
+            label: m.label,
+            fingerprint_prefix: m.fingerprint_prefix,
+            created_at_ms: m.created_at_ms,
+            expires_at_ms: m.expires_at_ms,
+            revoked_at_ms: m.revoked_at_ms,
+            status: m.status.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TokenListResponseDto {
+    pub tokens: Vec<TokenMetadataDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct IssueTokenRequestDto {
+    pub node_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub ttl_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct IssuedTokenResponseDto {
+    pub token: String,
+    pub token_id: String,
+    pub node_id: String,
+    pub label: String,
+    pub fingerprint_prefix: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub revoked_at_ms: Option<i64>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RotateTokenRequestDto {
+    #[serde(default = "default_grace_ttl")]
+    #[ts(type = "number")]
+    pub grace_ttl_secs: u64,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+fn default_grace_ttl() -> u64 {
+    300
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RotateTokenResponseDto {
+    pub token: String,
+    pub token_id: String,
+    pub node_id: String,
+    pub label: String,
+    pub fingerprint_prefix: String,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub expires_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub revoked_at_ms: Option<i64>,
+    pub status: String,
+    pub rotated_from: String,
+    #[ts(type = "number")]
+    pub old_expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RevokeTokenResponseDto {
+    pub token_id: String,
+    #[ts(type = "number")]
+    pub revoked_at_ms: i64,
+    #[ts(type = "number")]
+    pub closed_streams: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MetricDatumDto {
+    pub value: Option<f64>,
+    pub quality: String,
+    #[ts(type = "number | null")]
+    pub collected_at_ms: Option<i64>,
+    pub provisional: bool,
+}
+
+impl MetricDatumDto {
+    pub fn no_data() -> Self {
+        Self {
+            value: None,
+            quality: "no_data".to_string(),
+            collected_at_ms: None,
+            provisional: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PrimaryInterfaceDto {
+    pub iface: String,
+    pub operstate: String,
+    pub rx_bytes_per_sec: MetricDatumDto,
+    pub tx_bytes_per_sec: MetricDatumDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ModuleHealthDto {
+    pub module_id: String,
+    pub state: String,
+    pub active_interval_ms: u32,
+    #[ts(type = "number")]
+    pub samples_emitted: u64,
+    #[ts(type = "number")]
+    pub errors: u64,
+    #[ts(type = "number")]
+    pub drops: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeOverviewDto {
+    pub node_id: String,
+    pub online: bool,
+    pub hostname: String,
+    pub kernel_release: String,
+    pub arch: String,
+    pub agent_version: String,
+    #[ts(type = "number")]
+    pub connected_at_ms: i64,
+    #[ts(type = "number")]
+    pub last_seen_ms: i64,
+    #[ts(type = "number | null")]
+    pub last_sample_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub data_age_ms: Option<i64>,
+    #[ts(type = "number")]
+    pub acked_seq: u64,
+    pub cpu_utilization: MetricDatumDto,
+    pub softirq_pct: MetricDatumDto,
+    pub mem_used_pct: MetricDatumDto,
+    pub mem_used_bytes: MetricDatumDto,
+    pub mem_total_bytes: MetricDatumDto,
+    pub load_1m: MetricDatumDto,
+    pub primary_net_if: Option<PrimaryInterfaceDto>,
+    pub modules: Vec<ModuleHealthDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SeriesPointDto {
+    #[ts(type = "number")]
+    pub ts_ms: i64,
+    pub value: Option<f64>,
+    pub quality: String,
+    pub provisional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeSeriesDto {
+    pub node_id: String,
+    pub primary_iface: Option<String>,
+    pub cpu: Vec<SeriesPointDto>,
+    pub softirq: Vec<SeriesPointDto>,
+    pub net_rx: Vec<SeriesPointDto>,
+    pub net_tx: Vec<SeriesPointDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct StorageSummaryDto {
+    pub storage_ok: bool,
+    #[ts(type = "number")]
+    pub db_size_bytes: u64,
+    #[ts(type = "number")]
+    pub committed_batches: u64,
+    #[ts(type = "number")]
+    pub committed_gaps: u64,
+    #[ts(type = "number")]
+    pub write_errors: u64,
+    #[ts(type = "number")]
+    pub pending_batches: usize,
+    #[ts(type = "number")]
+    pub pending_bytes: usize,
+    pub last_write_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct OverviewSnapshotDto {
+    #[ts(type = "number")]
+    pub server_time_ms: i64,
+    pub nodes: Vec<NodeOverviewDto>,
+    pub series: Vec<NodeSeriesDto>,
+    pub storage: StorageSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WsClientMessage {
+    Subscribe {
+        #[serde(default)]
+        node_ids: Vec<String>,
+        #[serde(default)]
+        modules: Vec<String>,
+    },
+    Ping {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WsServerMessage {
+    Snapshot {
+        snapshot: OverviewSnapshotDto,
+    },
+    Delta {
+        #[ts(type = "number")]
+        server_time_ms: i64,
+        node: Box<NodeOverviewDto>,
+        points: NodeSeriesDto,
+        storage: StorageSummaryDto,
+    },
+    Pong {
+        id: String,
+        #[ts(type = "number")]
+        server_time_ms: i64,
+    },
+    Error {
+        message: String,
+    },
+}
+
+pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if out_dir.exists() {
+        for entry in fs::read_dir(out_dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("ts") {
+                fs::remove_file(path)?;
+            }
+        }
+    } else {
+        fs::create_dir_all(out_dir)?;
+    }
+
+    LoginRequestDto::export_all_to(out_dir)?;
+    SessionResponseDto::export_all_to(out_dir)?;
+    TokenMetadataDto::export_all_to(out_dir)?;
+    TokenListResponseDto::export_all_to(out_dir)?;
+    IssueTokenRequestDto::export_all_to(out_dir)?;
+    IssuedTokenResponseDto::export_all_to(out_dir)?;
+    RotateTokenRequestDto::export_all_to(out_dir)?;
+    RotateTokenResponseDto::export_all_to(out_dir)?;
+    RevokeTokenResponseDto::export_all_to(out_dir)?;
+    MetricDatumDto::export_all_to(out_dir)?;
+    PrimaryInterfaceDto::export_all_to(out_dir)?;
+    ModuleHealthDto::export_all_to(out_dir)?;
+    NodeOverviewDto::export_all_to(out_dir)?;
+    SeriesPointDto::export_all_to(out_dir)?;
+    NodeSeriesDto::export_all_to(out_dir)?;
+    StorageSummaryDto::export_all_to(out_dir)?;
+    OverviewSnapshotDto::export_all_to(out_dir)?;
+    WsClientMessage::export_all_to(out_dir)?;
+    WsServerMessage::export_all_to(out_dir)?;
+
+    let mut names: Vec<String> = fs::read_dir(out_dir)?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".ts") && n != "index.ts")
+        .map(|n| n.trim_end_matches(".ts").to_string())
+        .collect();
+    names.sort();
+
+    let mut index = String::from(
+        "// This file was generated by pilotd-hub ts-rs exporter. Do not edit manually.\n",
+    );
+    for name in names {
+        index.push_str(&format!("export type {{ {name} }} from \"./{name}\";\n"));
+    }
+    fs::write(out_dir.join("index.ts"), index)?;
+    Ok(())
+}

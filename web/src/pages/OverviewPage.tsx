@@ -289,7 +289,7 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
   );
 
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
       <Card>
         <div className="section-header">
           <h2 className="section-title">多节点对比总览</h2>

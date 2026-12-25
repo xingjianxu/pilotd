@@ -171,3 +171,15 @@ body {
   display: grid;
   gap: 2px;
 }
+
+.mt-card {
+  min-width: 0;
+}
+
+.mt-table-placeholder > .mt-table-cell:has(> .mt-table-expanded-row-fixed) {
+  padding: 0;
+}
+
+.mt-table-placeholder > .mt-table-cell > .mt-table-expanded-row-fixed {
+  padding: var(--mt-table-cell-padding);
+}

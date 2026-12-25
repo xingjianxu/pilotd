@@ -1,3 +1,4 @@
+pub mod domain_hourly;
 pub mod lan_client_hourly;
 pub mod rollup;
 
@@ -23,6 +24,7 @@ const MIGRATION_0004_DOWNSAMPLING_TIERS: &str =
     include_str!("../../migrations/0004_downsampling_tiers.sql");
 const MIGRATION_0005_LAN_CLIENT_HOURLY: &str =
     include_str!("../../migrations/0005_lan_client_hourly.sql");
+const MIGRATION_0006_DOMAIN_HOURLY: &str = include_str!("../../migrations/0006_domain_hourly.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -264,6 +266,34 @@ impl HubDb {
         sessions: &[SessionCommitUpdate],
         prune_before_ms: Option<i64>,
     ) -> Result<usize, StorageError> {
+        let empty_domains = BTreeMap::new();
+        self.commit_ingest_batch_with_all_hourly(
+            buckets,
+            lan_client_deltas,
+            lan_client_max_dims_per_node_hour,
+            &empty_domains,
+            domain_hourly::DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
+            gaps,
+            sessions,
+            prune_before_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_ingest_batch_with_all_hourly(
+        &self,
+        buckets: &BTreeMap<BucketKey, BucketDelta>,
+        lan_client_deltas: &BTreeMap<
+            lan_client_hourly::LanClientHourlyKey,
+            lan_client_hourly::LanClientHourlyDelta,
+        >,
+        lan_client_max_dims_per_node_hour: usize,
+        domain_deltas: &BTreeMap<domain_hourly::DomainHourlyKey, domain_hourly::DomainHourlyDelta>,
+        domain_max_dims_per_node_hour: usize,
+        gaps: &[GapRecord],
+        sessions: &[SessionCommitUpdate],
+        prune_before_ms: Option<i64>,
+    ) -> Result<usize, StorageError> {
         self.with_conn(|conn| {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
@@ -285,6 +315,12 @@ impl HubDb {
                 &tx,
                 lan_client_deltas,
                 lan_client_max_dims_per_node_hour,
+            )?;
+
+            domain_hourly::upsert_domain_hourly_tx(
+                &tx,
+                domain_deltas,
+                domain_max_dims_per_node_hour,
             )?;
 
             for gap in gaps {
@@ -844,6 +880,7 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
         ("0003_node_configs", MIGRATION_0003_NODE_CONFIGS),
         ("0004_downsampling_tiers", MIGRATION_0004_DOWNSAMPLING_TIERS),
         ("0005_lan_client_hourly", MIGRATION_0005_LAN_CLIENT_HOURLY),
+        ("0006_domain_hourly", MIGRATION_0006_DOMAIN_HOURLY),
     ];
     for (version, sql) in migrations {
         let applied: bool = conn.query_row(

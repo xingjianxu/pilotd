@@ -485,6 +485,94 @@ pub struct NodeLanClientsHistoryResponseDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DomainRankDto {
+    pub scope: String,
+    pub observation_point: String,
+    pub source: String,
+    pub domain: String,
+    pub evidence: String,
+    pub metering_coverage: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number")]
+    pub sample_count: u64,
+    #[ts(type = "number")]
+    pub covered_duration_ms: u64,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+    pub is_estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DomainObsCoverageDto {
+    pub scope: String,
+    pub observation_point: String,
+    pub source: String,
+    #[ts(type = "number")]
+    pub observed_bytes: u64,
+    #[ts(type = "number")]
+    pub attributed_bytes: u64,
+    #[ts(type = "number")]
+    pub other_bytes: u64,
+    #[ts(type = "number")]
+    pub unknown_bytes: u64,
+    pub attribution_coverage_ratio: Option<f64>,
+    pub metering_coverage: String,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+    pub estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DomainHourlyBucketDto {
+    #[ts(type = "number")]
+    pub bucket_start_ms: i64,
+    pub scope: String,
+    pub observation_point: String,
+    #[ts(type = "number")]
+    pub observed_bytes: u64,
+    #[ts(type = "number")]
+    pub attributed_bytes: u64,
+    #[ts(type = "number")]
+    pub other_bytes: u64,
+    #[ts(type = "number")]
+    pub unknown_bytes: u64,
+    pub attribution_coverage_ratio: Option<f64>,
+    pub metering_coverage: String,
+    #[ts(type = "number")]
+    pub quality_flags: u32,
+    pub estimated: bool,
+    #[ts(type = "number")]
+    pub merged_rows: u64,
+    #[ts(type = "number")]
+    pub merged_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeDomainsHistoryResponseDto {
+    pub node_id: String,
+    #[ts(type = "number")]
+    pub window_start_ms: i64,
+    #[ts(type = "number")]
+    pub window_end_ms: i64,
+    pub retention_days: u32,
+    pub truncated: bool,
+    pub estimated: bool,
+    #[ts(type = "number")]
+    pub merged_rows: u64,
+    #[ts(type = "number")]
+    pub merged_bytes: u64,
+    #[ts(type = "number")]
+    pub total_domains: u64,
+    #[ts(type = "number")]
+    pub returned_domains: u64,
+    pub source_note: String,
+    pub domains: Vec<DomainRankDto>,
+    pub coverage_by_obs: Vec<DomainObsCoverageDto>,
+    pub hourly: Vec<DomainHourlyBucketDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ConntrackSummaryDto {
     pub node_id: String,
     pub count: MetricDatumDto,
@@ -849,6 +937,10 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     LanClientPolicyRankDto::export_all_to(out_dir)?;
     LanClientHourlyBucketDto::export_all_to(out_dir)?;
     NodeLanClientsHistoryResponseDto::export_all_to(out_dir)?;
+    DomainRankDto::export_all_to(out_dir)?;
+    DomainObsCoverageDto::export_all_to(out_dir)?;
+    DomainHourlyBucketDto::export_all_to(out_dir)?;
+    NodeDomainsHistoryResponseDto::export_all_to(out_dir)?;
     ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;

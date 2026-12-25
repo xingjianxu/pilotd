@@ -22,10 +22,11 @@ use tracing::{info, warn};
 
 use crate::api::assets::serve_embedded_path;
 use crate::api::dto::{
-    BufferStatsDto, HistoryPointDto, HistoryQueryResponseDto, HistorySeriesDto,
-    IssueTokenRequestDto, IssuedTokenResponseDto, LanClientHourlyBucketDto, LanClientHourlyRankDto,
-    LanClientPolicyRankDto, LoginRequestDto, ModuleCapabilityDto, ModuleConfigDto, ModuleHealthDto,
-    NodeConfigDetailDto, NodeConfigsListResponseDto, NodeIngestStatsDto,
+    BufferStatsDto, DomainHourlyBucketDto, DomainObsCoverageDto, DomainRankDto, HistoryPointDto,
+    HistoryQueryResponseDto, HistorySeriesDto, IssueTokenRequestDto, IssuedTokenResponseDto,
+    LanClientHourlyBucketDto, LanClientHourlyRankDto, LanClientPolicyRankDto, LoginRequestDto,
+    ModuleCapabilityDto, ModuleConfigDto, ModuleHealthDto, NodeConfigDetailDto,
+    NodeConfigsListResponseDto, NodeDomainsHistoryResponseDto, NodeIngestStatsDto,
     NodeLanClientsHistoryResponseDto, RevokeTokenResponseDto, RotateTokenRequestDto,
     RotateTokenResponseDto, SequenceGapDto, SessionResponseDto, TokenListResponseDto,
     TokenMetadataDto, UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
@@ -116,6 +117,14 @@ struct NodeLanClientsHistoryQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+struct NodeDomainsHistoryQuery {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    obs: Option<String>,
+    limit: Option<usize>,
+}
+
 const MAX_HISTORY_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 const MAX_HISTORY_METRICS: usize = 16;
 const DEFAULT_HISTORY_MAX_POINTS: usize = 300;
@@ -170,6 +179,10 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/lan_clients/history",
             get(get_node_lan_clients_history),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/domains/history",
+            get(get_node_domains_history),
         )
         .route(
             "/api/v1/nodes/{node_id}/series",
@@ -1007,6 +1020,107 @@ async fn get_node_lan_clients_history(
                         total_bytes: h.total_bytes,
                         covered_duration_ms: h.covered_duration_ms,
                         quality_flags: h.quality_flags,
+                        merged_rows: h.merged_rows,
+                        merged_bytes: h.merged_bytes,
+                    })
+                    .collect(),
+            };
+            (StatusCode::OK, Json(dto)).into_response()
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn get_node_domains_history(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeDomainsHistoryQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let now = now_ms();
+    let end_ms = query.end_ms.unwrap_or(now);
+    let start_ms = query
+        .start_ms
+        .unwrap_or_else(|| end_ms.saturating_sub(crate::storage::domain_hourly::RETENTION_30D_MS));
+    if end_ms < start_ms {
+        return json_error(StatusCode::BAD_REQUEST, "end_ms must be >= start_ms");
+    }
+    let limit = query
+        .limit
+        .unwrap_or(crate::storage::domain_hourly::DEFAULT_DOMAIN_LIMIT);
+    match crate::storage::domain_hourly::query_domain_history(
+        &state.db,
+        &node_id,
+        start_ms,
+        end_ms,
+        query.obs.as_deref(),
+        limit,
+    ) {
+        Ok(res) => {
+            let dto = NodeDomainsHistoryResponseDto {
+                node_id: res.node_id,
+                window_start_ms: res.window_start_ms,
+                window_end_ms: res.window_end_ms,
+                retention_days: res.retention_days,
+                truncated: res.truncated,
+                estimated: res.estimated,
+                merged_rows: res.merged_rows,
+                merged_bytes: res.merged_bytes,
+                total_domains: res.total_domains,
+                returned_domains: res.returned_domains,
+                source_note: "仅基于已授权 eBPF 观测增量（保留 30 天）；归属覆盖率以同观测点同时间段已观测字节为分母（已识别含 other，unknown 单列，零分母为 null）；周期 Top-N 归并标为估算。".to_string(),
+                domains: res
+                    .domains
+                    .into_iter()
+                    .map(|d| DomainRankDto {
+                        scope: d.scope,
+                        observation_point: d.observation_point,
+                        source: d.source,
+                        domain: d.domain,
+                        evidence: d.evidence,
+                        metering_coverage: d.metering_coverage,
+                        bytes: d.bytes,
+                        sample_count: d.sample_count,
+                        covered_duration_ms: d.covered_duration_ms,
+                        quality_flags: d.quality_flags,
+                        is_estimated: d.is_estimated,
+                    })
+                    .collect(),
+                coverage_by_obs: res
+                    .coverage_by_obs
+                    .into_iter()
+                    .map(|c| DomainObsCoverageDto {
+                        scope: c.scope,
+                        observation_point: c.observation_point,
+                        source: c.source,
+                        observed_bytes: c.observed_bytes,
+                        attributed_bytes: c.attributed_bytes,
+                        other_bytes: c.other_bytes,
+                        unknown_bytes: c.unknown_bytes,
+                        attribution_coverage_ratio: c.attribution_coverage_ratio,
+                        metering_coverage: c.metering_coverage,
+                        quality_flags: c.quality_flags,
+                        estimated: c.estimated,
+                    })
+                    .collect(),
+                hourly: res
+                    .hourly
+                    .into_iter()
+                    .map(|h| DomainHourlyBucketDto {
+                        bucket_start_ms: h.bucket_start_ms,
+                        scope: h.scope,
+                        observation_point: h.observation_point,
+                        observed_bytes: h.observed_bytes,
+                        attributed_bytes: h.attributed_bytes,
+                        other_bytes: h.other_bytes,
+                        unknown_bytes: h.unknown_bytes,
+                        attribution_coverage_ratio: h.attribution_coverage_ratio,
+                        metering_coverage: h.metering_coverage,
+                        quality_flags: h.quality_flags,
+                        estimated: h.estimated,
                         merged_rows: h.merged_rows,
                         merged_bytes: h.merged_bytes,
                     })

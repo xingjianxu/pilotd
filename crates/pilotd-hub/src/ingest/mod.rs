@@ -18,6 +18,9 @@ use tracing::{debug, warn};
 use crate::ingest::aggregate::{aggregate_sample, BucketDelta, BucketKey};
 use crate::node::NodeRegistry;
 use crate::realtime::RealtimeStore;
+use crate::storage::domain_hourly::{
+    aggregate_domain_sample, DomainHourlyDelta, DomainHourlyKey, DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
+};
 use crate::storage::lan_client_hourly::{
     aggregate_lan_client_sample, LanClientHourlyDelta, LanClientHourlyKey,
     DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
@@ -59,6 +62,7 @@ pub struct IngestConfig {
     pub retention_ms: i64,
     pub max_future_skew_ms: i64,
     pub lan_client_max_dims_per_node_hour: usize,
+    pub domain_max_dims_per_node_hour: usize,
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -73,6 +77,7 @@ impl Default for IngestConfig {
             retention_ms: DEFAULT_RETENTION_MS,
             max_future_skew_ms: DEFAULT_MAX_FUTURE_SKEW_MS,
             lan_client_max_dims_per_node_hour: DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
+            domain_max_dims_per_node_hour: DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
             clock: Arc::new(system_now_ms),
         }
     }
@@ -746,6 +751,7 @@ impl IngestService {
         let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
         let mut lan_client_deltas: BTreeMap<LanClientHourlyKey, LanClientHourlyDelta> =
             BTreeMap::new();
+        let mut domain_deltas: BTreeMap<DomainHourlyKey, DomainHourlyDelta> = BTreeMap::new();
         let mut gaps: Vec<GapRecord> = Vec::new();
         let mut sess_updates: HashMap<SessionKey, SessionCommitUpdate> = HashMap::new();
         let mut latest_sample_by_node: HashMap<String, i64> = HashMap::new();
@@ -795,6 +801,7 @@ impl IngestService {
                             &item.session.node_id,
                             s,
                         );
+                        aggregate_domain_sample(&mut domain_deltas, &item.session.node_id, s);
                         latest_sample_by_node
                             .entry(item.session.node_id.clone())
                             .and_modify(|ts| *ts = (*ts).max(s.collected_at_ms))
@@ -824,12 +831,15 @@ impl IngestService {
         let db = self.db.clone();
         let prune_cutoff = Some(retention_cutoff);
         let lan_max_dims = self.cfg.lan_client_max_dims_per_node_hour;
+        let domain_max_dims = self.cfg.domain_max_dims_per_node_hour;
 
         let commit_res = tokio::task::spawn_blocking(move || {
-            let pruned = db.commit_ingest_batch_with_hourly(
+            let pruned = db.commit_ingest_batch_with_all_hourly(
                 &buckets,
                 &lan_client_deltas,
                 lan_max_dims,
+                &domain_deltas,
+                domain_max_dims,
                 &gaps,
                 &updates_vec,
                 prune_cutoff,

@@ -37,6 +37,7 @@
 | IPv4 UDP（NAT 前） | `lan_ingress` | **`10.202.1.2`** → `192.0.2.2` | `0x0` | 10 / **10,420 B** | 字节精确匹配；保留真实终端内网 IP；位于 netfilter prerouting 前故无 `fwmark` |
 | IPv4 UDP（NAT 后） | `wan_egress` | **`192.0.2.1`** → `192.0.2.2` | **`0x1234`** | 10 / **10,420 B** | 字节精确匹配；源 IP 已被 SNAT 改写；可见 `fwmark=0x1234`，**不可见 `ctmark=0x5678`** |
 | IPv6 UDP | `lan_ingress` | `fd00:202:1::2` → `fd00:202:2::2` | `0x0` | 10 / **10,620 B** | 字节精确匹配；完整保留 IPv6 源/目的地址 |
+| IPv6 UDP | `wan_egress` | `fd00:202:1::2` → `fd00:202:2::2` | **`0x1234`** | 10 / **10,620 B** | 字节精确匹配；可见 `fwmark=0x1234` |
 | IPv4 ICMP（ping） | `lan_ingress` / `wan_egress` | `10.202.1.2` / `192.0.2.1` → `192.0.2.2` | `0x0` / `0x1234` | 20 / 1,960 B | 同一转发包在 LAN 与 WAN 双端重复出现，**严禁跨设备叠加** |
 
 **观测点边界结论**：
@@ -48,13 +49,13 @@
 
 启用 `nftables` 软件 `flowtable`（`devices = { veth-lan, veth-wan }`，`meta l4proto tcp flow add @ft`），从 LAN 向 WAN 发送 **1,024,000 B** TCP 净荷：
 
-| 观测点 | `skb->mark` | 包数 | TC 计入字节 | 相对 TCP 净荷 | 关键发现 |
+| 观测点 | `skb->mark` | 包数 | TC 计入字节 | 占比说明 | 关键发现 |
 | --- | --- | ---: | ---: | ---: | --- |
-| `lan_ingress` | `0x0` | 592 | **1,063,080 B** | +3.82%（L2/L3/L4 头开销） | 软件卸载下字节覆盖完整 |
-| `wan_egress` | **`0x1234`** | **2** | **140 B** | 仅 0.013% | 仅建连前 2 包经过 `nft` mangle |
-| `wan_egress` | **`0x0`** | **590** | **1,062,940 B** | 99.987% | **软件 `flowtable` 绕过 mangle，导致 `fwmark` 丢失！** |
+| `lan_ingress` | `0x0` | 592 | **1,063,080 B** | 相对净荷 +3.82% | 软件卸载下字节覆盖完整（GSO 超包平均 1,796 B/包） |
+| `wan_egress` | **`0x1234`** | **2** | **140 B** | 占出向 TC 0.013% | 仅建连前 2 包经过 `nft` mangle |
+| `wan_egress` | **`0x0`** | **590** | **1,062,940 B** | 占出向 TC 99.987% | **软件 `flowtable` 绕过 mangle，导致 `fwmark` 丢失！** |
 
-- **实例级安全卸载**：加载前在 `veth-lan ingress` 预置第三方过滤器 `pref 500 matchall action ok`，Aya 句柄 `drop` 后 `tc filter show dev veth-lan ingress` 与挂载前**逐字符完全一致**（仅清理本实例挂载）。
+- **实例级安全卸载**：加载前在 `veth-lan ingress` 预置第三方过滤器 `pref 500 matchall action ok`，`drop(bpf)` 后 `tc filter show dev veth-lan ingress` 与挂载前**逐字符完全一致**（仅清理本实例挂载）。注意 Linux 7.3.0 上 `aya 0.13.1` 默认走 **TCX `bpf_link`**（`>= 6.6`），而非传统 netlink `clsact` 过滤器；`< 6.6` 兼容卸载路径及 `bpftool net show` 直接核验 TCX 挂载/卸载列表将在阶段 3 补充。
 - **内存与延迟**：
   - `FlowKey` = 40 B，`FlowStats` = 16 B/CPU，`MAX_FLOW_KEYS` = 4,096。
   - **Per-CPU Map 估算内存**：128 CPU 宿主为 **`8.28 MiB`**（`4096 × (40 + 16×128 + 32) = 8,683,520 B`）；同配置在 4 CPU 软路由上仅 **`544 KiB`**（必须按 `possible_cpus` 核算预算）。

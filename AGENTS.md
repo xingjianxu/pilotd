@@ -52,4 +52,11 @@
 - 开发环境部署到 `/data/pilotd/dev/runtime/`。架构设计第 9 节和 `deploy/` 模板中的系统路径用于 Linux 系统部署。开发部署根据上述运行目录配置路径，Hub 和 Agent 的状态及访问权限保持隔离。
 - 串行更新共享开发环境。部署前核实目标包含本次合并，部署后核对实际运行版本、服务健康和任务相关的只读结果。若已运行包含本次改动的更新版本，直接验证该版本，避免回退。
 - **暂不部署生产环境。** 开发和生产环境均只保留当前部署版本，更新成功后清理被替换的程序和部署包，不维护历史发布目录。此规则不涉及 Git 历史、配置、凭据、数据库或监控历史数据。
-- 当前仓库尚无可执行的构建、检查和部署入口。引入这些入口时同步在本指南补充实际命令、运行版本查询和恢复方法。缺少必要入口时在 Issue 记录未完成的验收项，不将计划中的命令当作实测结果。
+- 当前已提供的构建、检查、测试与开发部署入口如下（均自动把 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR` 指向 `/data/pilotd/dev/`，并自动探测 `PROTOC`）：
+  - 常规构建（默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub`，无需 eBPF 工具链）：`./scripts/build.sh --release`（调试构建加 `--debug`，拷贝二进制加 `--out-bin-dir <dir>`）。
+  - 可选 eBPF 独立构建（需 nightly、`rust-src` 与 `bpf-linker`）：`./scripts/build-ebpf.sh`。
+  - 标准检查（元数据锁校验、`rustfmt`、`clippy -D warnings`、单元/集成测试、`deploy/` 模板与配置校验、工作树卫生检查）：`./scripts/check.sh`。
+  - 跨组件端到端测试：`./scripts/test-e2e.sh`。
+  - 开发环境串行部署（含 `deploy.lock` 互斥、防回退检查、预检、原子替换、失败自动回滚及清理旧二进制）：`./scripts/deploy-dev.sh`（隔离测试可加 `--runtime-dir <dir>`，确需覆盖非后代提交加 `--allow-replace`）。
+  - 独立启停、运行版本与健康查询：`./scripts/dev-ctl.sh {start|stop|restart} [hub|agent|all]`、`./scripts/dev-ctl.sh status`、`./scripts/dev-ctl.sh version`、`./scripts/dev-ctl.sh health`。
+  - 部署失败恢复：脚本自动回滚并保留 `etc/`、`data/`、证书与 Token；若进程异常退出，可检查 `/data/pilotd/dev/runtime/logs/{hub,agent}.log`，确认问题后重新执行 `./scripts/dev-ctl.sh restart all` 或重新运行 `./scripts/deploy-dev.sh`。

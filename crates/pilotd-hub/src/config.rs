@@ -1,0 +1,286 @@
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("failed to parse config TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("invalid config: {0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubConfig {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default)]
+    pub uds_path: Option<PathBuf>,
+    #[serde(default = "default_uds_mode")]
+    pub uds_mode: String,
+    #[serde(default)]
+    pub tls_cert: PathBuf,
+    #[serde(default)]
+    pub tls_key: PathBuf,
+    #[serde(default = "default_keepalive_secs")]
+    pub http2_keepalive_secs: u64,
+    #[serde(default = "default_keepalive_timeout_secs")]
+    pub http2_keepalive_timeout_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen: default_listen(),
+            uds_path: None,
+            uds_mode: default_uds_mode(),
+            tls_cert: PathBuf::new(),
+            tls_key: PathBuf::new(),
+            http2_keepalive_secs: default_keepalive_secs(),
+            http2_keepalive_timeout_secs: default_keepalive_timeout_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageConfig {
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+    #[serde(default)]
+    pub db_path: Option<PathBuf>,
+    #[serde(default = "default_sync_mode")]
+    pub sqlite_synchronous: String,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: default_data_dir(),
+            db_path: None,
+            sqlite_synchronous: default_sync_mode(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthConfig {
+    #[serde(default = "default_session_ttl_secs")]
+    pub session_ttl_secs: u64,
+    #[serde(default = "default_login_rate_limit")]
+    pub login_rate_limit_per_min: u32,
+    #[serde(default)]
+    pub trusted_origins: Vec<String>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            session_ttl_secs: default_session_ttl_secs(),
+            login_rate_limit_per_min: default_login_rate_limit(),
+            trusted_origins: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfig {
+    #[serde(default)]
+    pub status_file: Option<PathBuf>,
+    #[serde(default)]
+    pub pid_file: Option<PathBuf>,
+}
+
+fn default_listen() -> String {
+    "0.0.0.0:8443".to_string()
+}
+fn default_uds_mode() -> String {
+    "0660".to_string()
+}
+fn default_keepalive_secs() -> u64 {
+    20
+}
+fn default_keepalive_timeout_secs() -> u64 {
+    45
+}
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("/var/lib/pilotd/hub")
+}
+fn default_sync_mode() -> String {
+    "NORMAL".to_string()
+}
+fn default_session_ttl_secs() -> u64 {
+    28_800
+}
+fn default_login_rate_limit() -> u32 {
+    10
+}
+
+impl HubConfig {
+    pub fn load(path: &Path, syntax_only: bool) -> Result<Self, ConfigError> {
+        let raw = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let cfg: Self = toml::from_str(&raw)?;
+        cfg.validate(syntax_only)?;
+        Ok(cfg)
+    }
+
+    pub fn listen_addr(&self) -> Result<SocketAddr, ConfigError> {
+        self.server.listen.parse::<SocketAddr>().map_err(|e| {
+            ConfigError::Invalid(format!("server.listen '{}': {e}", self.server.listen))
+        })
+    }
+
+    pub fn uds_mode_octal(&self) -> Result<u32, ConfigError> {
+        let s = self.server.uds_mode.trim();
+        let mode = u32::from_str_radix(s, 8).map_err(|_| {
+            ConfigError::Invalid(format!("server.uds_mode '{s}' is not valid octal"))
+        })?;
+        if mode > 0o777 {
+            return Err(ConfigError::Invalid(format!(
+                "server.uds_mode '{s}' exceeds 0777"
+            )));
+        }
+        Ok(mode)
+    }
+
+    pub fn effective_db_path(&self) -> PathBuf {
+        self.storage
+            .db_path
+            .clone()
+            .unwrap_or_else(|| self.storage.data_dir.join("pilotd.db"))
+    }
+
+    pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        self.listen_addr()?;
+        self.uds_mode_octal()?;
+
+        if self.server.tls_cert.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid(
+                "server.tls_cert must be non-empty (plaintext HTTP fallback is forbidden)".into(),
+            ));
+        }
+        if self.server.tls_key.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid(
+                "server.tls_key must be non-empty (plaintext HTTP fallback is forbidden)".into(),
+            ));
+        }
+        if !syntax_only {
+            if !self.server.tls_cert.is_file() {
+                return Err(ConfigError::Invalid(format!(
+                    "server.tls_cert does not exist: {}",
+                    self.server.tls_cert.display()
+                )));
+            }
+            if !self.server.tls_key.is_file() {
+                return Err(ConfigError::Invalid(format!(
+                    "server.tls_key does not exist: {}",
+                    self.server.tls_key.display()
+                )));
+            }
+        }
+        if self.storage.data_dir.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid(
+                "storage.data_dir must be non-empty".into(),
+            ));
+        }
+        match self.storage.sqlite_synchronous.as_str() {
+            "NORMAL" | "FULL" => {}
+            other => {
+                return Err(ConfigError::Invalid(format!(
+                    "storage.sqlite_synchronous must be NORMAL or FULL, got '{other}'"
+                )));
+            }
+        }
+        if self.server.http2_keepalive_secs == 0 || self.server.http2_keepalive_timeout_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "server HTTP/2 keepalive values must be > 0".into(),
+            ));
+        }
+        if self.auth.session_ttl_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "auth.session_ttl_secs must be > 0".into(),
+            ));
+        }
+        if self.auth.login_rate_limit_per_min == 0 {
+            return Err(ConfigError::Invalid(
+                "auth.login_rate_limit_per_min must be > 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_tls_paths() {
+        let raw = r#"
+[server]
+listen = "127.0.0.1:8443"
+"#;
+        let cfg: HubConfig = toml::from_str(raw).unwrap();
+        assert!(cfg.validate(true).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_sync_mode_and_uds_mode() {
+        let raw = r#"
+[server]
+listen = "127.0.0.1:8443"
+uds_mode = "0999"
+tls_cert = "/etc/pilotd/certs/server.pem"
+tls_key = "/etc/pilotd/certs/server.key"
+[storage]
+sqlite_synchronous = "OFF"
+"#;
+        let cfg: HubConfig = toml::from_str(raw).unwrap();
+        assert!(cfg.validate(true).is_err());
+    }
+
+    #[test]
+    fn accepts_valid_syntax_only_config() {
+        let raw = r#"
+[server]
+listen = "0.0.0.0:8443"
+uds_path = "/run/pilotd/hub.sock"
+uds_mode = "0660"
+tls_cert = "/etc/pilotd/certs/server.pem"
+tls_key = "/etc/pilotd/certs/server.key"
+[storage]
+data_dir = "/var/lib/pilotd/hub"
+sqlite_synchronous = "NORMAL"
+"#;
+        let cfg: HubConfig = toml::from_str(raw).unwrap();
+        cfg.validate(true).unwrap();
+        assert_eq!(cfg.uds_mode_octal().unwrap(), 0o660);
+    }
+}

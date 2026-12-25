@@ -1,0 +1,5 @@
+# Optional drop-in for router-ebpf profile (/etc/systemd/system/pilotd-agent.service.d/router-ebpf.conf).
+# Enables TC/cgroup Aya eBPF metering in addition to router profile capabilities.
+[Service]
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON

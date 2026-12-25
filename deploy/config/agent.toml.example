@@ -1,0 +1,34 @@
+# pilotd-agent configuration template (Linux system deployment: /etc/pilotd/agent.toml)
+# Default profile is "basic": no extra capabilities, no listening ports, Hub cannot widen local policy.
+
+[node]
+node_id = "node-example-1"
+state_dir = "/var/lib/pilotd/agent"
+
+[hub]
+transport = "uds"
+uds_path = "/run/pilotd/hub.sock"
+# For remote TLS 1.3 connection instead of UDS:
+# transport = "tls"
+# url = "https://hub.example.internal:8443"
+# ca_cert = "/etc/pilotd/certs/ca.pem"
+# server_name = "hub.example.internal"
+token_file = "/etc/pilotd/agent.token"
+http2_keepalive_secs = 20
+http2_keepalive_timeout_secs = 45
+
+[policy]
+allow_ebpf_tc = false
+allow_ebpf_cgroup = false
+allow_conntrack_details = false
+allow_domain_tracking = false
+probe_targets = []
+
+[limits]
+min_interval_ms = 1000
+max_boost_ttl_secs = 60
+max_flow_entries = 2000
+
+[runtime]
+status_file = "/var/lib/pilotd/agent/status.json"
+pid_file = "/var/lib/pilotd/agent/agent.pid"

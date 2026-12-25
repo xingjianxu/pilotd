@@ -11,13 +11,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use ts_rs::TS;
 
+use crate::config::{HistoryRetention, DAY_MS, HOUR_MS};
+
 use super::migration::available_bytes;
 use super::rollup::{bucket_start_1h, bucket_start_5m, BUCKET_1H_MS, BUCKET_5M_MS};
 use super::HubDb;
 
 const FILE_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 const TABLE_SAMPLE_INTERVAL: Duration = Duration::from_secs(900);
-const HOURS_24_MS: i64 = 86_400_000;
+const HOURS_24_MS: i64 = DAY_MS;
 const MAX_FILE_SAMPLES: usize = 25 * 60 + 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -82,8 +84,36 @@ pub struct StorageTableSampleDto {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct StorageCapacityDto {
+    #[serde(default)]
+    pub retention: StorageRetentionDto,
     pub files: StorageFileSampleDto,
     pub tables: Option<StorageTableSampleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct StorageRetentionDto {
+    #[ts(type = "number")]
+    pub retention_10s_hours: i64,
+    #[ts(type = "number")]
+    pub retention_5m_days: i64,
+    #[ts(type = "number")]
+    pub retention_1h_days: i64,
+}
+
+impl From<HistoryRetention> for StorageRetentionDto {
+    fn from(retention: HistoryRetention) -> Self {
+        Self {
+            retention_10s_hours: retention.raw_ms / HOUR_MS,
+            retention_5m_days: retention.five_min_ms / DAY_MS,
+            retention_1h_days: retention.hourly_ms / DAY_MS,
+        }
+    }
+}
+
+impl Default for StorageRetentionDto {
+    fn default() -> Self {
+        HistoryRetention::DEFAULT.into()
+    }
 }
 
 #[derive(Clone)]
@@ -129,9 +159,10 @@ impl FileSampleHistory {
 }
 
 impl StorageObserver {
-    pub fn new(db: &HubDb, now_ms: i64) -> Self {
+    pub fn new(db: &HubDb, now_ms: i64, retention: HistoryRetention) -> Self {
         Self {
             cached: Arc::new(RwLock::new(StorageCapacityDto {
+                retention: retention.into(),
                 files: sample_files(db.path(), now_ms),
                 tables: None,
             })),
@@ -157,7 +188,7 @@ impl StorageObserver {
         &self,
         db: HubDb,
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-        retention_ms: [i64; 3],
+        retention: HistoryRetention,
         cancel: CancellationToken,
     ) {
         let mut history = FileSampleHistory {
@@ -196,7 +227,7 @@ impl StorageObserver {
                 _ = table_tick.tick() => {
                     let path = db.path().to_owned();
                     let now_ms = clock();
-                    match tokio::task::spawn_blocking(move || sample_tables(&path, now_ms, retention_ms)).await {
+                    match tokio::task::spawn_blocking(move || sample_tables(&path, now_ms, retention)).await {
                         Ok(Ok(sample)) => self.cached.write().expect("storage observation cache").tables = Some(sample),
                         Ok(Err(err)) => warn!(error = %err, "SQLite capacity sampling failed"),
                         Err(err) => warn!(error = %err, "SQLite capacity sampler stopped"),
@@ -273,7 +304,7 @@ fn rollup_backlog(connection: &Connection, now_ms: i64) -> rusqlite::Result<(u64
 fn sample_tables(
     path: &Path,
     now_ms: i64,
-    retention_ms: [i64; 3],
+    retention: HistoryRetention,
 ) -> rusqlite::Result<StorageTableSampleDto> {
     let connection = open_read(path)?;
     let read = connection.unchecked_transaction()?;
@@ -286,14 +317,11 @@ fn sample_tables(
     };
     let mut objects = Vec::new();
     let mut estimated_bytes_per_series = Some(0.0);
-    for ((table, width_ms), retention) in [
-        ("metrics_10s", 10_000),
-        ("metrics_5m", BUCKET_5M_MS),
-        ("metrics_1h", BUCKET_1H_MS),
-    ]
-    .into_iter()
-    .zip(retention_ms)
-    {
+    for (table, width_ms, retention) in [
+        ("metrics_10s", 10_000, retention.raw_ms),
+        ("metrics_5m", BUCKET_5M_MS, retention.five_min_ms),
+        ("metrics_1h", BUCKET_1H_MS, retention.hourly_ms),
+    ] {
         let table_bytes = sizes.remove(table).unwrap_or(0);
         let index_bytes = sizes
             .remove(&format!("idx_{table}_series_bucket"))
@@ -444,12 +472,7 @@ mod tests {
         assert_eq!(files.pending_rollups, Some(1));
         assert_eq!(files.oldest_rollup_age_ms, Some(60_000));
 
-        let tables = sample_tables(
-            &path,
-            now,
-            [HOURS_24_MS, 30 * HOURS_24_MS, 365 * HOURS_24_MS],
-        )
-        .unwrap();
+        let tables = sample_tables(&path, now, HistoryRetention::DEFAULT).unwrap();
         assert_eq!(tables.objects.len(), 4);
         assert!(tables
             .objects

@@ -732,21 +732,23 @@ async fn get_node_history(
     use crate::ingest::aggregate::BucketDelta;
     use crate::storage::rollup::{
         has_pending_dirty_in_range, query_metric_history, row_to_delta, MetricHistoryQuery,
-        BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_5M_MS,
+        BUCKET_1H_MS, BUCKET_5M_MS,
     };
 
     let now = now_ms();
-    let (source_tier, base_ms) =
-        if span_ms <= 6 * 3_600_000 && query.start_ms >= now.saturating_sub(RETENTION_10S_MS) {
-            ("10s", 10_000i64)
-        } else if span_ms <= RETENTION_5M_MS
-            && query.start_ms >= now.saturating_sub(RETENTION_5M_MS)
+    let retention = state.ingest.history_retention();
+    let (source_tier, base_ms, retained_ms) =
+        if span_ms <= 6 * BUCKET_1H_MS && query.start_ms >= now.saturating_sub(retention.raw_ms) {
+            ("10s", 10_000i64, retention.raw_ms)
+        } else if span_ms <= retention.five_min_ms
+            && query.start_ms >= now.saturating_sub(retention.five_min_ms)
             && (span_ms / BUCKET_5M_MS) <= (max_points as i64 * 4)
         {
-            ("5m", BUCKET_5M_MS)
+            ("5m", BUCKET_5M_MS, retention.five_min_ms)
         } else {
-            ("1h", BUCKET_1H_MS)
+            ("1h", BUCKET_1H_MS, retention.hourly_ms)
         };
+    let retained_start = query.start_ms.max(now.saturating_sub(retained_ms));
 
     let raw_buckets = (span_ms + base_ms - 1) / base_ms;
     let factor = ((raw_buckets + max_points as i64 - 1) / max_points as i64).max(1);
@@ -761,7 +763,7 @@ async fn get_node_history(
                 node_id: &node_id,
                 metric_id: mid,
                 labels_json: query.labels_json.as_deref(),
-                start_ms: query.start_ms,
+                start_ms: retained_start,
                 end_ms: query.end_ms,
             },
             now,
@@ -856,7 +858,7 @@ async fn get_node_history(
         &state.db,
         &node_id,
         &metric_ids,
-        query.start_ms,
+        retained_start,
         query.end_ms,
         now,
     );
@@ -1206,7 +1208,10 @@ async fn get_node_metrics(
     }
     let now = now_ms();
     let end = query.end_ms.unwrap_or(now + 10_000);
-    let start = query.start_ms.unwrap_or(now.saturating_sub(3_600_000));
+    let start = query
+        .start_ms
+        .unwrap_or(now.saturating_sub(3_600_000))
+        .max(now.saturating_sub(state.ingest.history_retention().raw_ms));
     match state.db.query_metrics_10s(
         &node_id,
         &query.metric_id,

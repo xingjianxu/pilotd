@@ -15,7 +15,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::ingest::aggregate::{aggregate_sample, BucketDelta, BucketKey};
+use crate::config::{HistoryRetention, DAY_MS};
+use crate::ingest::aggregate::{aggregate_sample_since, BucketDelta, BucketKey};
 use crate::node::NodeRegistry;
 use crate::realtime::RealtimeStore;
 use crate::storage::domain_hourly::{
@@ -27,12 +28,11 @@ use crate::storage::lan_client_hourly::{
 };
 use crate::storage::observe::{StorageCapacityDto, StorageFileSampleDto, StorageObserver};
 use crate::storage::rollup::{
-    run_retention_cleanup_once, run_rollup_once, RetentionReport, RollupReport, RETENTION_1H_MS,
-    RETENTION_5M_MS,
+    bucket_start_5m, run_retention_cleanup_with_policy, run_rollup_once, RetentionReport,
+    RollupReport,
 };
 use crate::storage::{GapRecord, HubDb, SessionCommitUpdate, StorageError};
 
-pub const DEFAULT_RETENTION_MS: i64 = 24 * 3600 * 1000;
 pub const DEFAULT_MAX_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Error, Clone)]
@@ -61,7 +61,7 @@ pub struct IngestConfig {
     pub early_flush_bytes: usize,
     pub max_pending_batches: usize,
     pub max_pending_bytes: usize,
-    pub retention_ms: i64,
+    pub retention: HistoryRetention,
     pub max_future_skew_ms: i64,
     pub lan_client_max_dims_per_node_hour: usize,
     pub domain_max_dims_per_node_hour: usize,
@@ -76,7 +76,7 @@ impl Default for IngestConfig {
             early_flush_bytes: 768 * 1024,
             max_pending_batches: 256,
             max_pending_bytes: 8 * 1024 * 1024,
-            retention_ms: DEFAULT_RETENTION_MS,
+            retention: HistoryRetention::DEFAULT,
             max_future_skew_ms: DEFAULT_MAX_FUTURE_SKEW_MS,
             lan_client_max_dims_per_node_hour: DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
             domain_max_dims_per_node_hour: DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
@@ -238,7 +238,7 @@ impl IngestService {
         let flush_lock = Arc::new(tokio::sync::Mutex::new(()));
         let notify = Arc::new(Notify::new());
         let cancel = CancellationToken::new();
-        let storage_observer = StorageObserver::new(&db, (cfg.clock)());
+        let storage_observer = StorageObserver::new(&db, (cfg.clock)(), cfg.retention);
 
         let svc = Self {
             db,
@@ -261,7 +261,7 @@ impl IngestService {
                 bg.storage_observer.run(
                     bg.db.clone(),
                     bg.cfg.clock.clone(),
-                    [bg.cfg.retention_ms, RETENTION_5M_MS, RETENTION_1H_MS],
+                    bg.cfg.retention,
                     bg.cancel.clone(),
                 ),
             );
@@ -641,12 +641,15 @@ impl IngestService {
     }
 
     pub async fn cleanup_retention_now(&self) -> Result<RetentionReport, StorageError> {
+        let _flush_guard = self.flush_lock.lock().await;
         let db = self.db.clone();
         let now = (self.cfg.clock)();
-        let report =
-            tokio::task::spawn_blocking(move || run_retention_cleanup_once(&db, now, 5_000))
-                .await
-                .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))??;
+        let retention = self.cfg.retention;
+        let report = tokio::task::spawn_blocking(move || {
+            run_retention_cleanup_with_policy(&db, now, 5_000, retention)
+        })
+        .await
+        .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))??;
         let count = [
             report.deleted_10s,
             report.deleted_5m,
@@ -669,6 +672,10 @@ impl IngestService {
 
     pub(crate) fn storage_capacity(&self) -> StorageCapacityDto {
         self.storage_observer.snapshot()
+    }
+
+    pub(crate) fn history_retention(&self) -> HistoryRetention {
+        self.cfg.retention
     }
 
     pub(crate) fn storage_files(&self) -> StorageFileSampleDto {
@@ -805,7 +812,11 @@ impl IngestService {
         };
 
         let now = (self.cfg.clock)();
-        let retention_cutoff = now.saturating_sub(self.cfg.retention_ms);
+        let archive_cutoff = now.saturating_sub(DAY_MS);
+        let late_cutoff = now.saturating_sub(self.cfg.retention.late_window_ms());
+        let source_floor = self.db.raw_retention_floor();
+        let trend_cutoff = late_cutoff.max(source_floor);
+        let first_source_bucket = bucket_start_5m(late_cutoff).max(source_floor);
         let future_limit = now.saturating_add(self.cfg.max_future_skew_ms);
 
         let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
@@ -845,7 +856,7 @@ impl IngestService {
                     for s in samples {
                         let q =
                             DataQuality::try_from(s.quality).unwrap_or(DataQuality::Unspecified);
-                        if s.collected_at_ms < retention_cutoff {
+                        if s.collected_at_ms < archive_cutoff {
                             upd.dropped_expired_delta += 1;
                             total_expired += 1;
                             continue;
@@ -855,13 +866,26 @@ impl IngestService {
                             total_anomaly += 1;
                             continue;
                         }
-                        aggregate_sample(&mut buckets, &item.session.node_id, s);
                         aggregate_lan_client_sample(
                             &mut lan_client_deltas,
                             &item.session.node_id,
                             s,
                         );
                         aggregate_domain_sample(&mut domain_deltas, &item.session.node_id, s);
+                        if s.collected_at_ms < trend_cutoff
+                            || (s.collected_at_ms == first_source_bucket
+                                && s.covered_duration_ms.unwrap_or_default() > 0)
+                        {
+                            upd.dropped_expired_delta += 1;
+                            total_expired += 1;
+                            continue;
+                        }
+                        aggregate_sample_since(
+                            &mut buckets,
+                            &item.session.node_id,
+                            s,
+                            first_source_bucket,
+                        );
                         latest_sample_by_node
                             .entry(item.session.node_id.clone())
                             .and_modify(|ts| *ts = (*ts).max(s.collected_at_ms))

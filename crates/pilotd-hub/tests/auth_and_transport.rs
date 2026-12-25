@@ -251,6 +251,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             db_path: Some(data.join("pilotd.db")),
             sqlite_synchronous: "NORMAL".into(),
             commit_interval_ms: 50,
+            ..StorageConfig::default()
         },
         auth: AuthConfig {
             session_ttl_secs: 3600,
@@ -329,6 +330,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             db_path: Some(data.join("pilotd.db")),
             sqlite_synchronous: "NORMAL".into(),
             commit_interval_ms: 50,
+            ..StorageConfig::default()
         },
         auth: AuthConfig {
             session_ttl_secs: 3600,
@@ -756,6 +758,7 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
             db_path: Some(data.join("pilotd.db")),
             sqlite_synchronous: "NORMAL".into(),
             commit_interval_ms: 50,
+            ..StorageConfig::default()
         },
         auth: AuthConfig {
             session_ttl_secs: 3600,
@@ -851,6 +854,7 @@ async fn session_expiry_closes_active_websocket() {
             db_path: Some(data.join("pilotd.db")),
             sqlite_synchronous: "NORMAL".into(),
             commit_interval_ms: 50,
+            ..StorageConfig::default()
         },
         auth: AuthConfig {
             session_ttl_secs: 1,

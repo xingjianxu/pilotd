@@ -360,7 +360,7 @@ SQLite 使用 WAL 和 `synchronous=NORMAL`，由单写任务批量提交。ACK �
 
 三层趋势表共享 `metric_series` 字典，以 `(node_id, metric_id, labels_json)` 唯一分配整数 `series_id`。标签沿用规范化编码。各指标表使用 `WITHOUT ROWID` 和 `PRIMARY KEY (bucket_start_ms, series_id)`，配套 `(series_id, bucket_start_ms)` 查询索引；待重算记录也引用整数序列。批量解析字典并限制缓存容量，事务失败后不可复用未提交映射。禁止在每层重复保存指标名称和标签，增加索引须以实际查询计划和写入预算验证。
 
-Hub 启动时读取 `storage.retention_10s_hours`、`storage.retention_5m_days`、`storage.retention_1h_days`，按表中默认值补齐缺项。配置值须为正数，转换成相同单位后严格递增且可安全表示。查询选层、迟到修正与后台分批清理共用生效值，重启后更新。后台清理按主键限制每次删除量，确认序列在三层指标及待重算记录中均无引用后才回收字典行。终端和域名小时归档固定 30 天。
+Hub 启动时读取 `storage.retention_10s_hours`、`storage.retention_5m_days`、`storage.retention_1h_days`，按表中默认值补齐缺项。配置值须为正数，转换成相同单位后严格递增且可安全表示。查询选层、迟到修正与后台分批清理共用生效值，重启后更新。后台清理按主键限制每次删除量，为待重算桶和保留边界所在的上层桶保留完整下层数据，并持久记录已完成清理的边界。延长保留期后，已经清理下层数据的桶保留原聚合结果。确认序列在三层指标及待重算记录中均无引用后才回收字典行。终端和域名小时归档固定 30 天。
 
 ### 7.3 样本与聚合规则
 

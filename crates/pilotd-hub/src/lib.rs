@@ -161,6 +161,7 @@ pub async fn start_server(
     let build = BuildInfo::current();
     let listen_addr = cfg.listen_addr()?;
     let uds_mode = cfg.uds_mode_octal()?;
+    let retention = cfg.storage.history_retention()?;
     let tls_cfg = load_tls_config(&cfg.server.tls_cert, &cfg.server.tls_key)?;
     ensure_dir_0750(&cfg.storage.data_dir)?;
 
@@ -186,6 +187,7 @@ pub async fn start_server(
     );
     let ingest_cfg = IngestConfig {
         flush_interval_ms: cfg.storage.commit_interval_ms.max(10),
+        retention,
         ..IngestConfig::default()
     };
     let ingest = IngestService::start(db.clone(), realtime.clone(), nodes.clone(), ingest_cfg);

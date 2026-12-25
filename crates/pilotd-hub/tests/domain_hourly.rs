@@ -16,7 +16,6 @@ use pilotd_hub::storage::domain_hourly::{
     aggregate_domain_sample, bucket_start_1h, compute_coverage_ratio, query_domain_history,
     BUCKET_1H_MS, RETENTION_30D_MS,
 };
-use pilotd_hub::storage::rollup::run_retention_cleanup_once;
 use pilotd_hub::storage::HubDb;
 use pilotd_hub::version::BuildInfo;
 use pilotd_proto::v1::metric_sample::Value;
@@ -229,6 +228,12 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
         nodes.clone(),
         IngestConfig {
             flush_interval_ms: 50,
+            retention: pilotd_hub::config::StorageConfig {
+                retention_10s_hours: 1,
+                ..Default::default()
+            }
+            .history_retention()
+            .unwrap(),
             domain_max_dims_per_node_hour: 2,
             clock: Arc::new(move || clock_ref.load(Ordering::SeqCst)),
             ..IngestConfig::default()
@@ -528,8 +533,11 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
     assert!(leases.active_for_node("r1").is_empty());
 
     // 30-day retention cleanup removes both data and meta.
-    let rep = run_retention_cleanup_once(&db, base_now + RETENTION_30D_MS + 2 * BUCKET_1H_MS, 100)
-        .unwrap();
+    clock_val.store(
+        base_now + RETENTION_30D_MS + 2 * BUCKET_1H_MS,
+        Ordering::SeqCst,
+    );
+    let rep = ingest.cleanup_retention_now().await.unwrap();
     assert!(rep.deleted_domain_hourly >= 4);
     let rem: i64 = db
         .with_read_conn(|conn| {

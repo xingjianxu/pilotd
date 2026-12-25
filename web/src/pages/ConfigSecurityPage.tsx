@@ -343,6 +343,9 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
           {storage ? (
             <div className="cell-stack tabular">
               <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
+              {capacity?.retention && (
+                <span>{`生效保留期：10 秒层 ${capacity.retention.retention_10s_hours} 小时 · 5 分钟层 ${capacity.retention.retention_5m_days} 天 · 1 小时层 ${capacity.retention.retention_1h_days} 天`}</span>
+              )}
               {files && (
                 <>
                   <span>{`主库 ${formatBytes(files.database_bytes)} · WAL ${formatBytes(files.wal_bytes)} · 磁盘剩余 ${measuredBytes(files.disk_available_bytes)}`}</span>

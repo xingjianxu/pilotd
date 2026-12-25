@@ -198,10 +198,19 @@ pub fn aggregate_sample(
     node_id: &str,
     sample: &MetricSample,
 ) {
+    aggregate_sample_since(out, node_id, sample, i64::MIN);
+}
+
+pub(crate) fn aggregate_sample_since(
+    out: &mut BTreeMap<BucketKey, BucketDelta>,
+    node_id: &str,
+    sample: &MetricSample,
+    first_bucket_ms: i64,
+) {
     let labels_json = canonical_labels_json(&sample.labels);
     let quality = DataQuality::try_from(sample.quality).unwrap_or(DataQuality::Unspecified);
-    let q_flag = quality_to_flag(quality);
     let slices = compute_bucket_overlaps(sample.collected_at_ms, sample.covered_duration_ms);
+    let q_flag = quality_to_flag(quality);
 
     // Non-value quality states (NO_DATA / GAP / COUNTER_RESET / CLOCK_ANOMALY without value)
     // record explicit quality_flags without fabricating zeros or coverage duration.
@@ -214,7 +223,10 @@ pub fn aggregate_sample(
                 | DataQuality::ClockAnomaly
         )
     {
-        for (bucket_start_ms, _) in slices {
+        for (bucket_start_ms, _) in slices
+            .into_iter()
+            .filter(|&(start, _)| start >= first_bucket_ms)
+        {
             let key = BucketKey {
                 node_id: node_id.to_string(),
                 metric_id: sample.metric_id.clone(),
@@ -233,7 +245,24 @@ pub fn aggregate_sample(
         return;
     }
 
+    // Split integer totals across the original coverage before discarding expired slices.
     let overlaps: Vec<u64> = slices.iter().map(|&(_, ov)| ov).collect();
+    let truncated = slices[0].0 < first_bucket_ms;
+    let mut record = |bucket_start_ms, mut delta: BucketDelta| {
+        if bucket_start_ms >= first_bucket_ms {
+            if truncated {
+                delta.quality_flags |= QUALITY_FLAG_PARTIAL;
+            }
+            insert_or_merge(
+                out,
+                node_id,
+                &sample.metric_id,
+                &labels_json,
+                bucket_start_ms,
+                delta,
+            );
+        }
+    };
 
     match sample.value.as_ref() {
         Some(Value::GaugeValue(v)) => {
@@ -245,14 +274,7 @@ pub fn aggregate_sample(
                 d.max_val = Some(*v);
                 d.weighted_sum = (*v) * (ov as f64);
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::TempMillicelsius(temp_mc)) => {
@@ -265,14 +287,7 @@ pub fn aggregate_sample(
                 d.max_val = Some(v);
                 d.weighted_sum = v * (ov as f64);
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::CounterDelta(delta)) => {
@@ -285,14 +300,7 @@ pub fn aggregate_sample(
                 d.min_val = Some(part as f64);
                 d.max_val = Some(part as f64);
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::RateValue(r)) => {
@@ -308,14 +316,7 @@ pub fn aggregate_sample(
                 d.weighted_sum = r.value_per_sec * (ov as f64);
                 d.peak_rate = Some(peak);
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::RatioValue(r)) => {
@@ -332,14 +333,7 @@ pub fn aggregate_sample(
                     d.max_val = Some(ppm as f64);
                 }
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::StateValue(sv)) => {
@@ -354,14 +348,7 @@ pub fn aggregate_sample(
                     d.state_durations.insert(sv.current_state.clone(), ov);
                 }
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         Some(Value::TrafficDelta(td)) => {
@@ -372,14 +359,7 @@ pub fn aggregate_sample(
                 d.covered_duration_ms = ov;
                 d.delta_sum = part;
                 d.quality_flags = q_flag;
-                insert_or_merge(
-                    out,
-                    node_id,
-                    &sample.metric_id,
-                    &labels_json,
-                    bucket_start_ms,
-                    d,
-                );
+                record(bucket_start_ms, d);
             }
         }
         None => {}

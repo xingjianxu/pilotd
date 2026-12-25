@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use pilotd_agent::transport::AgentGrpcClient;
 use pilotd_hub::auth::{StreamRegistry, TokenStore};
+use pilotd_hub::config::{StorageConfig, DAY_MS, HOUR_MS};
 use pilotd_hub::grpc::PilotdGrpcService;
 use pilotd_hub::ingest::aggregate::{QUALITY_FLAG_COUNTER_RESET, QUALITY_FLAG_NO_DATA};
 use pilotd_hub::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
 use pilotd_hub::node::NodeRegistry;
 use pilotd_hub::realtime::RealtimeStore;
+use pilotd_hub::storage::rollup::run_retention_cleanup_with_policy;
 use pilotd_hub::storage::HubDb;
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
@@ -116,6 +118,103 @@ fn lbl(k: &str, v: &str) -> Label {
     Label {
         key: k.into(),
         value: v.into(),
+    }
+}
+
+#[tokio::test]
+async fn trend_correction_uses_the_shorter_window_and_retains_ack_continuity() {
+    let now = 400 * DAY_MS + 60_000;
+    for (hours, window, previously_pruned) in [
+        (1, HOUR_MS, false),
+        (48, DAY_MS, false),
+        (48, HOUR_MS + 60_000, true),
+    ] {
+        let node = "node-retention";
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("hub.db");
+        if previously_pruned {
+            let db = HubDb::open(&path, "NORMAL").unwrap();
+            db.with_conn(|conn| {
+                conn.execute("INSERT INTO metric_series VALUES (1, 'node-retention', 'sys.cpu.utilization', '{\"cpu\":\"total\"}')", [])?;
+                conn.execute(
+                    "INSERT INTO metrics_10s (bucket_start_ms, series_id, unit, kind) VALUES (?1, 1, 1, 1)",
+                    [now - 2 * HOUR_MS],
+                )?;
+                Ok(())
+            }).unwrap();
+            let short = StorageConfig {
+                retention_10s_hours: 1,
+                ..StorageConfig::default()
+            }
+            .history_retention()
+            .unwrap();
+            assert_eq!(
+                run_retention_cleanup_with_policy(&db, now, 10, short)
+                    .unwrap()
+                    .deleted_10s,
+                1
+            );
+        }
+        let db = HubDb::open(&path, "NORMAL").unwrap();
+        let ingest = IngestService::start(
+            db.clone(),
+            RealtimeStore::default(),
+            NodeRegistry::default(),
+            IngestConfig {
+                retention: StorageConfig {
+                    retention_10s_hours: hours,
+                    ..StorageConfig::default()
+                }
+                .history_retention()
+                .unwrap(),
+                clock: Arc::new(move || now),
+                ..IngestConfig::default()
+            },
+        );
+        let accepted_end = now - window + if previously_pruned { 1_000 } else { 0 };
+        let samples = [(now - window - 1, 99.0), (accepted_end, 24.0)]
+            .into_iter()
+            .map(|(collected_at_ms, gauge)| MetricSample {
+                collected_at_ms,
+                metric_id: "sys.cpu.utilization".into(),
+                unit: MetricUnit::Percent as i32,
+                kind: MetricKind::Gauge as i32,
+                labels: vec![lbl("cpu", "total")],
+                covered_duration_ms: Some(1_000),
+                quality: DataQuality::Ok as i32,
+                coverage: CoverageState::Full as i32,
+                value: Some(Value::GaugeValue(gauge)),
+            })
+            .collect();
+        let frame = TelemetryFrame {
+            session_id: vec![7; 16],
+            body: Some(TelBody::Batch(MetricBatchFrame {
+                seq: 1,
+                batch: Some(MetricBatch {
+                    created_at_ms: now,
+                    samples,
+                    topologies: vec![],
+                }),
+            })),
+        };
+        let EnqueueOutcome::PendingCommit(receipt) =
+            ingest.enqueue_frame(node, frame.clone()).unwrap()
+        else {
+            panic!("expected pending telemetry");
+        };
+        ingest.flush_now().await.unwrap();
+        assert_eq!(receipt.await.unwrap().unwrap(), 1);
+        assert!(matches!(
+            ingest.enqueue_frame(node, frame).unwrap(),
+            EnqueueOutcome::AlreadyAcked(1)
+        ));
+        assert_eq!(ingest.health().dropped_expired_samples, 1);
+        let rows = db
+            .query_metrics_10s(node, "sys.cpu.utilization", None, 0, now)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].weighted_mean(), Some(24.0));
+        ingest.shutdown().await;
     }
 }
 
@@ -761,6 +860,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
             "ingest_sessions",
             "lan_client_hourly",
             "lan_client_hourly_meta",
+            "metric_retention_progress",
             "metric_series",
             "metrics_10s",
             "metrics_1h",

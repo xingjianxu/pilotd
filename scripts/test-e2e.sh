@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/env.sh
 source "$SCRIPT_DIR/lib/env.sh"
 
-for t in "$PILOTD_REPO_ROOT"/tests/e2e/phase*.sh; do
+for t in "$PILOTD_REPO_ROOT"/tests/e2e/*.sh; do
   if [[ -f "$t" ]]; then
     echo "=== E2E: $(basename "$t") ==="
     bash "$t"

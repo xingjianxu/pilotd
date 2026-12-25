@@ -5,7 +5,6 @@
 - **在线文档**：[https://xingjianxu.github.io/pilotd/](https://xingjianxu.github.io/pilotd/)
 - **系统架构基线**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **安全模型与暴露边界**：[docs/SECURITY.md](docs/SECURITY.md)
-- **验收报告汇总**：[docs/verification/](docs/verification/)
 
 ## 核心特性
 
@@ -38,7 +37,7 @@
 
 - `crates/`：Rust Workspace（`pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub`）
 - `web/`：React + TypeScript + Vite 内嵌监控台前端
-- `docs/`：VitePress 文档站点源码、架构/安全文档与阶段 0–4 验收报告
+- `docs/`：VitePress 文档站点源码及架构/安全文档
 - `deploy/`：Linux `systemd`、`sysusers.d`、`tmpfiles.d` 与示例配置模板
 - `packaging/archlinux/`：Arch Linux `makepkg` 拆分包定义
 - `scripts/`：构建、检查、测试、打包与开发部署脚本

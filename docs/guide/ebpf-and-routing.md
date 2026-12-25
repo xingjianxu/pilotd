@@ -56,7 +56,7 @@ max_map_bytes = 16777216
 - **策略标记独立性与卸载影响**：数据包 `fwmark` 与 Conntrack `ctmark` 含义相互独立。当启用软件 `nftables flowtable` 或硬件 Flow Offload 导致标记丢失或流量绕过时，需如实标记 `coverage = partial` / `unknown`（可配合 `ebpf.software_offload_active`），不可猜测归属。
 - **Per-CPU Map 内存核算**：内存预算须按 `possible_cpus` 计算；异常退出或撤权时仅清理本实例拥有的 `bpf_link`/挂载，保留其他程序过滤器。
 
-## 域名归属估算（阶段 4）
+## 域名归属估算
 
 域名分析由 `[policy].allow_domain_tracking = true` 单独授权（并需要可用的观测点）：
 

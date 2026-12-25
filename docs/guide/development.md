@@ -24,7 +24,7 @@
 | `./scripts/build-ebpf.sh` | 独立构建可选 CO-RE eBPF 字节码（需 `nightly`、`rust-src` 与 `bpf-linker`） |
 | `./scripts/check-web-types.sh` | 校验 `ts-rs` 生成的 `web/src/generated/` 与 Hub `api/` DTO 是否一致 |
 | `./scripts/check.sh` | 标准全仓检查：元数据锁、`rustfmt`、`clippy -D warnings`、`ts-rs`、Web/Docs 构建、单测、部署与 `PKGBUILD` 校验、工作树卫生检查 |
-| `./scripts/test-e2e.sh` | 运行 `tests/e2e/phase*.sh` 跨组件端到端测试 |
+| `./scripts/test-e2e.sh` | 运行 `tests/e2e/` 下的跨组件端到端测试 |
 | `./scripts/build-pacman.sh` | 本地或容器化构建 Arch Linux `pacman` 拆分包至 `/data/pilotd/dev/packages/archlinux/` |
 | `./scripts/deploy-dev.sh` | 串行部署至 `/data/pilotd/dev/runtime/`（含互斥锁、防回退、原子替换与失败回滚） |
 | `./scripts/dev-ctl.sh` | 独立管理开发实例：`{start|stop|restart} [hub|agent|all]`、`status`、`version`、`health` |
@@ -54,5 +54,4 @@ pnpm --dir docs run dev
 
 `docs/.vitepress/config.ts` 中注册了链接重写插件：
 - 越出 `docs/` 的仓库相对路径（例如 `../AGENTS.md#开发目录`）自动重写为 GitHub `blob/master/` 链接。
-- `docs/verification/data/*.json` 自动重写为 GitHub `blob/master/docs/verification/data/*.json`。
 - 所有站内 Markdown 互链保持 `ignoreDeadLinks: false` 严格校验。

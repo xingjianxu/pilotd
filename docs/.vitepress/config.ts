@@ -38,8 +38,6 @@ function rewriteRepoLinks(md: Parameters<NonNullable<Parameters<typeof defineCon
           if (!repoRel.startsWith('../')) {
             child.attrSet('href', `${REPO_BLOB_BASE}${repoRel}${hash}`)
           }
-        } else if (resolved.startsWith('verification/data/') && resolved.endsWith('.json')) {
-          child.attrSet('href', `${REPO_BLOB_BASE}docs/${resolved}${hash}`)
         }
       }
     }
@@ -58,7 +56,6 @@ const archSidebar = [
     text: '延伸阅读',
     items: [
       { text: '项目概览', link: '/guide/overview' },
-      { text: '阶段 0–4 验收汇总', link: '/verification/' },
     ],
   },
 ]
@@ -88,7 +85,6 @@ export default defineConfig({
       { text: '参考', link: '/reference/hub-config', activeMatch: '^/reference/' },
       { text: '架构设计', link: '/ARCHITECTURE' },
       { text: '安全模型', link: '/SECURITY' },
-      { text: '验收报告', link: '/verification/', activeMatch: '^/verification/' },
     ],
     sidebar: {
       '/guide/': [
@@ -123,34 +119,6 @@ export default defineConfig({
             { text: 'pilotd-agent 配置与 CLI', link: '/reference/agent-config' },
             { text: '通信协议与 API', link: '/reference/api-and-protocol' },
             { text: '安全模型与暴露边界', link: '/SECURITY' },
-          ],
-        },
-      ],
-      '/verification/': [
-        {
-          text: '验收总览',
-          items: [
-            { text: '阶段 0–4 验收汇总', link: '/verification/' },
-          ],
-        },
-        {
-          text: '阶段 0 基准与原型',
-          items: [
-            { text: '阶段 0 汇总基准', link: '/verification/phase0-baseline' },
-            { text: '#1 传输与单端口接入', link: '/verification/phase0-issue-1-transport' },
-            { text: '#2 SQLite 批写与容量', link: '/verification/phase0-issue-2-sqlite' },
-            { text: '#3 Conntrack 观测', link: '/verification/phase0-issue-3-conntrack' },
-            { text: '#4 Aya eBPF TC', link: '/verification/phase0-issue-4-aya-tc' },
-            { text: '#5 Web 表格与图表', link: '/verification/phase0-issue-5-web' },
-          ],
-        },
-        {
-          text: '阶段 1–4 验收',
-          items: [
-            { text: '阶段 1 基础监控 (#13)', link: '/verification/phase1-issue-13-acceptance' },
-            { text: '阶段 2 可靠性与调度 (#19)', link: '/verification/phase2-issue-19-acceptance' },
-            { text: '阶段 3 软路由与 eBPF (#29)', link: '/verification/phase3-issue-29-acceptance' },
-            { text: '阶段 4 域名归属 (#33)', link: '/verification/phase4-issue-33-acceptance' },
           ],
         },
       ],

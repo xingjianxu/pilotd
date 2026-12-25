@@ -1,8 +1,0 @@
-[package]
-name = "pilotd-ebpf-common-p0"
-edition = "2021"
-version = "0.1.0"
-publish = false
-
-[lib]
-path = "src/lib.rs"

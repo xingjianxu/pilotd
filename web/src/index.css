@@ -147,3 +147,27 @@ body {
   flex-wrap: wrap;
   gap: 4px;
 }
+
+.detail-select {
+  background: var(--mt-bg);
+  color: var(--mt-fg-text);
+  border: 1px solid var(--mt-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.summary-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.summary-kv {
+  border: 1px solid var(--mt-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+}

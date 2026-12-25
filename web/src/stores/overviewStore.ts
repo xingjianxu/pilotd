@@ -206,3 +206,79 @@ export function formatDataAge(lastSampleAtMs: number | null, estimatedServerNowM
   const rem = ageSec % 60;
   return `${min}m ${rem}s 前`;
 }
+
+export function formatMsDatum(datum: MetricDatumDto): string {
+  if (datum.quality !== "ok" || datum.value === null) {
+    return formatQualityLabel(datum.quality);
+  }
+  return `${datum.value.toFixed(datum.value >= 100 ? 0 : 1)} ms`;
+}
+
+export function formatLossPpmDatum(datum: MetricDatumDto): string {
+  if (datum.quality !== "ok" || datum.value === null) {
+    return formatQualityLabel(datum.quality);
+  }
+  return `${(datum.value / 10_000).toFixed(2)}%`;
+}
+
+export function formatCountDatum(datum: MetricDatumDto): string {
+  if (datum.quality !== "ok" || datum.value === null) {
+    return formatQualityLabel(datum.quality);
+  }
+  return datum.value.toFixed(0);
+}
+
+export function formatPpsDatum(datum: MetricDatumDto): string {
+  if (datum.quality !== "ok" || datum.value === null) {
+    return formatQualityLabel(datum.quality);
+  }
+  return `${datum.value.toFixed(datum.value >= 100 ? 0 : 1)} pkt/s`;
+}
+
+export function formatDurationSecs(secs: number | null | undefined): string {
+  if (secs === null || secs === undefined) return "—";
+  const d = Math.floor(secs / 86_400);
+  const h = Math.floor((secs % 86_400) / 3_600);
+  const m = Math.floor((secs % 3_600) / 60);
+  const s = Math.floor(secs % 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+export function formatModuleStateLabel(state: string): string {
+  switch (state) {
+    case "ok":
+      return "正常";
+    case "disabled":
+      return "已禁用";
+    case "unauthorized":
+      return "未授权";
+    case "unsupported":
+      return "不支持";
+    case "permission_denied":
+      return "权限不足";
+    case "degraded":
+      return "降级";
+    case "error":
+      return "采集失败";
+    default:
+      return "无数据";
+  }
+}
+
+export function formatCoverageLabel(coverage: string): string {
+  switch (coverage) {
+    case "full":
+      return "完整";
+    case "partial":
+      return "部分覆盖";
+    case "unknown":
+      return "覆盖未知";
+    case "unavailable":
+      return "不可用";
+    default:
+      return "未上报";
+  }
+}

@@ -1,10 +1,13 @@
 import type {
+  ConntrackSummaryDto,
   HistoryQueryResponseDto,
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
   LoginRequestDto,
   NodeConfigDetailDto,
   NodeConfigsListResponseDto,
+  NodeDetailSeriesDto,
+  NodeProbesResponseDto,
   NodeTopologyDto,
   OverviewSnapshotDto,
   RevokeTokenResponseDto,
@@ -175,6 +178,34 @@ export async function fetchNodeHistory(
 export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto> {
   return requestJson<NodeTopologyDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/topology`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeProbes(nodeId: string): Promise<NodeProbesResponseDto> {
+  return requestJson<NodeProbesResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/probes`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeConntrack(nodeId: string): Promise<ConntrackSummaryDto> {
+  return requestJson<ConntrackSummaryDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/conntrack`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeDetailSeries(
+  nodeId: string,
+  params?: { cpu?: string; iface?: string },
+): Promise<NodeDetailSeriesDto> {
+  const sp = new URLSearchParams();
+  if (params?.cpu) sp.set("cpu", params.cpu);
+  if (params?.iface) sp.set("iface", params.iface);
+  const qs = sp.toString();
+  return requestJson<NodeDetailSeriesDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/series${qs ? `?${qs}` : ""}`,
     { method: "GET" },
   );
 }

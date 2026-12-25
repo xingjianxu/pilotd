@@ -8,10 +8,10 @@ use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, To
 
 use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, FlowEntryDto,
-    FlowSnapshotDto, InterfaceInfoDto, MetricDatumDto, ModuleHealthDto, NeighborEntryDto,
-    NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto,
-    PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto,
-    TcpStateCountDto, WireGuardPeerDto,
+    FlowSnapshotDto, InterfaceInfoDto, MetricDatumDto, ModuleCapabilityDto, ModuleHealthDto,
+    NeighborEntryDto, NodeDetailSeriesDto, NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto,
+    NodeTopologyDto, OverviewSnapshotDto, PrimaryInterfaceDto, ProbeTargetSummaryDto,
+    RouteEntryDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -343,6 +343,149 @@ pub fn build_storage_summary(
     }
 }
 
+fn collect_available_cpus(latest: &BTreeMap<(String, String), RealtimePoint>) -> Vec<String> {
+    let mut cpus: BTreeSet<String> = BTreeSet::new();
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id == "sys.cpu.utilization"
+            || metric_id == "sys.cpu.softirq_pct"
+            || metric_id == "sys.softirq.net_rx_rate"
+            || metric_id == "sys.softirq.net_tx_rate"
+        {
+            if let Some(cpu) = parse_single_label(labels_json, "cpu") {
+                cpus.insert(cpu);
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::with_capacity(cpus.len());
+    if cpus.remove("total") {
+        out.push("total".to_string());
+    }
+    let mut rest: Vec<String> = cpus.into_iter().collect();
+    rest.sort_by(|a, b| {
+        let num = |s: &str| s.strip_prefix("cpu").and_then(|v| v.parse::<u32>().ok());
+        match (num(a), num(b)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            _ => a.cmp(b),
+        }
+    });
+    out.extend(rest);
+    out
+}
+
+fn collect_available_ifaces(latest: &BTreeMap<(String, String), RealtimePoint>) -> Vec<String> {
+    let mut ifaces: BTreeSet<String> = BTreeSet::new();
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id.starts_with("net_if.") {
+            if let Some(name) = parse_single_label(labels_json, "iface") {
+                ifaces.insert(name);
+            }
+        }
+    }
+    ifaces.into_iter().collect()
+}
+
+fn extract_pppoe_uptime(
+    node_id: &str,
+    latest: &BTreeMap<(String, String), RealtimePoint>,
+    realtime: &RealtimeStore,
+) -> Option<u64> {
+    for ((metric_id, _), pt) in latest {
+        if metric_id == "net_if.pppoe.uptime_secs" && pt.quality == DataQuality::Ok as i32 {
+            if let Some(v) = pt.value {
+                return Some(v.max(0.0) as u64);
+            }
+        }
+    }
+    realtime.latest_topology(node_id).and_then(|snap| {
+        snap.interfaces
+            .into_iter()
+            .find_map(|iface| iface.pppoe_uptime_secs)
+    })
+}
+
+fn build_conntrack_from_latest(
+    node_id: &str,
+    record: Option<&NodeRecord>,
+    latest: &BTreeMap<(String, String), RealtimePoint>,
+) -> ConntrackSummaryDto {
+    let empty_lbl = "{}".to_string();
+    let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), empty_lbl.clone())));
+    let count = get("conntrack.count");
+    let max = get("conntrack.max");
+    let utilization_pct = get("conntrack.utilization_pct");
+    let insert_failed = get("conntrack.insert_failed");
+    let drop = get("conntrack.drop");
+    let early_drop = get("conntrack.early_drop");
+
+    let (module_state, reason) = record
+        .and_then(|rec| {
+            rec.modules
+                .iter()
+                .find(|s| s.module_id == "conntrack")
+                .map(|s| (module_state_str(s.state), s.reason.clone()))
+                .or_else(|| {
+                    rec.capabilities
+                        .iter()
+                        .find(|c| c.module_id == "conntrack")
+                        .map(|c| (module_state_str(c.state), c.reason.clone()))
+                })
+        })
+        .unwrap_or_else(|| ("no_data".to_string(), String::new()));
+
+    let capacity_available = count.quality == "ok" && max.quality == "ok";
+    let stats_available =
+        insert_failed.quality == "ok" || drop.quality == "ok" || early_drop.quality == "ok";
+
+    ConntrackSummaryDto {
+        node_id: node_id.to_string(),
+        count,
+        max,
+        utilization_pct,
+        insert_failed,
+        drop,
+        early_drop,
+        module_state,
+        reason,
+        capacity_available,
+        stats_available,
+    }
+}
+
+fn build_probes_from_latest(
+    latest: &BTreeMap<(String, String), RealtimePoint>,
+) -> Vec<ProbeTargetSummaryDto> {
+    let mut keys: BTreeSet<(String, String)> = BTreeSet::new();
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id.starts_with("probe.") {
+            if let (Some(target), Some(proto)) = (
+                parse_single_label(labels_json, "target"),
+                parse_single_label(labels_json, "protocol"),
+            ) {
+                keys.insert((target, proto));
+            }
+        }
+    }
+    let mut targets = Vec::with_capacity(keys.len());
+    for (target, protocol) in keys {
+        let mut lbl_map = BTreeMap::new();
+        lbl_map.insert("protocol", protocol.as_str());
+        lbl_map.insert("target", target.as_str());
+        let lbl = serde_json::to_string(&lbl_map).unwrap_or_else(|_| "{}".to_string());
+        let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), lbl.clone())));
+        targets.push(ProbeTargetSummaryDto {
+            target,
+            protocol,
+            rtt_ms: get("probe.rtt_ms"),
+            jitter_ms: get("probe.jitter_ms"),
+            loss_ppm: get("probe.loss_ppm"),
+            sent: get("probe.sent"),
+            lost: get("probe.lost"),
+            dns_duration_ms: get("probe.dns_duration_ms"),
+        });
+    }
+    targets
+}
+
 pub fn build_node_view(
     record: &NodeRecord,
     realtime: &RealtimeStore,
@@ -364,6 +507,15 @@ pub fn build_node_view(
         point_to_datum(latest.get(&("sys.mem.total_bytes".into(), empty_lbl.into())));
     let load_1m = point_to_datum(latest.get(&("sys.load.1m".into(), empty_lbl.into())));
     let primary_net_if = select_primary_iface(&latest);
+    let available_cpus = collect_available_cpus(&latest);
+    let available_ifaces = collect_available_ifaces(&latest);
+    let pppoe_uptime_secs = extract_pppoe_uptime(&record.node_id, &latest, realtime);
+    let conntrack = Some(build_conntrack_from_latest(
+        &record.node_id,
+        Some(record),
+        &latest,
+    ));
+    let probes = build_probes_from_latest(&latest);
 
     let latest_sample_ts = latest
         .values()
@@ -372,6 +524,18 @@ pub fn build_node_view(
         .or(record.last_sample_at_ms);
     let data_age_ms = latest_sample_ts.map(|ts| now.saturating_sub(ts).max(0));
 
+    let capabilities: Vec<ModuleCapabilityDto> = record
+        .capabilities
+        .iter()
+        .map(|c| ModuleCapabilityDto {
+            module_id: c.module_id.clone(),
+            state: module_state_str(c.state),
+            min_interval_ms: c.min_interval_ms,
+            supports_details: c.supports_details,
+            reason: c.reason.clone(),
+        })
+        .collect();
+
     let modules = if !record.modules.is_empty() {
         record
             .modules
@@ -379,6 +543,7 @@ pub fn build_node_view(
             .map(|m| ModuleHealthDto {
                 module_id: m.module_id.clone(),
                 state: module_state_str(m.state),
+                coverage: coverage_str(m.coverage),
                 active_interval_ms: m.active_interval_ms,
                 samples_emitted: m.samples_emitted,
                 errors: m.errors,
@@ -393,6 +558,7 @@ pub fn build_node_view(
             .map(|c| ModuleHealthDto {
                 module_id: c.module_id.clone(),
                 state: module_state_str(c.state),
+                coverage: "unspecified".to_string(),
                 active_interval_ms: c.min_interval_ms,
                 samples_emitted: 0,
                 errors: 0,
@@ -467,10 +633,86 @@ pub fn build_node_view(
         load_1m,
         primary_net_if,
         modules,
+        capabilities,
         active_leases: active_lease_dtos(leases, &record.node_id),
+        conntrack,
+        probes,
+        pppoe_uptime_secs,
+        available_cpus,
+        available_ifaces,
     };
 
     (overview, series)
+}
+
+pub fn build_node_detail_series(
+    node_id: &str,
+    cpu_req: Option<&str>,
+    iface_req: Option<&str>,
+    realtime: &RealtimeStore,
+) -> NodeDetailSeriesDto {
+    let latest = realtime.latest_for_node(node_id);
+    let available_cpus = collect_available_cpus(&latest);
+    let available_ifaces = collect_available_ifaces(&latest);
+
+    let cpu = cpu_req
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && available_cpus.iter().any(|c| c == s))
+        .map(str::to_string)
+        .or_else(|| {
+            if available_cpus.iter().any(|c| c == "total") {
+                Some("total".to_string())
+            } else {
+                available_cpus.first().cloned()
+            }
+        })
+        .unwrap_or_else(|| "total".to_string());
+
+    let primary_iface = select_primary_iface(&latest).map(|p| p.iface);
+    let iface = iface_req
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && available_ifaces.iter().any(|i| i == s))
+        .map(str::to_string)
+        .or(primary_iface)
+        .or_else(|| available_ifaces.first().cloned());
+
+    let cpu_lbl = serde_json::json!({ "cpu": cpu }).to_string();
+    let cpu_util =
+        to_series_points(realtime.series_points(node_id, "sys.cpu.utilization", &cpu_lbl));
+    let cpu_softirq_pct =
+        to_series_points(realtime.series_points(node_id, "sys.cpu.softirq_pct", &cpu_lbl));
+    let softirq_net_rx_rate =
+        to_series_points(realtime.series_points(node_id, "sys.softirq.net_rx_rate", &cpu_lbl));
+    let softirq_net_tx_rate =
+        to_series_points(realtime.series_points(node_id, "sys.softirq.net_tx_rate", &cpu_lbl));
+
+    let (if_rx_bytes_rate, if_tx_bytes_rate, if_rx_pps, if_tx_pps) = if let Some(ref name) = iface {
+        let lbl = serde_json::json!({ "iface": name }).to_string();
+        (
+            to_series_points(realtime.series_points(node_id, "net_if.rx_bytes_rate", &lbl)),
+            to_series_points(realtime.series_points(node_id, "net_if.tx_bytes_rate", &lbl)),
+            to_series_points(realtime.series_points(node_id, "net_if.rx_packets_rate", &lbl)),
+            to_series_points(realtime.series_points(node_id, "net_if.tx_packets_rate", &lbl)),
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    };
+
+    NodeDetailSeriesDto {
+        node_id: node_id.to_string(),
+        cpu,
+        iface,
+        available_cpus,
+        available_ifaces,
+        cpu_util,
+        cpu_softirq_pct,
+        softirq_net_rx_rate,
+        softirq_net_tx_rate,
+        if_rx_bytes_rate,
+        if_tx_bytes_rate,
+        if_rx_pps,
+        if_tx_pps,
+    }
 }
 
 pub fn build_overview_snapshot(
@@ -504,38 +746,9 @@ pub fn build_overview_snapshot(
 
 pub fn build_node_probes_dto(node_id: &str, realtime: &RealtimeStore) -> NodeProbesResponseDto {
     let latest = realtime.latest_for_node(node_id);
-    let mut keys: BTreeSet<(String, String)> = BTreeSet::new();
-    for (metric_id, labels_json) in latest.keys() {
-        if metric_id.starts_with("probe.") {
-            if let (Some(target), Some(proto)) = (
-                parse_single_label(labels_json, "target"),
-                parse_single_label(labels_json, "protocol"),
-            ) {
-                keys.insert((target, proto));
-            }
-        }
-    }
-    let mut targets = Vec::with_capacity(keys.len());
-    for (target, protocol) in keys {
-        let mut lbl_map = BTreeMap::new();
-        lbl_map.insert("protocol", protocol.as_str());
-        lbl_map.insert("target", target.as_str());
-        let lbl = serde_json::to_string(&lbl_map).unwrap_or_else(|_| "{}".to_string());
-        let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), lbl.clone())));
-        targets.push(ProbeTargetSummaryDto {
-            target,
-            protocol,
-            rtt_ms: get("probe.rtt_ms"),
-            jitter_ms: get("probe.jitter_ms"),
-            loss_ppm: get("probe.loss_ppm"),
-            sent: get("probe.sent"),
-            lost: get("probe.lost"),
-            dns_duration_ms: get("probe.dns_duration_ms"),
-        });
-    }
     NodeProbesResponseDto {
         node_id: node_id.to_string(),
-        targets,
+        targets: build_probes_from_latest(&latest),
     }
 }
 
@@ -545,40 +758,6 @@ pub fn build_conntrack_summary_dto(
     realtime: &RealtimeStore,
 ) -> ConntrackSummaryDto {
     let latest = realtime.latest_for_node(node_id);
-    let empty_lbl = "{}".to_string();
-    let get = |m: &str| point_to_datum(latest.get(&(m.to_string(), empty_lbl.clone())));
-    let count = get("conntrack.count");
-    let max = get("conntrack.max");
-    let utilization_pct = get("conntrack.utilization_pct");
-    let insert_failed = get("conntrack.insert_failed");
-    let drop = get("conntrack.drop");
-    let early_drop = get("conntrack.early_drop");
-
-    let (module_state, reason) = nodes
-        .get(node_id)
-        .and_then(|rec| {
-            rec.modules
-                .into_iter()
-                .find(|s| s.module_id == "conntrack")
-                .map(|s| (module_state_str(s.state), s.reason))
-        })
-        .unwrap_or_else(|| ("no_data".to_string(), String::new()));
-
-    let capacity_available = count.quality == "ok" && max.quality == "ok";
-    let stats_available =
-        insert_failed.quality == "ok" || drop.quality == "ok" || early_drop.quality == "ok";
-
-    ConntrackSummaryDto {
-        node_id: node_id.to_string(),
-        count,
-        max,
-        utilization_pct,
-        insert_failed,
-        drop,
-        early_drop,
-        module_state,
-        reason,
-        capacity_available,
-        stats_available,
-    }
+    let rec = nodes.get(node_id);
+    build_conntrack_from_latest(node_id, rec.as_ref(), &latest)
 }

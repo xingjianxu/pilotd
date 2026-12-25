@@ -20,6 +20,7 @@ export type { ModuleSubscriptionDto } from "./ModuleSubscriptionDto";
 export type { NeighborEntryDto } from "./NeighborEntryDto";
 export type { NodeConfigDetailDto } from "./NodeConfigDetailDto";
 export type { NodeConfigsListResponseDto } from "./NodeConfigsListResponseDto";
+export type { NodeDetailSeriesDto } from "./NodeDetailSeriesDto";
 export type { NodeIngestStatsDto } from "./NodeIngestStatsDto";
 export type { NodeOverviewDto } from "./NodeOverviewDto";
 export type { NodeProbesResponseDto } from "./NodeProbesResponseDto";

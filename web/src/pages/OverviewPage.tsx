@@ -6,6 +6,9 @@ import {
   buildAlignedPair,
   formatBytes,
   formatDataAge,
+  formatLossPpmDatum,
+  formatModuleStateLabel,
+  formatMsDatum,
   formatPercentDatum,
   formatRateDatum,
   type OverviewState,
@@ -178,7 +181,7 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
         key: "net",
         title: "主网卡速率",
         dataIndex: "primary_net_if",
-        width: 215,
+        width: 210,
         render: (_v, row) => {
           const p = row.primary_net_if;
           if (!p) return <span className="muted">无数据</span>;
@@ -187,6 +190,63 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
               <span>{`${p.iface} (${p.operstate})`}</span>
               <span className="muted">
                 {`RX ${formatRateDatum(p.rx_bytes_per_sec)} · TX ${formatRateDatum(p.tx_bytes_per_sec)}`}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
+        key: "conntrack",
+        title: "Conntrack",
+        dataIndex: "conntrack",
+        width: 145,
+        render: (_v, row) => {
+          const ct = row.conntrack;
+          if (!ct) return <span className="muted">无数据</span>;
+          if (!ct.capacity_available) {
+            return (
+              <div className="cell-stack">
+                <Tag>{formatModuleStateLabel(ct.module_state)}</Tag>
+                {ct.reason && <span className="muted">{ct.reason}</span>}
+              </div>
+            );
+          }
+          return (
+            <div className="cell-stack tabular">
+              <span>{formatPercentDatum(ct.utilization_pct)}</span>
+              <span className="muted">
+                {`${ct.count.value?.toFixed(0) ?? "—"} / ${ct.max.value?.toFixed(0) ?? "—"}`}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
+        key: "probe",
+        title: "探测 RTT",
+        dataIndex: "probes",
+        width: 170,
+        render: (_v, row) => {
+          const probes = row.probes ?? [];
+          if (probes.length === 0) {
+            const mod = row.modules.find((m) => m.module_id === "probe");
+            return (
+              <span className="muted">
+                {mod ? formatModuleStateLabel(mod.state) : "无数据"}
+              </span>
+            );
+          }
+          const primary = probes[0];
+          const rttText = formatMsDatum(primary.rtt_ms);
+          const lossText =
+            primary.loss_ppm.quality === "ok" && primary.loss_ppm.value !== null
+              ? formatLossPpmDatum(primary.loss_ppm)
+              : null;
+          return (
+            <div className="cell-stack tabular">
+              <span>{`${rttText}${lossText ? ` · 丢包 ${lossText}` : ""}`}</span>
+              <span className="muted">
+                {`${primary.protocol} ${primary.target}${probes.length > 1 ? ` (+${probes.length - 1})` : ""}`}
               </span>
             </div>
           );
@@ -243,7 +303,7 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
           pagination={false}
           columns={columns}
           dataSource={overview.nodes}
-          scroll={{ x: 1080 }}
+          scroll={{ x: 1380 }}
         />
       </Card>
 

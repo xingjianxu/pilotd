@@ -372,6 +372,7 @@ export default function App() {
             flowPaused={flowPaused}
             subTab={detailSubTab}
             onBack={() => setActiveTab("overview")}
+            onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
             onSubTabChange={(t) => {
               setDetailSubTab(t);

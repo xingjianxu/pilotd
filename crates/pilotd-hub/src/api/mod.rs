@@ -33,9 +33,9 @@ use crate::api::dto::{
 };
 use crate::api::overview::{
     active_lease_dtos, build_conntrack_summary_dto, build_node_detail_series,
-    build_node_lan_clients_dto, build_node_probes_dto, build_node_traffic_summary_dto,
-    build_node_view, build_overview_snapshot, build_storage_summary, empty_topology_dto,
-    flow_snapshot_to_dto, topology_to_dto,
+    build_node_domains_dto, build_node_lan_clients_dto, build_node_probes_dto,
+    build_node_traffic_summary_dto, build_node_view, build_overview_snapshot,
+    build_storage_summary, empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -118,10 +118,17 @@ struct NodeLanClientsHistoryQuery {
 }
 
 #[derive(Deserialize)]
+struct NodeDomainsQuery {
+    obs: Option<String>,
+    direction: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct NodeDomainsHistoryQuery {
     start_ms: Option<i64>,
     end_ms: Option<i64>,
     obs: Option<String>,
+    direction: Option<String>,
     limit: Option<usize>,
 }
 
@@ -180,6 +187,7 @@ pub fn build_router(state: WebState) -> Router {
             "/api/v1/nodes/{node_id}/lan_clients/history",
             get(get_node_lan_clients_history),
         )
+        .route("/api/v1/nodes/{node_id}/domains", get(get_node_domains))
         .route(
             "/api/v1/nodes/{node_id}/domains/history",
             get(get_node_domains_history),
@@ -1031,6 +1039,25 @@ async fn get_node_lan_clients_history(
     }
 }
 
+async fn get_node_domains(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeDomainsQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = build_node_domains_dto(
+        &node_id,
+        &state.nodes,
+        &state.realtime,
+        query.obs.as_deref(),
+        query.direction.as_deref(),
+    );
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
 async fn get_node_domains_history(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -1057,6 +1084,7 @@ async fn get_node_domains_history(
         start_ms,
         end_ms,
         query.obs.as_deref(),
+        query.direction.as_deref(),
         limit,
     ) {
         Ok(res) => {
@@ -1078,6 +1106,7 @@ async fn get_node_domains_history(
                     .map(|d| DomainRankDto {
                         scope: d.scope,
                         observation_point: d.observation_point,
+                        direction: d.direction,
                         source: d.source,
                         domain: d.domain,
                         evidence: d.evidence,

@@ -23,7 +23,7 @@ import {
 } from "./stores/overviewStore";
 
 type ActiveTab = "overview" | "detail" | "config" | "tokens";
-type DetailSubTab = "metrics" | "flows" | "clients" | "topology";
+type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology";
 
 declare global {
   interface Window {
@@ -48,10 +48,12 @@ export default function App() {
   const [detailHistoryMode, setDetailHistoryMode] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
+  const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
   const [flowPaused, setFlowPaused] = useState(false);
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
+  const [knownNodeIds, setKnownNodeIds] = useState<string[]>([]);
   const [flowsByNode, setFlowsByNode] = useState<Record<string, FlowSnapshotDto>>({});
   const [topologyByNode, setTopologyByNode] = useState<Record<string, NodeTopologyDto>>({});
   const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
@@ -94,6 +96,11 @@ export default function App() {
   const handleWsMessage = useCallback((msg: WsServerMessage) => {
     if (msg.type === "snapshot") {
       setOverview((prev) => applySnapshot(prev, msg.snapshot));
+      setKnownNodeIds((prev) => {
+        const next = new Set(prev);
+        for (const n of msg.snapshot.nodes) next.add(n.node_id);
+        return Array.from(next).sort();
+      });
       setLeasesByNode((prev) => {
         const next = { ...prev };
         for (const n of msg.snapshot.nodes) {
@@ -133,6 +140,13 @@ export default function App() {
       }));
     }
   }, []);
+
+  const detailNode = detailNodeId
+    ? overview.nodes.find((n) => n.node_id === detailNodeId) ?? null
+    : null;
+  const domainAttrMod = detailNode?.modules.find((m) => m.module_id === "domain_attr");
+  const domainAttrEnabled =
+    domainAttrMod?.state === "ok" || domainAttrMod?.state === "degraded";
 
   const computeSubscription = useCallback((): SubscribeMessage => {
     if (pageHidden) {
@@ -174,6 +188,14 @@ export default function App() {
           include_details: false,
         });
       }
+      if (detailSubTab === "domains" && !domainsHistoryMode && domainAttrEnabled) {
+        requests.push({
+          node_id: detailNodeId,
+          module_id: "domain_attr",
+          interval_ms: 3000,
+          include_details: false,
+        });
+      }
       return {
         type: "subscribe",
         node_ids: [detailNodeId],
@@ -198,7 +220,17 @@ export default function App() {
       requests: [],
       view: activeTab,
     };
-  }, [activeTab, clientsHistoryMode, detailHistoryMode, detailNodeId, detailSubTab, flowPaused, pageHidden]);
+  }, [
+    activeTab,
+    clientsHistoryMode,
+    detailHistoryMode,
+    detailNodeId,
+    detailSubTab,
+    domainAttrEnabled,
+    domainsHistoryMode,
+    flowPaused,
+    pageHidden,
+  ]);
 
   useEffect(() => {
     if (!session) {
@@ -278,6 +310,7 @@ export default function App() {
     wsRef.current?.close();
     setSession(null);
     setOverview(initialOverviewState());
+    setKnownNodeIds([]);
     setFlowsByNode({});
     setTopologyByNode({});
     setLeasesByNode({});
@@ -372,6 +405,7 @@ export default function App() {
         ) : activeTab === "detail" && detailNodeId ? (
           <NodeDetailPage
             nodeId={detailNodeId}
+            availableNodeIds={knownNodeIds}
             overview={overview}
             liveFlow={flowsByNode[detailNodeId] ?? null}
             topology={topologyByNode[detailNodeId] ?? null}
@@ -379,12 +413,14 @@ export default function App() {
             theme={theme}
             historyMode={detailHistoryMode}
             clientsHistoryMode={clientsHistoryMode}
+            domainsHistoryMode={domainsHistoryMode}
             flowPaused={flowPaused}
             subTab={detailSubTab}
             onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
             onClientsHistoryModeChange={setClientsHistoryMode}
+            onDomainsHistoryModeChange={setDomainsHistoryMode}
             onSubTabChange={(t) => {
               setDetailSubTab(t);
               if (t !== "flows") {

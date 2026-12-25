@@ -282,3 +282,54 @@ export function formatCoverageLabel(coverage: string): string {
       return "未上报";
   }
 }
+
+export function formatAttributionRatio(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || Number.isNaN(ratio)) {
+    return "无数据";
+  }
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+export function formatDomainEvidenceLabel(evidence: string): string {
+  switch (evidence) {
+    case "dns_answer":
+      return "DNS 应答";
+    case "tls_sni":
+      return "TLS SNI";
+    case "merged":
+      return "维度归并（估算）";
+    case "shared_ip":
+      return "共享 IP";
+    case "expired":
+      return "映射过期";
+    case "encrypted_dns":
+      return "加密 DNS";
+    case "ech":
+      return "TLS ECH";
+    case "quic":
+      return "QUIC";
+    case "proxy_reuse":
+      return "代理复用";
+    case "no_evidence":
+      return "无证据";
+    case "none":
+      return "无";
+    default:
+      return evidence || "无证据";
+  }
+}
+
+export function formatDirectionLabel(direction: string): string {
+  switch (direction) {
+    case "upload":
+      return "上行 (upload)";
+    case "download":
+      return "下行 (download)";
+    case "ingress":
+      return "入站 (ingress)";
+    case "egress":
+      return "出站 (egress)";
+    default:
+      return direction || "全部";
+  }
+}

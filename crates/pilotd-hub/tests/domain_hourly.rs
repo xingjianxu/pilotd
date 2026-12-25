@@ -346,6 +346,7 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
         base_now - RETENTION_30D_MS,
         base_now + BUCKET_1H_MS,
         Some("lan_ingress"),
+        None,
         50,
     )
     .unwrap();
@@ -407,6 +408,7 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
         base_now + BUCKET_1H_MS
     );
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(&uri)
@@ -427,6 +429,102 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
     assert_eq!(json["coverage_by_obs"][0]["attributed_bytes"], 950);
     assert_eq!(json["coverage_by_obs"][0]["unknown_bytes"], 300);
     assert_eq!(json["coverage_by_obs"][0]["metering_coverage"], "partial");
+    assert!(leases.active_for_node("r1").is_empty());
+
+    // Direction filter isolates upload vs empty egress (no fabricated zero coverage).
+    let up_uri = format!(
+        "/api/v1/nodes/r1/domains/history?start_ms={}&end_ms={}&obs=lan_ingress&direction=upload",
+        base_now - RETENTION_30D_MS,
+        base_now + BUCKET_1H_MS
+    );
+    let up_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&up_uri)
+                .header(header::COOKIE, format!("pilotd_session={sess_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status(), StatusCode::OK);
+    let up_json: JsonValue = serde_json::from_slice(
+        &axum::body::to_bytes(up_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(up_json["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["direction"] == "upload"));
+
+    let empty_uri = format!(
+        "/api/v1/nodes/r1/domains/history?start_ms={}&end_ms={}&obs=lan_ingress&direction=egress",
+        base_now - RETENTION_30D_MS,
+        base_now + BUCKET_1H_MS
+    );
+    let empty_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&empty_uri)
+                .header(header::COOKIE, format!("pilotd_session={sess_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.status(), StatusCode::OK);
+    let empty_json: JsonValue = serde_json::from_slice(
+        &axum::body::to_bytes(empty_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(empty_json["domains"].as_array().unwrap().is_empty());
+    assert!(empty_json["coverage_by_obs"].as_array().unwrap().is_empty());
+
+    // Live domains endpoint: 401 without session, 200 with session, zero boost leases.
+    let live_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/nodes/r1/domains")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(live_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let live_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/nodes/r1/domains?obs=lan_ingress&direction=upload")
+                .header(header::COOKIE, format!("pilotd_session={sess_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(live_resp.status(), StatusCode::OK);
+    let live_json: JsonValue = serde_json::from_slice(
+        &axum::body::to_bytes(live_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(live_json["node_id"], "r1");
+    assert_eq!(live_json["estimated"], false);
+    assert_eq!(
+        live_json["coverage_by_obs"][0]["metering_coverage"],
+        "partial"
+    );
+    assert_eq!(live_json["coverage_by_obs"][0]["observed_bytes"], 1_250);
+    assert_eq!(live_json["coverage_by_obs"][0]["attributed_bytes"], 950);
     assert!(leases.active_for_node("r1").is_empty());
 
     // 30-day retention cleanup removes both data and meta.

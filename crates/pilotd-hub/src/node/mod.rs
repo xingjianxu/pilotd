@@ -36,6 +36,15 @@ fn now_ms() -> i64 {
 }
 
 impl NodeRegistry {
+    pub fn takeover_conn(&self, node_id: &str, new_conn_id: &str) {
+        if let Ok(mut guard) = self.nodes.lock() {
+            if let Some(node) = guard.get_mut(node_id) {
+                node.conn_id = Some(new_conn_id.to_string());
+                node.online = true;
+            }
+        }
+    }
+
     pub fn on_hello(&self, hello: &HelloReq, conn_id: &str, acked_seq: u64) {
         let now = now_ms();
         if let Ok(mut guard) = self.nodes.lock() {
@@ -84,9 +93,31 @@ impl NodeRegistry {
         }
     }
 
+    pub fn on_status_report_for_conn(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+        report: &NodeStatusReport,
+    ) -> bool {
+        let now = now_ms();
+        if let Ok(mut guard) = self.nodes.lock() {
+            if let Some(node) = guard.get_mut(node_id) {
+                if node.conn_id.as_deref() != Some(conn_id) {
+                    return false;
+                }
+                node.config_version = report.config_version;
+                node.modules = report.modules.clone();
+                node.last_seen_ms = now;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn on_telemetry_committed(
         &self,
         node_id: &str,
+        session_id: &[u8],
         acked_seq: u64,
         latest_sample_ms: Option<i64>,
     ) {
@@ -94,7 +125,9 @@ impl NodeRegistry {
         if let Ok(mut guard) = self.nodes.lock() {
             if let Some(node) = guard.get_mut(node_id) {
                 node.last_seen_ms = now;
-                node.acked_seq = acked_seq;
+                if node.session_id.as_slice() == session_id {
+                    node.acked_seq = node.acked_seq.max(acked_seq);
+                }
                 if let Some(ts) = latest_sample_ms {
                     node.last_sample_at_ms =
                         Some(node.last_sample_at_ms.map(|p| p.max(ts)).unwrap_or(ts));
@@ -103,16 +136,18 @@ impl NodeRegistry {
         }
     }
 
-    pub fn on_disconnect(&self, node_id: &str, conn_id: &str) {
+    pub fn on_disconnect(&self, node_id: &str, conn_id: &str) -> bool {
         if let Ok(mut guard) = self.nodes.lock() {
             if let Some(node) = guard.get_mut(node_id) {
                 if node.conn_id.as_deref() == Some(conn_id) {
                     node.online = false;
                     node.conn_id = None;
                     node.last_seen_ms = now_ms();
+                    return true;
                 }
             }
         }
+        false
     }
 
     pub fn list(&self) -> Vec<NodeRecord> {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -71,31 +71,94 @@ pub struct RevokeResult {
     pub closed_streams: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CancelReason {
+    None = 0,
+    TokenRevoked = 1,
+    SessionSuperseded = 2,
+}
+
+#[derive(Clone)]
+pub struct StreamCancel {
+    token: CancellationToken,
+    reason: Arc<AtomicU8>,
+}
+
+impl Default for StreamCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StreamCancel {
+    pub fn new() -> Self {
+        Self {
+            token: CancellationToken::new(),
+            reason: Arc::new(AtomicU8::new(CancelReason::None as u8)),
+        }
+    }
+
+    pub fn cancel_with(&self, reason: CancelReason) -> bool {
+        let was_cancelled = self.token.is_cancelled();
+        let incoming = reason as u8;
+        if incoming == CancelReason::TokenRevoked as u8 {
+            self.reason.store(incoming, Ordering::SeqCst);
+        } else {
+            let _ = self.reason.compare_exchange(
+                CancelReason::None as u8,
+                incoming,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+        self.token.cancel();
+        !was_cancelled
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    pub fn reason(&self) -> CancelReason {
+        match self.reason.load(Ordering::SeqCst) {
+            1 => CancelReason::TokenRevoked,
+            2 => CancelReason::SessionSuperseded,
+            _ => CancelReason::None,
+        }
+    }
+
+    pub async fn cancelled(&self) {
+        self.token.cancelled().await;
+    }
+}
+
 #[derive(Clone)]
 pub struct StreamEntry {
     pub token_id: String,
     pub node_id: String,
     pub conn_id: String,
-    pub cancel: CancellationToken,
+    pub cancel: StreamCancel,
 }
 
 struct ActiveConn {
     token_id: String,
     node_id: String,
-    control_cancel: CancellationToken,
-    stream_cancels: Vec<CancellationToken>,
+    control_cancel: StreamCancel,
+    stream_cancels: Vec<StreamCancel>,
 }
 
 #[derive(Clone, Default)]
 pub struct StreamRegistry {
     seq: Arc<AtomicU64>,
     conns: Arc<Mutex<HashMap<String, ActiveConn>>>,
-    token_streams: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
+    node_active_conn: Arc<Mutex<HashMap<String, String>>>,
+    token_streams: Arc<Mutex<HashMap<String, Vec<StreamCancel>>>>,
 }
 
 impl StreamRegistry {
-    pub fn register_pending_control(&self, token_id: &str) -> CancellationToken {
-        let cancel = CancellationToken::new();
+    pub fn register_pending_control(&self, token_id: &str) -> StreamCancel {
+        let cancel = StreamCancel::new();
         if let Ok(mut by_tok) = self.token_streams.lock() {
             let list = by_tok.entry(token_id.to_string()).or_default();
             list.retain(|t| !t.is_cancelled());
@@ -108,12 +171,32 @@ impl StreamRegistry {
         &self,
         token_id: &str,
         node_id: &str,
-        cancel: CancellationToken,
-    ) -> String {
+        cancel: StreamCancel,
+    ) -> (String, Option<String>) {
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let conn_id = format!("{node_id}-{id}");
-        if let Ok(mut conns) = self.conns.lock() {
-            conns.insert(
+        let mut conns = self.conns.lock().ok();
+        let mut superseded_id = None;
+        let mut superseded_token = None;
+
+        if let Some(ref mut active_map) = conns {
+            if let Ok(mut by_node) = self.node_active_conn.lock() {
+                if let Some(old_id) = by_node.insert(node_id.to_string(), conn_id.clone()) {
+                    if old_id != conn_id {
+                        if let Some(old_conn) = active_map.remove(&old_id) {
+                            old_conn
+                                .control_cancel
+                                .cancel_with(CancelReason::SessionSuperseded);
+                            for sc in old_conn.stream_cancels {
+                                sc.cancel_with(CancelReason::SessionSuperseded);
+                            }
+                            superseded_token = Some(old_conn.token_id);
+                        }
+                        superseded_id = Some(old_id);
+                    }
+                }
+            }
+            active_map.insert(
                 conn_id.clone(),
                 ActiveConn {
                     token_id: token_id.to_string(),
@@ -123,12 +206,24 @@ impl StreamRegistry {
                 },
             );
         }
-        conn_id
+        drop(conns);
+
+        if let Some(old_tok) = superseded_token {
+            if let Ok(mut by_tok) = self.token_streams.lock() {
+                if let Some(list) = by_tok.get_mut(&old_tok) {
+                    list.retain(|t| !t.is_cancelled());
+                    if list.is_empty() {
+                        by_tok.remove(&old_tok);
+                    }
+                }
+            }
+        }
+        (conn_id, superseded_id)
     }
 
     pub fn register_control(&self, token_id: &str, node_id: &str) -> StreamEntry {
         let cancel = self.register_pending_control(token_id);
-        let conn_id = self.bind_control_conn(token_id, node_id, cancel.clone());
+        let (conn_id, _) = self.bind_control_conn(token_id, node_id, cancel.clone());
         StreamEntry {
             token_id: token_id.to_string(),
             node_id: node_id.to_string(),
@@ -142,8 +237,18 @@ impl StreamRegistry {
         token_id: &str,
         node_id: &str,
         conn_id: &str,
-    ) -> Option<CancellationToken> {
+    ) -> Option<StreamCancel> {
         let mut conns = self.conns.lock().ok()?;
+        let is_active = self
+            .node_active_conn
+            .lock()
+            .ok()?
+            .get(node_id)
+            .map(String::as_str)
+            == Some(conn_id);
+        if !is_active {
+            return None;
+        }
         let conn = conns.get_mut(conn_id)?;
         if conn.node_id != node_id
             || conn.token_id != token_id
@@ -151,7 +256,7 @@ impl StreamRegistry {
         {
             return None;
         }
-        let cancel = CancellationToken::new();
+        let cancel = StreamCancel::new();
         conn.stream_cancels.retain(|t| !t.is_cancelled());
         conn.stream_cancels.push(cancel.clone());
         if let Ok(mut by_tok) = self.token_streams.lock() {
@@ -162,13 +267,8 @@ impl StreamRegistry {
         Some(cancel)
     }
 
-    pub fn release_stream(
-        &self,
-        token_id: &str,
-        conn_id: Option<&str>,
-        cancel: &CancellationToken,
-    ) {
-        cancel.cancel();
+    pub fn release_stream(&self, token_id: &str, conn_id: Option<&str>, cancel: &StreamCancel) {
+        cancel.cancel_with(CancelReason::None);
         if let Some(cid) = conn_id {
             if let Ok(mut conns) = self.conns.lock() {
                 if let Some(conn) = conns.get_mut(cid) {
@@ -187,11 +287,20 @@ impl StreamRegistry {
     }
 
     pub fn remove_control(&self, token_id: &str, conn_id: &str) {
+        let mut removed_node = None;
         if let Ok(mut conns) = self.conns.lock() {
             if let Some(conn) = conns.remove(conn_id) {
-                conn.control_cancel.cancel();
+                removed_node = Some(conn.node_id);
+                conn.control_cancel.cancel_with(CancelReason::None);
                 for sc in conn.stream_cancels {
-                    sc.cancel();
+                    sc.cancel_with(CancelReason::None);
+                }
+            }
+        }
+        if let Some(node_id) = removed_node {
+            if let Ok(mut by_node) = self.node_active_conn.lock() {
+                if by_node.get(&node_id).map(String::as_str) == Some(conn_id) {
+                    by_node.remove(&node_id);
                 }
             }
         }
@@ -210,13 +319,13 @@ impl StreamRegistry {
         if let Ok(mut by_tok) = self.token_streams.lock() {
             if let Some(list) = by_tok.remove(token_id) {
                 for tok in list {
-                    if !tok.is_cancelled() {
-                        tok.cancel();
+                    if tok.cancel_with(CancelReason::TokenRevoked) {
                         closed += 1;
                     }
                 }
             }
         }
+        let mut removed_pairs = Vec::new();
         if let Ok(mut conns) = self.conns.lock() {
             let affected: Vec<String> = conns
                 .iter()
@@ -225,15 +334,23 @@ impl StreamRegistry {
                 .collect();
             for cid in affected {
                 if let Some(conn) = conns.remove(&cid) {
-                    if !conn.control_cancel.is_cancelled() {
-                        conn.control_cancel.cancel();
+                    removed_pairs.push((conn.node_id, cid));
+                    if conn.control_cancel.cancel_with(CancelReason::TokenRevoked) {
                         closed += 1;
                     }
                     for sc in conn.stream_cancels {
-                        if !sc.is_cancelled() {
-                            sc.cancel();
+                        if sc.cancel_with(CancelReason::TokenRevoked) {
                             closed += 1;
                         }
+                    }
+                }
+            }
+        }
+        if !removed_pairs.is_empty() {
+            if let Ok(mut by_node) = self.node_active_conn.lock() {
+                for (nid, cid) in removed_pairs {
+                    if by_node.get(&nid).map(String::as_str) == Some(cid.as_str()) {
+                        by_node.remove(&nid);
                     }
                 }
             }
@@ -526,7 +643,7 @@ impl TokenStore {
         let now = now_ms();
         let row: Option<(Option<i64>, Option<i64>)> = match self
             .db
-            .with_conn(|conn| {
+            .with_read_conn(|conn| {
                 conn.query_row(
                     "SELECT expires_at_ms, revoked_at_ms FROM node_tokens WHERE token_id = ?1",
                     [token_id],
@@ -558,7 +675,7 @@ impl TokenStore {
             Option<i64>,
         ) = self
             .db
-            .with_conn(|conn| {
+            .with_read_conn(|conn| {
                 conn.query_row(
                     "SELECT token_id, node_id, token_hash, expires_at_ms, revoked_at_ms
                      FROM node_tokens WHERE token_hash = ?1",

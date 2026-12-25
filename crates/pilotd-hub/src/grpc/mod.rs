@@ -20,12 +20,11 @@ use prost::Message;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
-use tokio_util::sync::CancellationToken;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::info;
 
-use crate::auth::{StreamRegistry, TokenStore, VerifiedToken};
+use crate::auth::{CancelReason, StreamCancel, StreamRegistry, TokenStore, VerifiedToken};
 use crate::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
 use crate::node::NodeRegistry;
 use crate::realtime::RealtimeStore;
@@ -69,6 +68,7 @@ fn map_ingest_err(err: IngestError) -> Status {
     match err {
         IngestError::InvalidFrame(m) => Status::invalid_argument(m),
         IngestError::ResyncRequired { .. } => Status::failed_precondition(err.to_string()),
+        IngestError::SessionSuperseded => Status::aborted(err.to_string()),
         IngestError::PendingBudgetExceeded { .. } => Status::resource_exhausted(err.to_string()),
         IngestError::StorageFailed(m) => Status::unavailable(m),
         IngestError::ShuttingDown => Status::unavailable("hub shutting down"),
@@ -82,15 +82,18 @@ struct ControlStreamGuard {
     node_id: String,
     token_id: String,
     conn_id: Option<String>,
-    cancel: CancellationToken,
+    cancel: StreamCancel,
 }
 
 impl Drop for ControlStreamGuard {
     fn drop(&mut self) {
         if let Some(cid) = self.conn_id.take() {
             self.streams.remove_control(&self.token_id, &cid);
-            self.nodes.on_disconnect(&self.node_id, &cid);
-            self.realtime.notify_node_status(&self.node_id, false);
+            if self.cancel.reason() != CancelReason::SessionSuperseded
+                && self.nodes.on_disconnect(&self.node_id, &cid)
+            {
+                self.realtime.notify_node_status(&self.node_id, false);
+            }
         } else {
             self.streams
                 .release_stream(&self.token_id, None, &self.cancel);
@@ -102,13 +105,39 @@ struct DataStreamGuard {
     streams: StreamRegistry,
     token_id: String,
     conn_id: String,
-    cancel: CancellationToken,
+    cancel: StreamCancel,
 }
 
 impl Drop for DataStreamGuard {
     fn drop(&mut self) {
         self.streams
             .release_stream(&self.token_id, Some(&self.conn_id), &self.cancel);
+    }
+}
+
+fn cancel_notice_and_status(cancel: &StreamCancel) -> (HubControl, Status) {
+    match cancel.reason() {
+        CancelReason::SessionSuperseded => (
+            HubControl {
+                body: Some(HubCtrlBody::Error(ErrorNotice {
+                    code: ErrorCode::SessionSuperseded as i32,
+                    message: "connection superseded by newer handshake".into(),
+                    min_supported_protocol_version: MIN_SUPPORTED_PROTOCOL_VERSION,
+                    max_supported_protocol_version: MAX_SUPPORTED_PROTOCOL_VERSION,
+                })),
+            },
+            Status::aborted("connection superseded by newer handshake"),
+        ),
+        _ => (revoked_notice(), Status::unauthenticated("token revoked")),
+    }
+}
+
+fn data_cancel_status(cancel: &StreamCancel) -> Status {
+    match cancel.reason() {
+        CancelReason::SessionSuperseded => {
+            Status::aborted("connection superseded by newer handshake")
+        }
+        _ => Status::unauthenticated("token revoked"),
     }
 }
 
@@ -212,8 +241,9 @@ impl PilotdService for PilotdGrpcService {
                 let maybe_item = tokio::select! {
                     biased;
                     _ = guard.cancel.cancelled() => {
-                        let _ = tx.send(Ok(revoked_notice())).await;
-                        let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
+                        let (notice, status) = cancel_notice_and_status(&guard.cancel);
+                        let _ = tx.send(Ok(notice)).await;
+                        let _ = tx.send(Err(status)).await;
                         break;
                     }
                     item = inbound.next() => item,
@@ -276,33 +306,49 @@ impl PilotdService for PilotdGrpcService {
                                 break;
                             }
                         }
-                        let acked_seq =
-                            match ingest.session_acked_seq(&auth_node_id, &hello.session_id) {
-                                Ok(s) => s,
-                                Err(e) => {
-                                    let _ = tx
-                                        .send(Err(Status::unavailable(format!(
-                                            "failed to load session progress: {e}"
-                                        ))))
-                                        .await;
-                                    break;
-                                }
-                            };
-                        let conn_id = guard.streams.bind_control_conn(
+                        let (conn_id, superseded_conn) = guard.streams.bind_control_conn(
                             &guard.token_id,
                             &auth_node_id,
                             guard.cancel.clone(),
                         );
+                        nodes.takeover_conn(&auth_node_id, &conn_id);
+                        guard.conn_id = Some(conn_id.clone());
+                        let acked_seq = match ingest
+                            .takeover_node(&auth_node_id, &conn_id, &hello.session_id)
+                            .await
+                        {
+                            Ok(s) => s,
+                            Err(e) => {
+                                let _ = tx.send(Err(map_ingest_err(e))).await;
+                                break;
+                            }
+                        };
+                        if guard.cancel.is_cancelled() || !tokens.is_token_active(&guard.token_id) {
+                            let (notice, status) = if guard.cancel.is_cancelled() {
+                                cancel_notice_and_status(&guard.cancel)
+                            } else {
+                                (
+                                    revoked_notice(),
+                                    Status::unauthenticated("token revoked or expired"),
+                                )
+                            };
+                            let _ = tx.send(Ok(notice)).await;
+                            let _ = tx.send(Err(status)).await;
+                            break;
+                        }
+                        let resync_required = hello.local_first_seq > 0
+                            && hello.local_first_seq > acked_seq.saturating_add(1);
                         nodes.on_hello(&hello, &conn_id, acked_seq);
                         realtime.notify_node_status(&auth_node_id, true);
                         info!(
                             node_id = %auth_node_id,
                             token_id = %guard.token_id,
                             conn_id = %conn_id,
+                            superseded = ?superseded_conn,
                             acked_seq,
+                            resync_required,
                             "control stream established"
                         );
-                        guard.conn_id = Some(conn_id.clone());
                         let ack = HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
                                 conn_id,
@@ -315,7 +361,7 @@ impl PilotdService for PilotdGrpcService {
                                     .clamp(64 * 1024, 1024 * 1024),
                                 protocol_version: PROTOCOL_VERSION,
                                 server_time_ms: now_ms(),
-                                resync_required: false,
+                                resync_required,
                             })),
                         };
                         if tx.send(Ok(ack)).await.is_err() {
@@ -343,15 +389,15 @@ impl PilotdService for PilotdGrpcService {
                         }
                     }
                     Some(AgentCtrlBody::StatusReport(report)) => {
-                        if guard.conn_id.is_none() {
+                        let Some(cid) = guard.conn_id.as_deref() else {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(
                                     "HelloReq required before control messages",
                                 )))
                                 .await;
                             break;
-                        }
-                        nodes.on_status_report(&auth_node_id, &report);
+                        };
+                        nodes.on_status_report_for_conn(&auth_node_id, cid, &report);
                     }
                     Some(AgentCtrlBody::ConfigAck(_)) | Some(AgentCtrlBody::LeaseAck(_)) => {
                         if guard.conn_id.is_none() {
@@ -394,6 +440,7 @@ impl PilotdService for PilotdGrpcService {
 
         let ingest = self.ingest.clone();
         let node_id = verified.node_id;
+        let conn_id_for_ingest = binding.conn_id.clone();
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(64);
         let guard = DataStreamGuard {
@@ -422,7 +469,7 @@ impl PilotdService for PilotdGrpcService {
                 tokio::select! {
                     biased;
                     _ = _guard.cancel.cancelled() => {
-                        let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
+                        let _ = tx.send(Err(data_cancel_status(&_guard.cancel))).await;
                         break;
                     }
                     res = async {
@@ -461,7 +508,7 @@ impl PilotdService for PilotdGrpcService {
                             Err(_) => break,
                         };
                         let session_id = frame.session_id.clone();
-                        match ingest.enqueue_frame(&node_id, frame) {
+                        match ingest.enqueue_frame_for_conn(&node_id, &conn_id_for_ingest, frame) {
                             Ok(EnqueueOutcome::AlreadyAcked(acked_seq)) => {
                                 if active_wait.is_none() && queued_waits.is_empty() {
                                     if tx.send(Ok(MetricAck { session_id, acked_seq })).await.is_err() {
@@ -518,7 +565,7 @@ impl PilotdService for PilotdGrpcService {
             let maybe_item = tokio::select! {
                 biased;
                 _ = _guard.cancel.cancelled() => {
-                    return Err(Status::unauthenticated("token revoked"));
+                    return Err(data_cancel_status(&_guard.cancel));
                 }
                 item = inbound.next() => item,
             };

@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -26,6 +27,8 @@ pub struct AgentConfig {
     pub policy: PolicyConfig,
     #[serde(default)]
     pub limits: LimitsConfig,
+    #[serde(default)]
+    pub collector: CollectorSection,
     #[serde(default)]
     pub runtime: RuntimeConfig,
 }
@@ -96,6 +99,47 @@ impl Default for LimitsConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CollectorSection {
+    #[serde(default)]
+    pub default_interval_ms: Option<u32>,
+    #[serde(default)]
+    pub systemd_units: Vec<String>,
+    #[serde(default)]
+    pub dbus_socket: Option<PathBuf>,
+    #[serde(default)]
+    pub proc_root: Option<PathBuf>,
+    #[serde(default)]
+    pub sys_root: Option<PathBuf>,
+    #[serde(default)]
+    pub use_netlink: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleSnapshotConfig {
+    pub enabled: bool,
+    pub interval_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectiveConfigSnapshot {
+    pub version: u64,
+    pub modules: HashMap<String, ModuleSnapshotConfig>,
+}
+
+impl EffectiveConfigSnapshot {
+    pub fn load_from_state_dir(state_dir: &Path) -> Option<Self> {
+        let path = state_dir.join("effective-config.json");
+        let raw = fs::read_to_string(path).ok()?;
+        let parsed: Self = serde_json::from_str(&raw).ok()?;
+        if parsed.version == 0 {
+            return None;
+        }
+        Some(parsed)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     #[serde(default)]
     pub status_file: Option<PathBuf>,
@@ -144,6 +188,44 @@ impl AgentConfig {
         } else {
             "basic"
         }
+    }
+
+    pub fn effective_default_interval_ms(&self) -> u32 {
+        let profile_default = match self.profile_name() {
+            "basic" => 15_000,
+            _ => 5_000,
+        };
+        let raw = self
+            .collector
+            .default_interval_ms
+            .unwrap_or(profile_default);
+        let floor = self.limits.min_interval_ms.min(u32::MAX as u64) as u32;
+        raw.max(floor).max(1000)
+    }
+
+    pub fn proc_root(&self) -> PathBuf {
+        self.collector
+            .proc_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/proc"))
+    }
+
+    pub fn sys_root(&self) -> PathBuf {
+        self.collector
+            .sys_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/sys"))
+    }
+
+    pub fn dbus_socket(&self) -> PathBuf {
+        self.collector
+            .dbus_socket
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/run/dbus/system_bus_socket"))
+    }
+
+    pub fn use_netlink(&self) -> bool {
+        self.collector.use_netlink.unwrap_or(true)
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {

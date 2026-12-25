@@ -1,1 +1,152 @@
-// Collector trait and built-in collectors are implemented in Issue #10.
+pub mod net_if;
+pub mod sys;
+
+use std::time::Instant;
+
+use pilotd_proto::v1::{
+    CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, ModuleCapability,
+    ModuleState,
+};
+use thiserror::Error;
+
+use crate::source::SystemSources;
+
+pub use net_if::NetIfCollector;
+pub use sys::SysCollector;
+
+pub mod metrics {
+    pub const SYS_CPU_UTILIZATION: &str = "sys.cpu.utilization";
+    pub const SYS_CPU_SOFTIRQ_PCT: &str = "sys.cpu.softirq_pct";
+    pub const SYS_CPU_IOWAIT_PCT: &str = "sys.cpu.iowait_pct";
+    pub const SYS_SOFTIRQ_NET_RX_RATE: &str = "sys.softirq.net_rx_rate";
+    pub const SYS_SOFTIRQ_NET_TX_RATE: &str = "sys.softirq.net_tx_rate";
+    pub const SYS_MEM_TOTAL_BYTES: &str = "sys.mem.total_bytes";
+    pub const SYS_MEM_AVAILABLE_BYTES: &str = "sys.mem.available_bytes";
+    pub const SYS_MEM_USED_BYTES: &str = "sys.mem.used_bytes";
+    pub const SYS_MEM_USED_PCT: &str = "sys.mem.used_pct";
+    pub const SYS_SWAP_TOTAL_BYTES: &str = "sys.swap.total_bytes";
+    pub const SYS_SWAP_USED_BYTES: &str = "sys.swap.used_bytes";
+    pub const SYS_LOAD_1M: &str = "sys.load.1m";
+    pub const SYS_LOAD_5M: &str = "sys.load.5m";
+    pub const SYS_LOAD_15M: &str = "sys.load.15m";
+    pub const SYS_TEMP_MILLICELSIUS: &str = "sys.temp.millicelsius";
+    pub const SYS_SYSTEMD_UNIT_STATE: &str = "sys.systemd.unit_state";
+
+    pub const NET_IF_RX_BYTES_RATE: &str = "net_if.rx_bytes_rate";
+    pub const NET_IF_TX_BYTES_RATE: &str = "net_if.tx_bytes_rate";
+    pub const NET_IF_RX_PACKETS_RATE: &str = "net_if.rx_packets_rate";
+    pub const NET_IF_TX_PACKETS_RATE: &str = "net_if.tx_packets_rate";
+    pub const NET_IF_RX_DROPPED: &str = "net_if.rx_dropped";
+    pub const NET_IF_TX_DROPPED: &str = "net_if.tx_dropped";
+    pub const NET_IF_RX_ERRORS: &str = "net_if.rx_errors";
+    pub const NET_IF_TX_ERRORS: &str = "net_if.tx_errors";
+    pub const NET_IF_OPERSTATE: &str = "net_if.operstate";
+}
+
+#[derive(Debug, Error)]
+pub enum CollectorError {
+    #[error("collector source error: {0}")]
+    Source(#[from] crate::source::SourceError),
+    #[error("collector configuration error: {0}")]
+    Config(String),
+    #[error("collector failure: {0}")]
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectorMeta {
+    pub module_id: &'static str,
+    pub min_interval_ms: u32,
+    pub default_interval_ms: u32,
+    pub supports_details: bool,
+    pub required_caps: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectiveModuleConfig {
+    pub enabled: bool,
+    pub interval_ms: u32,
+    pub include_details: bool,
+}
+
+pub struct InitContext {
+    pub sources: SystemSources,
+    pub cap_eff_mask: u64,
+    pub systemd_units: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CollectContext {
+    pub collected_at_ms: i64,
+    pub now: Instant,
+    pub expected_interval_ms: u64,
+    pub include_details: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectOutput {
+    pub samples: Vec<MetricSample>,
+    pub state: ModuleState,
+    pub coverage: CoverageState,
+    pub reason: String,
+}
+
+impl CollectOutput {
+    pub fn ok(samples: Vec<MetricSample>) -> Self {
+        Self {
+            samples,
+            state: ModuleState::Ok,
+            coverage: CoverageState::Full,
+            reason: String::new(),
+        }
+    }
+
+    pub fn degraded(samples: Vec<MetricSample>, reason: String) -> Self {
+        Self {
+            samples,
+            state: ModuleState::Degraded,
+            coverage: CoverageState::Partial,
+            reason,
+        }
+    }
+}
+
+pub trait Collector: Send + 'static {
+    fn meta(&self) -> CollectorMeta;
+    fn init(&mut self, ctx: &InitContext) -> ModuleCapability;
+    fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError>;
+    fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError>;
+    fn shutdown(&mut self);
+}
+
+pub(crate) fn label(key: &str, value: impl Into<String>) -> Label {
+    Label {
+        key: key.to_string(),
+        value: value.into(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_sample(
+    collected_at_ms: i64,
+    metric_id: &str,
+    unit: MetricUnit,
+    kind: MetricKind,
+    labels: Vec<Label>,
+    covered_duration_ms: Option<u64>,
+    quality: DataQuality,
+    coverage: CoverageState,
+    value: Option<pilotd_proto::v1::metric_sample::Value>,
+) -> MetricSample {
+    MetricSample {
+        collected_at_ms,
+        metric_id: metric_id.to_string(),
+        unit: unit as i32,
+        kind: kind as i32,
+        labels,
+        covered_duration_ms,
+        quality: quality as i32,
+        coverage: coverage as i32,
+        value,
+    }
+}

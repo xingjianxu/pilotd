@@ -734,6 +734,7 @@ dependencies = [
 name = "pilotd-agent"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "pilotd-proto",
  "serde",
  "serde_json",
@@ -741,6 +742,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "toml",
  "tonic",
  "tower",

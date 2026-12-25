@@ -1,0 +1,66 @@
+# 软路由观测、主动探测与 eBPF
+
+本文说明如何在 Arch Linux 软路由上按需启用增强观测能力，以及各数据源的权限要求与覆盖边界。
+
+## Conntrack 低频统计与按需明细
+
+- **空闲低频模式**：Agent 仅读取 `nf_conntrack_count` / `nf_conntrack_max` 与 ctnetlink 每 CPU 统计（`IPCTNL_MSG_CT_GET_STATS_CPU`），报告 `insert_failed`、`drop`、`early_drop`。无需开启 `nf_conntrack_acct`。
+- **按需连接明细**：必须同时满足以下条件才会执行有超时与并发限制的 ctnetlink 扫描：
+  1. Agent 配置 `[policy].allow_conntrack_details = true` 且持有 `CAP_NET_ADMIN`。
+  2. 至少有一个 Web 订阅者打开连接流标签页且未暂停。
+- **限制与零落盘**：默认最多展示 `limits.max_flow_entries`（`2000`）条且编码不超过 `512 KiB`。截断或扫描中断会分别标记 `display_truncated` 与 `scan_incomplete`。最后一个订阅结束后立即停止扫描并释放各端快照，连接明细全程不写入 SQLite 或日志。
+
+## 主动探测（`probe`）白名单
+
+主动探测仅允许对 Agent 本地 `[policy].probe_targets` 白名单匹配的目标执行。规则在 `crates/pilotd-agent/src/source/probe.rs` 中严格校验，支持三种协议：
+
+| 协议 | 允许规则语法示例 | 权限与说明 |
+| :--- | :--- | :--- |
+| ICMP | `icmp://192.0.2.1`、`icmp://10.0.0.0/24` | 原始 ICMP 套接字需要 `CAP_NET_RAW`；禁止指定端口 |
+| TCP | `tcp://192.0.2.10:443`、`tcp://127.0.0.0/24:*` | 无需额外 Capabilities；必须显式指定端口或 `*` |
+| DNS | `dns://192.0.2.53:53/example.com`、`dns://10.0.0.0/8:*/*.example.com`、`dns://127.0.0.1:5353/*` | 无需额外 Capabilities；端口省略时默认 `53`，域名支持精确、后缀 `*.` 与 `*` |
+
+安全约束：
+- Hub 下发的探测目标在执行前必须匹配本地白名单。
+- 域名目标解析出 IP 后会再次对照规则校验，防止 DNS 重绑定越权探测。
+- 并发度、超时与周期探测次数分别由 `[probe]` 中的 `max_concurrency`、`timeout_ms`、`count_per_cycle`、`max_targets` 限制。
+
+## 可选纯 Rust Aya eBPF 构建与计量
+
+常规 Rust 构建（`./scripts/build.sh` 与 `./scripts/check.sh`）**不依赖** eBPF 工具链。需要编译内核态 CO-RE eBPF 字节码时使用独立入口：
+
+```bash
+# 需要 nightly Rust、rust-src 与 bpf-linker
+./scripts/build-ebpf.sh
+```
+
+在 `/etc/pilotd/agent.toml` 中按需启用：
+
+```toml
+[policy]
+allow_ebpf_tc = true
+allow_ebpf_cgroup = true
+
+[ebpf]
+obj_path = "/path/to/pilotd-ebpf"
+tc_lan_ifaces = ["br-lan"]
+tc_wan_ifaces = ["ppp0"]
+cgroup_paths = ["/sys/fs/cgroup/system.slice/nginx.service"]
+max_map_entries = 4096
+max_map_bytes = 16777216
+```
+
+观测边界与防误判规则：
+- **终端归属必须在 LAN 侧采集**：`lan_ingress` 可见 NAT 前真实终端 IP，而 `wan_egress` 仅可见 NAT 后地址。
+- **严禁重叠叠加**：禁止将 LAN/WAN 或 `cgroup_skb` 与 TC 对同一流量重复计入总量。
+- **策略标记独立性与卸载影响**：数据包 `fwmark` 与 Conntrack `ctmark` 含义相互独立。当启用软件 `nftables flowtable` 或硬件 Flow Offload 导致标记丢失或流量绕过时，需如实标记 `coverage = partial` / `unknown`（可配合 `ebpf.software_offload_active`），不可猜测归属。
+- **Per-CPU Map 内存核算**：内存预算须按 `possible_cpus` 计算；异常退出或撤权时仅清理本实例拥有的 `bpf_link`/挂载，保留其他程序过滤器。
+
+## 域名归属估算（阶段 4）
+
+域名分析由 `[policy].allow_domain_tracking = true` 单独授权（并需要可用的观测点）：
+
+- 仅提取可见 DNS 应答（含 CNAME 链路）与 TLS ClientHello SNI 证据，按节点、客户端及观测点严格隔离并遵循 TTL 有效期。
+- 遇到共享 IP、TTL 过期、加密 DNS（DoH/DoT）、TLS ECH（`0xfe0d`）、QUIC、代理复用或无证据流量时，一律归入 `unknown`。
+- 长尾已识别域名合并为 `other` 并标为估算；以同一观测点与时间段的已观测字节为分母单独计算归属覆盖率，分母为零时报告无数据。
+- 撤销授权后立即清空内存缓存并停止发射样本，模块回退至 `unauthorized`。

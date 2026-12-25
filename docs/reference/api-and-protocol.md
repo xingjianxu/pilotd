@@ -1,0 +1,102 @@
+# 通信协议与 API 参考
+
+本页严格对照 `crates/pilotd-proto/proto/pilotd/v1/pilotd.proto`、`crates/pilotd-hub/src/api/mod.rs` 与 `crates/pilotd-hub/src/api/dto.rs`。
+
+## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
+
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议**仅定义以下三条 RPC 流**，不提供通用命令执行接口：
+
+```protobuf
+service PilotdService {
+  rpc ControlStream(stream AgentControl) returns (stream HubControl);
+  rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
+  rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
+}
+```
+
+### 认证与握手
+
+- 先建立 `ControlStream` 并发送 `HelloReq`（含 `node_id`、16 字节随机进程 `session_id`、`protocol_version`、模块能力清单 `capabilities`、本地配置版本、序号范围与在途窗口）。
+- Hub 校验节点 Token（`Bearer plt_...`）与节点绑定关系后回复 `HelloAck`（返回 `conn_id`、已持久化 `acked_seq`、协商窗口与 `server_time_ms`）。
+- 后续 `TelemetryStream` 与 `FlowStream` 在 Metadata 中携带 `x-conn-id`，且每条 RPC 仍独立验证节点 ID 与 Token。
+
+### 核心消息概览
+
+| 流 | 上行（Agent → Hub） | 下行（Hub → Agent） |
+| :--- | :--- | :--- |
+| `ControlStream` | `HelloReq`、`ConfigAck`、`NodeStatusReport`、`ControlPing`、`LeaseAck` | `HelloAck`、`ConfigPush`、`BoostLeaseUpdate`、`BoostLeaseRelease`、`ControlPong`、`ErrorNotice` |
+| `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
+| `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
+
+编码约定：IPv4/IPv6/MAC/WireGuard 公钥采用紧凑原始 `bytes`（4/16/6/32 字节）；丢包率使用百万分比整数 `loss_ppm`；温度使用毫摄氏度 `temp_millicelsius`；真实零值设置 `DATA_QUALITY_OK` 与显式零值，无数据设置 `DATA_QUALITY_NO_DATA` 且省略数值字段。
+
+## 2. Web ↔ Hub REST API
+
+除 `/healthz` 与 `/api/v1/auth/login` 外，所有 `/api/v1/*` 接口均校验 `pilotd_session` Cookie；所有写操作（`POST` / `PUT` / `DELETE`）同时校验 `X-CSRF-Token` 请求头。
+
+| 方法与路径 | 鉴权 | 说明与关键查询参数 |
+| :--- | :--- | :--- |
+| `GET /healthz` | 无 | 返回服务版本、Git SHA、HTTP 协议与存储健康快照 |
+| `POST /api/v1/auth/login` | 无（限速） | 请求体 `{ "password": "1" }`，成功设置会话 Cookie 并返回 `csrf_token` |
+| `GET /api/v1/auth/session` | 会话 | 返回当前有效会话及 `csrf_token` |
+| `POST /api/v1/auth/logout` | 会话 + CSRF | 注销会话并关闭关联 WebSocket 连接 |
+| `GET /api/v1/overview` | 会话 | 获取全部节点最新状态快照与存储摘要 |
+| `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计 |
+| `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
+| `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
+| `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |
+| `GET /api/v1/nodes/{node_id}/history` | 会话 | 参数：`metric_ids`（逗号分隔，最多 `16` 个）、`labels_json`、`start_ms`、`end_ms`（跨度上限 `366` 天）、`max_points`（默认 `300`，上限 `2000`） |
+| `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线；参数：`cpu`、`iface` |
+| `GET /api/v1/nodes/{node_id}/topology` | 会话 | 接口、路由、邻居与 WireGuard Peer 快照 |
+| `GET /api/v1/nodes/{node_id}/probes` | 会话 | 主动探测目标汇总（RTT、抖动、`loss_ppm`、DNS 耗时） |
+| `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 低频 Conntrack 容量、使用率与每 CPU 异常统计 |
+| `GET /api/v1/nodes/{node_id}/traffic_summary` | 会话 | TC 与 `cgroup_skb` 观测摘要 |
+| `GET /api/v1/nodes/{node_id}/lan_clients` | 会话 | 实时 LAN 终端流量排行 |
+| `GET /api/v1/nodes/{node_id}/lan_clients/history` | 会话 | 30 天终端小时归档；参数：`start_ms`、`end_ms`、`scope`、`limit` |
+| `GET /api/v1/nodes/{node_id}/domains` | 会话 | 实时域名归属排行；参数：`obs`、`direction` |
+| `GET /api/v1/nodes/{node_id}/domains/history` | 会话 | 30 天域名小时归档；参数：`start_ms`、`end_ms`、`obs`、`direction`、`limit` |
+| `GET /api/v1/tokens` | 会话 | 列出 Token 元数据（不含明文）；可选参数：`node_id` |
+| `POST /api/v1/tokens` | 会话 + CSRF | 签发新节点 Token（明文仅本次响应返回一次） |
+| `POST /api/v1/tokens/{token_id}/rotate` | 会话 + CSRF | 轮换 Token 并支持短期宽限期共存 |
+| `POST /api/v1/tokens/{token_id}/revoke` | 会话 + CSRF | 吊销 Token 并关闭关联的存量 gRPC 流 |
+| `DELETE /api/v1/tokens/{token_id}` | 会话 + CSRF | 同 `revoke` 吊销语义 |
+
+## 3. WebSocket 实时订阅（`GET /api/v1/ws`）
+
+握手时必须同时通过：
+1. 有效 `pilotd_session` Cookie；否则返回 `401`。
+2. `Origin` 请求头须匹配 `https://<Host>` 或 `auth.trusted_origins`；缺失或不匹配返回 `403`。
+
+### 客户端消息（`WsClientMessage`）
+
+```json
+{
+  "type": "subscribe",
+  "node_ids": ["router-main"],
+  "modules": ["sys", "net_if"],
+  "requests": [
+    {
+      "node_id": "router-main",
+      "module_id": "conntrack",
+      "interval_ms": 1000,
+      "include_details": true
+    }
+  ],
+  "view": "detail"
+}
+```
+
+也支持心跳消息：`{ "type": "ping", "id": "req-1" }`。
+
+### 服务端消息（`WsServerMessage`）
+
+| `type` | 载荷与语义 |
+| :--- | :--- |
+| `snapshot` | `snapshot`（`OverviewSnapshotDto`），建连或重连时的初始全量快照 |
+| `delta` | `server_time_ms`、`node`、`points`、`storage`，实时增量指标 |
+| `flow_snapshot` | `snapshot`（`FlowSnapshotDto`），仅保留最新一帧，过时帧直接替换 |
+| `flow_cleared` | `node_id`，最后一个订阅释放或授权撤销时清空前端明细视图 |
+| `topology` | `topology`（`NodeTopologyDto`），最新拓扑快照 |
+| `lease_status` | `node_id`、`leases`（`ActiveLeaseDto[]`），当前生效的提频租约 |
+| `pong` | `id`、`server_time_ms`，心跳应答 |
+| `error` | `message`，订阅参数或权限错误提示 |

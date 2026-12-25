@@ -1,0 +1,45 @@
+# pilotd
+
+面向 Arch Linux 软路由与多节点 Linux 主机的轻量级分布式性能监控系统，由中心汇总节点 `pilotd-hub`（单端口 TLS 1.3 gRPC + REST + WebSocket + 内嵌 Web 前端）与轻量采集节点 `pilotd-agent`（零监听端口、零外部进程派生）组成。
+
+- **在线文档**：[https://xingjianxu.github.io/pilotd/](https://xingjianxu.github.io/pilotd/)
+- **系统架构基线**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **安全模型与暴露边界**：[docs/SECURITY.md](docs/SECURITY.md)
+- **验收报告汇总**：[docs/verification/](docs/verification/)
+
+## 核心特性
+
+- 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。
+- 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
+- 三路 gRPC 逻辑流（`ControlStream`、`TelemetryStream`、`FlowStream`）分离，有界断网缓冲与累计 ACK 幂等补传。
+- 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 TLS 1.3 节点共享统一数据模型。
+- 单二进制通过 `rust-embed` 内嵌预压缩 React + `@bixlab/mtone` + `uPlot` 前端静态产物。
+- 提供 `pilotd-hub` 与 `pilotd-agent` 拆分 Arch Linux `pacman` 安装包。
+
+## 常用命令
+
+```bash
+# 全仓构建、检查与文档构建
+./scripts/build.sh --release
+./scripts/build-docs.sh
+./scripts/check.sh
+
+# 本地开发环境部署与控制
+./scripts/deploy-dev.sh
+./scripts/dev-ctl.sh status
+
+# 构建 Arch Linux pacman 安装包（无 makepkg 时自动回退容器构建）
+./scripts/build-pacman.sh
+```
+
+完整开发与目录隔离规范见 [AGENTS.md](AGENTS.md)。
+
+## 仓库目录
+
+- `crates/`：Rust Workspace（`pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub`）
+- `web/`：React + TypeScript + Vite 内嵌监控台前端
+- `docs/`：VitePress 文档站点源码、架构/安全文档与阶段 0–4 验收报告
+- `deploy/`：Linux `systemd`、`sysusers.d`、`tmpfiles.d` 与示例配置模板
+- `packaging/archlinux/`：Arch Linux `makepkg` 拆分包定义
+- `scripts/`：构建、检查、测试、打包与开发部署脚本
+- `tests/`：跨组件端到端测试与固定测试样例

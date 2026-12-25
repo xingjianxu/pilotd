@@ -33,6 +33,7 @@ pub struct RetentionReport {
     pub deleted_5m: usize,
     pub deleted_1h: usize,
     pub deleted_lan_client_hourly: usize,
+    pub deleted_domain_hourly: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -345,12 +346,15 @@ pub fn run_retention_cleanup_once(
         )?;
         let deleted_lan_client_hourly =
             crate::storage::lan_client_hourly::cleanup_lan_client_hourly_tx(&tx, now_ms, limit)?;
+        let deleted_domain_hourly =
+            crate::storage::domain_hourly::cleanup_domain_hourly_tx(&tx, now_ms, limit)?;
         tx.commit()?;
         Ok(RetentionReport {
             deleted_10s,
             deleted_5m,
             deleted_1h,
             deleted_lan_client_hourly,
+            deleted_domain_hourly,
         })
     })
 }

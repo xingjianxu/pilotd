@@ -658,6 +658,8 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
     assert_eq!(
         tables,
         vec![
+            "domain_hourly",
+            "domain_hourly_meta",
             "ingest_sessions",
             "lan_client_hourly",
             "lan_client_hourly_meta",

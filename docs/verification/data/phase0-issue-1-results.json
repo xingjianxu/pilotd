@@ -1,0 +1,157 @@
+{
+  "environment": {
+    "host": "wks-lab",
+    "kernel": "Linux 7.3.0 x86_64",
+    "cpu": "Intel(R) Xeon(R) Gold 6430 (128 logical CPUs, agent pinned via taskset -c 0)",
+    "memory_gib": 503,
+    "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargo": "1.99.1 (5f94df478 2026-08-27)",
+    "protoc": "libprotoc 36.2 (via nix-shell -p protobuf)",
+    "agent_binary_bytes": "3.1M (release, lto=thin, opt-level=s, strip=symbols)",
+    "hub_binary_bytes": "3.2M (release, lto=thin, opt-level=s, strip=symbols)",
+    "base_commit": "361955d1399e407a15abe03d31d7f760d1e15e49"
+  },
+  "matrix": {
+    "uds_current_thread": {
+      "handshake_ms": 0.83,
+      "listening_sockets": 0,
+      "wall_ms": 8002.2,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_start": 4968,
+      "rss_kb_peak": 4976,
+      "rss_kb_end": 4976,
+      "vm_hwm_kb": 4976,
+      "vol_ctxt_delta": 71,
+      "nonvol_ctxt_delta": 0,
+      "wakeups_per_sec": 8.9,
+      "telemetry_sent": 9,
+      "telemetry_acked": 9,
+      "control_rtt_ms": { "min": 0.1, "p50": 0.23, "p95": 0.41, "p99": 0.48, "max": 0.48 }
+    },
+    "uds_multi_thread": {
+      "handshake_ms": 0.68,
+      "listening_sockets": 0,
+      "wall_ms": 8002.1,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_start": 5228,
+      "rss_kb_peak": 5232,
+      "rss_kb_end": 5232,
+      "vm_hwm_kb": 5232,
+      "vol_ctxt_delta": 18,
+      "nonvol_ctxt_delta": 7,
+      "wakeups_per_sec": 3.1,
+      "telemetry_sent": 8,
+      "telemetry_acked": 8,
+      "control_rtt_ms": { "min": 0.08, "p50": 0.33, "p95": 0.68, "p99": 0.7, "max": 0.7 }
+    },
+    "tls_current_thread": {
+      "handshake_ms": 45.81,
+      "listening_sockets": 0,
+      "wall_ms": 8001.6,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_start": 5436,
+      "rss_kb_peak": 5436,
+      "rss_kb_end": 5436,
+      "vm_hwm_kb": 5436,
+      "vol_ctxt_delta": 52,
+      "nonvol_ctxt_delta": 0,
+      "wakeups_per_sec": 6.5,
+      "telemetry_sent": 9,
+      "telemetry_acked": 9,
+      "control_rtt_ms": { "min": 0.24, "p50": 0.36, "p95": 0.54, "p99": 40.54, "max": 40.54 }
+    },
+    "tls_multi_thread": {
+      "handshake_ms": 45.79,
+      "listening_sockets": 0,
+      "wall_ms": 8001.2,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_start": 5776,
+      "rss_kb_peak": 5784,
+      "rss_kb_end": 5784,
+      "vm_hwm_kb": 5784,
+      "vol_ctxt_delta": 18,
+      "nonvol_ctxt_delta": 5,
+      "wakeups_per_sec": 2.9,
+      "telemetry_sent": 8,
+      "telemetry_acked": 8,
+      "control_rtt_ms": { "min": 0.3, "p50": 0.43, "p95": 0.63, "p99": 40.89, "max": 40.89 }
+    },
+    "tls_lowfreq_15s_current_thread": {
+      "handshake_ms": 43.94,
+      "listening_sockets": 0,
+      "wall_ms": 15002.1,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_start": 5428,
+      "rss_kb_peak": 5432,
+      "rss_kb_end": 5432,
+      "vm_hwm_kb": 5432,
+      "vol_ctxt_delta": 20,
+      "nonvol_ctxt_delta": 0,
+      "wakeups_per_sec": 1.3,
+      "telemetry_sent": 2,
+      "telemetry_acked": 2,
+      "control_rtt_ms": { "min": 0.47, "p50": 0.5, "p95": 40.83, "p99": 40.83, "max": 40.83 }
+    }
+  },
+  "mux": {
+    "http1_healthz": { "ok": true, "proto": "HTTP/1.1" },
+    "http2_healthz": { "ok": true, "proto": "HTTP/2" },
+    "websocket_upgrade": { "ok": true, "reply": "pong:42" }
+  },
+  "rejections": {
+    "wrong_ca": "PASS_REJECT:wrong_ca",
+    "wrong_sni": "PASS_REJECT:wrong_sni",
+    "bad_token": "PASS_REJECT:bad_token",
+    "cross_node": "PASS_REJECT:cross_node",
+    "empty_token": "PASS_REJECT:empty_token"
+  },
+  "weak_net_1mbit_40ms": {
+    "baseline_no_snapshot": {
+      "handshake_ms": 246.02,
+      "listening_sockets": 0,
+      "wall_ms": 8000.7,
+      "cpu_ms": 0,
+      "cpu_pct_single_core": 0,
+      "rss_kb_peak": 5392,
+      "control_rtt_ms": { "min": 40.13, "p50": 40.25, "p95": 80.35, "p99": 80.46, "max": 80.46 }
+    },
+    "snapshot_128k_1hz": {
+      "handshake_ms": 205.98,
+      "listening_sockets": 0,
+      "wall_ms": 8000.4,
+      "cpu_ms": 10,
+      "cpu_pct_single_core": 0.12,
+      "rss_kb_peak": 5800,
+      "flow_sent": 9,
+      "flow_bytes_sent": 1179648,
+      "flow_dropped_latest": 0,
+      "control_rtt_ms": { "min": 228.93, "p50": 1085.22, "p95": 1726.89, "p99": 1926.17, "max": 1926.17 }
+    },
+    "snapshot_512k_2hz": {
+      "handshake_ms": 207.89,
+      "listening_sockets": 0,
+      "wall_ms": 8000.3,
+      "cpu_ms": 20,
+      "cpu_pct_single_core": 0.25,
+      "rss_kb_peak": 9028,
+      "flow_sent": 7,
+      "flow_bytes_sent": 3670016,
+      "flow_dropped_latest": 10,
+      "control_rtt_ms": { "min": 229.63, "p50": 4109.38, "p95": 5309.45, "p99": 5708.96, "max": 5708.96 }
+    }
+  },
+  "reconnect": {
+    "outage_ms": 1200,
+    "active_run_ms": 2000,
+    "total_wall_ms": 3570,
+    "attempts": 7,
+    "handshake_ms": 225.26,
+    "telemetry_sent": 3,
+    "telemetry_acked": 3
+  }
+}

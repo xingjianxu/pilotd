@@ -1,0 +1,12 @@
+target/
+build/
+dist/
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+*.sock
+*.pem
+*.key
+*.log
+.DS_Store

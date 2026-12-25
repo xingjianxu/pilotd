@@ -2,12 +2,15 @@ import type {
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
   LoginRequestDto,
+  NodeConfigDetailDto,
+  NodeConfigsListResponseDto,
   OverviewSnapshotDto,
   RevokeTokenResponseDto,
   RotateTokenRequestDto,
   RotateTokenResponseDto,
   SessionResponseDto,
   TokenListResponseDto,
+  UpdateNodeConfigRequestDto,
 } from "../generated";
 
 export class ApiError extends Error {
@@ -112,6 +115,32 @@ export async function revokeToken(
       method: "POST",
       headers: { "X-CSRF-Token": csrfToken },
       body: "{}",
+    },
+  );
+}
+
+export async function fetchNodeConfigs(): Promise<NodeConfigsListResponseDto> {
+  return requestJson<NodeConfigsListResponseDto>("/api/v1/nodes/configs", { method: "GET" });
+}
+
+export async function fetchNodeConfig(nodeId: string): Promise<NodeConfigDetailDto> {
+  return requestJson<NodeConfigDetailDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/config`,
+    { method: "GET" },
+  );
+}
+
+export async function updateNodeConfig(
+  csrfToken: string,
+  nodeId: string,
+  req: UpdateNodeConfigRequestDto,
+): Promise<NodeConfigDetailDto> {
+  return requestJson<NodeConfigDetailDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/config`,
+    {
+      method: "PUT",
+      headers: { "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(req),
     },
   );
 }

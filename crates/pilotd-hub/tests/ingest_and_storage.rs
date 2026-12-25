@@ -660,6 +660,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         vec![
             "ingest_sessions",
             "metrics_10s",
+            "node_configs",
             "node_tokens",
             "schema_migrations",
             "sequence_gaps",

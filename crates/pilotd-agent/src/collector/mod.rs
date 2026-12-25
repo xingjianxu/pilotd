@@ -66,6 +66,7 @@ pub struct CollectorMeta {
 pub struct EffectiveModuleConfig {
     pub enabled: bool,
     pub interval_ms: u32,
+    pub topology_every_n: u32,
     pub include_details: bool,
 }
 

@@ -849,10 +849,14 @@ fn offline_config_snapshot_ignores_corrupt_or_zero_version_files() {
             ModuleSnapshotConfig {
                 enabled: true,
                 interval_ms: 5000,
+                topology_every_n: 10,
+                details_allowed: false,
             },
         )]
         .into_iter()
         .collect(),
+        last_ack_status: String::new(),
+        last_ack_reason: String::new(),
     };
     std::fs::write(&path, serde_json::to_string(&zero_snap).unwrap()).unwrap();
     assert!(EffectiveConfigSnapshot::load_from_state_dir(&dir).is_none());
@@ -860,6 +864,8 @@ fn offline_config_snapshot_ignores_corrupt_or_zero_version_files() {
     let valid_snap = EffectiveConfigSnapshot {
         version: 3,
         modules: zero_snap.modules,
+        last_ack_status: "applied".into(),
+        last_ack_reason: String::new(),
     };
     std::fs::write(&path, serde_json::to_string(&valid_snap).unwrap()).unwrap();
     let loaded = EffectiveConfigSnapshot::load_from_state_dir(&dir).unwrap();

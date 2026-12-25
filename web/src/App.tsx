@@ -3,6 +3,7 @@ import { Button, Card, MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchOverview, fetchSession, logout } from "./api/client";
 import { PilotdWsClient, type WsConnectionState } from "./api/ws";
 import type { SessionResponseDto, WsServerMessage } from "./generated";
+import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
@@ -14,7 +15,7 @@ import {
   type OverviewState,
 } from "./stores/overviewStore";
 
-type ActiveTab = "overview" | "tokens";
+type ActiveTab = "overview" | "config" | "tokens";
 
 declare global {
   interface Window {
@@ -158,6 +159,13 @@ export default function App() {
               </Button>
               <Button
                 size="small"
+                onClick={() => setActiveTab("config")}
+                aria-pressed={activeTab === "config"}
+              >
+                节点配置
+              </Button>
+              <Button
+                size="small"
                 onClick={() => setActiveTab("tokens")}
                 aria-pressed={activeTab === "tokens"}
               >
@@ -188,6 +196,8 @@ export default function App() {
 
         {activeTab === "overview" ? (
           <OverviewPage overview={overview} theme={theme} />
+        ) : activeTab === "config" ? (
+          <ConfigSecurityPage csrfToken={session.csrf_token} />
         ) : (
           <TokensPage csrfToken={session.csrf_token} />
         )}

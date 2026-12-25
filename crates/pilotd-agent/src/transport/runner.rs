@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::config::AgentConfig;
-use crate::scheduler::CollectedBatch;
+use crate::scheduler::{CollectedBatch, SchedulerHandle};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
 use crate::transport::{connect_hub_channel, read_token_file, AgentGrpcClient};
 use crate::version::BuildInfo;
@@ -50,6 +50,17 @@ impl TransportRunner {
         sample_rx: mpsc::Receiver<CollectedBatch>,
         cancel: CancellationToken,
     ) -> Self {
+        Self::start_with_scheduler(cfg, capabilities, status_provider, None, sample_rx, cancel)
+    }
+
+    pub fn start_with_scheduler(
+        cfg: AgentConfig,
+        capabilities: Vec<ModuleCapability>,
+        status_provider: Arc<dyn Fn() -> Vec<ModuleStatus> + Send + Sync>,
+        scheduler: Option<SchedulerHandle>,
+        sample_rx: mpsc::Receiver<CollectedBatch>,
+        cancel: CancellationToken,
+    ) -> Self {
         let status = Arc::new(Mutex::new(TransportStatus::default()));
         let status_bg = status.clone();
         let handle = tokio::spawn(async move {
@@ -57,6 +68,7 @@ impl TransportRunner {
                 cfg,
                 capabilities,
                 status_provider,
+                scheduler,
                 sample_rx,
                 status_bg,
                 cancel,
@@ -160,6 +172,7 @@ async fn run_transport_loop(
     cfg: AgentConfig,
     capabilities: Vec<ModuleCapability>,
     status_provider: Arc<dyn Fn() -> Vec<ModuleStatus> + Send + Sync>,
+    scheduler: Option<SchedulerHandle>,
     mut sample_rx: mpsc::Receiver<CollectedBatch>,
     status: Arc<Mutex<TransportStatus>>,
     cancel: CancellationToken,
@@ -237,7 +250,7 @@ async fn run_transport_loop(
             protocol_version: PROTOCOL_VERSION,
             agent_version: build.version.to_string(),
             capabilities: capabilities.clone(),
-            config_version: 0,
+            config_version: scheduler.as_ref().map(|s| s.config_version()).unwrap_or(0),
             last_assigned_seq: buffer.last_assigned_seq(),
             local_first_seq: buffer.local_first_seq(),
             local_last_seq: buffer.local_last_seq(),
@@ -335,7 +348,7 @@ async fn run_transport_loop(
             .send(AgentControl {
                 body: Some(AgentCtrlBody::StatusReport(NodeStatusReport {
                     reported_at_ms: now_ms(),
-                    config_version: 0,
+                    config_version: scheduler.as_ref().map(|s| s.config_version()).unwrap_or(0),
                     modules: status_provider(),
                     buffer: Some(buffer.stats()),
                     active_leases: 0,
@@ -448,8 +461,23 @@ async fn run_transport_loop(
                 }
                 ctrl_res = ctrl_in.message() => {
                     match ctrl_res {
-                        Ok(Some(msg)) => {
-                            if let Some(HubCtrlBody::Error(err)) = msg.body {
+                        Ok(Some(msg)) => match msg.body {
+                            Some(HubCtrlBody::ConfigPush(push)) => {
+                                if let Some(ref sched) = scheduler {
+                                    let ack = sched.apply_config_push(&push);
+                                    if ctrl_tx
+                                        .send(AgentControl {
+                                            body: Some(AgentCtrlBody::ConfigAck(ack)),
+                                        })
+                                        .await
+                                        .is_err()
+                                    {
+                                        last_err = Some("control stream send closed".into());
+                                        break 'connected;
+                                    }
+                                }
+                            }
+                            Some(HubCtrlBody::Error(err)) => {
                                 warn!(code = err.code, msg = %err.message, "hub control error notice");
                                 if err.code == ErrorCode::TokenRevoked as i32 {
                                     last_err = Some("token revoked".into());
@@ -460,7 +488,8 @@ async fn run_transport_loop(
                                     break 'connected;
                                 }
                             }
-                        }
+                            _ => {}
+                        },
                         Ok(None) => {
                             warn!("control stream closed by hub");
                             last_err = Some("control stream closed by hub".into());
@@ -477,7 +506,10 @@ async fn run_transport_loop(
                     let report = AgentControl {
                         body: Some(AgentCtrlBody::StatusReport(NodeStatusReport {
                             reported_at_ms: now_ms(),
-                            config_version: 0,
+                            config_version: scheduler
+                                .as_ref()
+                                .map(|s| s.config_version())
+                                .unwrap_or(0),
                             modules: status_provider(),
                             buffer: Some(buffer.stats()),
                             active_leases: 0,

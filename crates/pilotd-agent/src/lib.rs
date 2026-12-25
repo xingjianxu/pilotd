@@ -88,6 +88,7 @@ struct StatusSnapshot<'a> {
     listening_sockets: usize,
     connected: bool,
     acked_seq: u64,
+    config_version: u64,
     buffered_batches: usize,
     buffered_bytes: u64,
     in_flight_batches: u32,
@@ -188,6 +189,7 @@ fn write_status(
     build: &BuildInfo,
     cap_eff: &str,
     listening_sockets: usize,
+    config_version: u64,
     transport: &TransportStatus,
     statuses: &[ModuleStatus],
 ) -> Result<(), AgentError> {
@@ -208,6 +210,7 @@ fn write_status(
             listening_sockets,
             connected: transport.connected,
             acked_seq: transport.acked_seq,
+            config_version,
             buffered_batches: transport.buffered_batches,
             buffered_bytes: transport.buffered_bytes,
             in_flight_batches: transport.in_flight_batches,
@@ -249,6 +252,8 @@ pub async fn run_with_shutdown(
     let default_interval_ms = cfg.effective_default_interval_ms();
     let sched_cfg = SchedulerConfig {
         limits: cfg.limits.clone(),
+        policy: cfg.policy.clone(),
+        state_dir: cfg.node.state_dir.clone(),
         default_interval_ms,
         systemd_units: cfg.collector.systemd_units.clone(),
         ..SchedulerConfig::default()
@@ -262,12 +267,14 @@ pub async fn run_with_shutdown(
     );
 
     let cancel = CancellationToken::new();
-    let capabilities = scheduler.capabilities();
+    let sched_handle = scheduler.handle();
+    let capabilities = sched_handle.capabilities();
     let status_reader = scheduler.status_reader();
-    let transport = TransportRunner::start(
+    let transport = TransportRunner::start_with_scheduler(
         cfg.clone(),
         capabilities,
         status_reader,
+        Some(sched_handle),
         sample_rx,
         cancel.clone(),
     );
@@ -285,6 +292,7 @@ pub async fn run_with_shutdown(
         &build,
         &cap_eff,
         listening_sockets,
+        scheduler.config_version(),
         &transport.status(),
         &scheduler.module_statuses(),
     )?;
@@ -323,6 +331,7 @@ pub async fn run_with_shutdown(
                     &build,
                     &cap_eff,
                     last_listening_sockets,
+                    scheduler.config_version(),
                     &transport.status(),
                     &scheduler.module_statuses(),
                 );

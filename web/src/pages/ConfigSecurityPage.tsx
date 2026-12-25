@@ -1,0 +1,360 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Button, Card, DataTable, Input, Switch, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { fetchNodeConfigs, updateNodeConfig } from "../api/client";
+import type {
+  ModuleConfigDto,
+  NodeConfigDetailDto,
+  SequenceGapDto,
+  StorageSummaryDto,
+} from "../generated";
+import { formatBytes } from "../stores/overviewStore";
+
+const KNOWN_MODULES = ["sys", "net_if", "conntrack", "probe", "ebpf_net"];
+
+type Props = {
+  csrfToken: string;
+};
+
+function defaultModuleDraft(node: NodeConfigDetailDto): ModuleConfigDto[] {
+  const byId = new Map<string, ModuleConfigDto>();
+  for (const m of node.desired_modules) {
+    byId.set(m.module_id, { ...m });
+  }
+  for (const m of node.effective_modules) {
+    if (!byId.has(m.module_id)) {
+      byId.set(m.module_id, { ...m });
+    }
+  }
+  return KNOWN_MODULES.map((id) => {
+    const existing = byId.get(id);
+    if (existing) return existing;
+    return {
+      module_id: id,
+      enabled: id === "sys" || id === "net_if",
+      interval_ms: id === "sys" || id === "net_if" ? 15000 : 15000,
+      topology_every_n: 10,
+      details_allowed: false,
+    };
+  });
+}
+
+function statusLabel(status: string): string {
+  switch (status) {
+    case "applied":
+      return "已应用";
+    case "clamped":
+      return "已钳制生效";
+    case "rejected_policy":
+      return "本地策略拒绝";
+    case "rejected_stale":
+      return "旧版本已拒绝";
+    case "rejected_invalid":
+      return "校验或保存失败";
+    case "pending":
+      return "待回执";
+    default:
+      return "默认配置";
+  }
+}
+
+export function ConfigSecurityPage({ csrfToken }: Props) {
+  const [nodes, setNodes] = useState<NodeConfigDetailDto[]>([]);
+  const [storage, setStorage] = useState<StorageSummaryDto | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ModuleConfigDto[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadAll = useCallback(async (keepDraft = false) => {
+    setError(null);
+    try {
+      const res = await fetchNodeConfigs();
+      setNodes(res.nodes);
+      setStorage(res.storage);
+      setSelectedNodeId((prev) => {
+        const nextId =
+          prev && res.nodes.some((n) => n.node_id === prev)
+            ? prev
+            : (res.nodes[0]?.node_id ?? null);
+        if (nextId && !keepDraft) {
+          const target = res.nodes.find((n) => n.node_id === nextId);
+          if (target) setDraft(defaultModuleDraft(target));
+        }
+        return nextId;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载节点配置失败");
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll(false);
+  }, [loadAll]);
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.node_id === selectedNodeId) ?? null,
+    [nodes, selectedNodeId],
+  );
+
+  const handleSelectNode = (node: NodeConfigDetailDto) => {
+    setSelectedNodeId(node.node_id);
+    setDraft(defaultModuleDraft(node));
+    setError(null);
+  };
+
+  const patchModule = useCallback((moduleId: string, patch: Partial<ModuleConfigDto>) => {
+    setDraft((prev) => prev.map((m) => (m.module_id === moduleId ? { ...m, ...patch } : m)));
+  }, []);
+
+  const handleSubmit = async () => {
+    if (!selectedNode) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateNodeConfig(csrfToken, selectedNode.node_id, { modules: draft });
+      setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)));
+      setDraft(defaultModuleDraft(updated));
+      await loadAll(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "下发配置失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const effectiveByModule = useMemo(() => {
+    const map = new Map<string, ModuleConfigDto>();
+    if (selectedNode) {
+      for (const m of selectedNode.effective_modules) {
+        map.set(m.module_id, m);
+      }
+    }
+    return map;
+  }, [selectedNode]);
+
+  const columns: DataTableColumn<ModuleConfigDto>[] = useMemo(
+    () => [
+      { key: "module_id", title: "模块", dataIndex: "module_id", width: 130 },
+      {
+        key: "enabled",
+        title: "期望启用",
+        dataIndex: "enabled",
+        width: 96,
+        render: (_v, row) => (
+          <Switch
+            aria-label={`${row.module_id} enabled`}
+            checked={row.enabled}
+            onCheckedChange={(checked) => patchModule(row.module_id, { enabled: checked })}
+          />
+        ),
+      },
+      {
+        key: "interval_ms",
+        title: "期望周期 (ms)",
+        dataIndex: "interval_ms",
+        width: 150,
+        render: (_v, row) => (
+          <Input
+            aria-label={`${row.module_id} interval_ms`}
+            value={String(row.interval_ms)}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 0) {
+                patchModule(row.module_id, { interval_ms: Math.floor(n) });
+              }
+            }}
+            style={{ width: 120 }}
+          />
+        ),
+      },
+      {
+        key: "topology_every_n",
+        title: "拓扑间隔 N",
+        dataIndex: "topology_every_n",
+        width: 120,
+        render: (_v, row) => (
+          <Input
+            aria-label={`${row.module_id} topology_every_n`}
+            value={String(row.topology_every_n)}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 0) {
+                patchModule(row.module_id, { topology_every_n: Math.floor(n) });
+              }
+            }}
+            style={{ width: 90 }}
+          />
+        ),
+      },
+      {
+        key: "details_allowed",
+        title: "允许明细",
+        dataIndex: "details_allowed",
+        width: 96,
+        render: (_v, row) => (
+          <Switch
+            aria-label={`${row.module_id} details_allowed`}
+            checked={row.details_allowed}
+            onCheckedChange={(checked) => patchModule(row.module_id, { details_allowed: checked })}
+          />
+        ),
+      },
+      {
+        key: "effective",
+        title: "当前实际生效值",
+        dataIndex: "module_id",
+        width: 220,
+        render: (_v, row) => {
+          const eff = effectiveByModule.get(row.module_id);
+          if (!eff) return <span className="muted">默认 / 未回执</span>;
+          return (
+            <span className="tabular muted">
+              {`${eff.enabled ? "启用" : "禁用"} · ${eff.interval_ms}ms · N=${eff.topology_every_n}${eff.details_allowed ? " · 明细" : ""}`}
+            </span>
+          );
+        },
+      },
+    ],
+    [effectiveByModule, patchModule],
+  );
+
+  const gapColumns: DataTableColumn<SequenceGapDto>[] = useMemo(
+    () => [
+      { key: "first_seq", title: "起始序号", dataIndex: "first_seq", width: 110 },
+      { key: "last_seq", title: "结束序号", dataIndex: "last_seq", width: 110 },
+      { key: "reason", title: "原因", dataIndex: "reason", width: 220 },
+      {
+        key: "recorded_at_ms",
+        title: "记录时间",
+        dataIndex: "recorded_at_ms",
+        width: 180,
+        render: (v) => <span className="tabular">{new Date(Number(v)).toLocaleString()}</span>,
+      },
+    ],
+    [],
+  );
+
+  const ackTone =
+    selectedNode?.last_ack_status === "rejected_policy" ||
+    selectedNode?.last_ack_status === "rejected_invalid" ||
+    selectedNode?.last_ack_status === "rejected_stale"
+      ? "error"
+      : selectedNode?.last_ack_status === "clamped"
+        ? "warning"
+        : "info";
+
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      <Card>
+        <div className="section-header">
+          <h2 className="section-title">节点配置与安全诊断</h2>
+          <div className="topbar-group">
+            {nodes.map((n) => (
+              <Button
+                key={n.node_id}
+                size="small"
+                aria-pressed={n.node_id === selectedNodeId}
+                onClick={() => handleSelectNode(n)}
+              >
+                {`${n.node_id}${n.online ? "" : " (离线)"}`}
+              </Button>
+            ))}
+            <Button size="small" onClick={() => void loadAll(false)}>
+              刷新
+            </Button>
+          </div>
+        </div>
+        {error && (
+          <Alert tone="error" title={error} style={{ marginBottom: 10 }} />
+        )}
+        {!selectedNode ? (
+          <div className="muted">暂无已接入或已配置节点。</div>
+        ) : (
+          <div style={{ display: "grid", gap: 12 }}>
+            <div className="topbar-group tabular" data-testid="config-version-bar">
+              <Tag>{selectedNode.online ? "在线" : "离线"}</Tag>
+              <Tag data-testid="config-desired-version">{`期望 v${selectedNode.desired_version}`}</Tag>
+              <Tag data-testid="config-effective-version">{`生效 v${selectedNode.effective_version}`}</Tag>
+              <Tag data-testid="config-ack-status">{statusLabel(selectedNode.last_ack_status)}</Tag>
+              <Button size="small" disabled={saving} onClick={() => void handleSubmit()}>
+                {saving ? "下发中..." : "下发采集配置"}
+              </Button>
+            </div>
+            {selectedNode.last_ack_reason && (
+              <Alert
+                tone={ackTone}
+                title={`回执说明：${selectedNode.last_ack_reason}`}
+                data-testid="config-ack-reason"
+              />
+            )}
+            <DataTable<ModuleConfigDto>
+              rowKey="module_id"
+              size="small"
+              pagination={false}
+              columns={columns}
+              dataSource={draft}
+              scroll={{ x: 860 }}
+            />
+          </div>
+        )}
+      </Card>
+
+      <div className="charts-grid">
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">Hub 存储与接收状态</h2>
+          </div>
+          {storage ? (
+            <div className="cell-stack tabular">
+              <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
+              <span>{`已提交批次：${storage.committed_batches} · 缺口事件：${storage.committed_gaps}`}</span>
+              <span>{`待提交：${storage.pending_batches} 批 / ${formatBytes(storage.pending_bytes)} · 写错误：${storage.write_errors}`}</span>
+              {selectedNode && (
+                <span>
+                  {`本节点丢弃：过期 ${selectedNode.ingest_stats.dropped_expired_samples} · 异常 ${selectedNode.ingest_stats.dropped_anomaly_samples} · 缺口记录 ${selectedNode.ingest_stats.gap_count}`}
+                </span>
+              )}
+              {storage.last_write_error && (
+                <Alert tone="error" title={storage.last_write_error} />
+              )}
+            </div>
+          ) : (
+            <span className="muted">无数据</span>
+          )}
+        </Card>
+
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">Agent 缓冲与丢弃统计</h2>
+          </div>
+          {selectedNode?.buffer ? (
+            <div className="cell-stack tabular">
+              <span>{`缓冲积压：${selectedNode.buffer.buffered_batches} 批 / ${formatBytes(selectedNode.buffer.buffered_bytes)}`}</span>
+              <span>{`在途：${selectedNode.buffer.in_flight_batches} 批 · 最老批次年龄：${selectedNode.buffer.oldest_batch_age_ms} ms`}</span>
+              <span>{`淘汰批数：${selectedNode.buffer.evicted_batches} · 超限丢弃样本：${selectedNode.buffer.dropped_oversize_samples}`}</span>
+            </div>
+          ) : (
+            <span className="muted">暂无缓冲上报</span>
+          )}
+        </Card>
+      </div>
+
+      {selectedNode && (
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">序列缺口记录</h2>
+            <span className="muted tabular">{`最近 ${selectedNode.gaps.length} 条`}</span>
+          </div>
+          <DataTable<SequenceGapDto>
+            rowKey={(r) => `${r.first_seq}-${r.last_seq}-${r.recorded_at_ms}`}
+            size="small"
+            pagination={false}
+            columns={gapColumns}
+            dataSource={selectedNode.gaps}
+            scroll={{ x: 640 }}
+          />
+        </Card>
+      )}
+    </div>
+  );
+}

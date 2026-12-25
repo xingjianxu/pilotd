@@ -258,6 +258,79 @@ pub struct OverviewSnapshotDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ModuleConfigDto {
+    pub module_id: String,
+    pub enabled: bool,
+    pub interval_ms: u32,
+    #[serde(default)]
+    pub topology_every_n: u32,
+    #[serde(default)]
+    pub details_allowed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ModuleCapabilityDto {
+    pub module_id: String,
+    pub state: String,
+    pub min_interval_ms: u32,
+    pub supports_details: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SequenceGapDto {
+    #[ts(type = "number")]
+    pub first_seq: u64,
+    #[ts(type = "number")]
+    pub last_seq: u64,
+    pub reason: String,
+    #[ts(type = "number")]
+    pub recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeIngestStatsDto {
+    #[ts(type = "number")]
+    pub dropped_expired_samples: u64,
+    #[ts(type = "number")]
+    pub dropped_anomaly_samples: u64,
+    #[ts(type = "number")]
+    pub gap_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeConfigDetailDto {
+    pub node_id: String,
+    pub online: bool,
+    #[ts(type = "number")]
+    pub desired_version: u64,
+    pub desired_modules: Vec<ModuleConfigDto>,
+    #[ts(type = "number")]
+    pub effective_version: u64,
+    pub effective_modules: Vec<ModuleConfigDto>,
+    pub last_ack_status: String,
+    pub last_ack_reason: String,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+    pub capabilities: Vec<ModuleCapabilityDto>,
+    pub modules: Vec<ModuleHealthDto>,
+    pub buffer: Option<BufferStatsDto>,
+    pub ingest_stats: NodeIngestStatsDto,
+    pub gaps: Vec<SequenceGapDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeConfigsListResponseDto {
+    pub nodes: Vec<NodeConfigDetailDto>,
+    pub storage: StorageSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UpdateNodeConfigRequestDto {
+    pub modules: Vec<ModuleConfigDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsClientMessage {
     Subscribe {
@@ -324,6 +397,13 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeSeriesDto::export_all_to(out_dir)?;
     StorageSummaryDto::export_all_to(out_dir)?;
     OverviewSnapshotDto::export_all_to(out_dir)?;
+    ModuleConfigDto::export_all_to(out_dir)?;
+    ModuleCapabilityDto::export_all_to(out_dir)?;
+    SequenceGapDto::export_all_to(out_dir)?;
+    NodeIngestStatsDto::export_all_to(out_dir)?;
+    NodeConfigDetailDto::export_all_to(out_dir)?;
+    NodeConfigsListResponseDto::export_all_to(out_dir)?;
+    UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
     WsClientMessage::export_all_to(out_dir)?;
     WsServerMessage::export_all_to(out_dir)?;
 

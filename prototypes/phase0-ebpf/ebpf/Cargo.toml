@@ -1,0 +1,19 @@
+[package]
+name = "pilotd-ebpf-p0"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[[bin]]
+name = "pilotd-ebpf-p0"
+path = "src/main.rs"
+
+[dependencies]
+aya-ebpf = "0.1.1"
+pilotd-ebpf-common-p0 = { path = "../common" }
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
+codegen-units = 1

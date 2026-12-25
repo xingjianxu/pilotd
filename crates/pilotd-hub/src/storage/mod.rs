@@ -1,6 +1,11 @@
 pub mod domain_hourly;
 pub mod lan_client_hourly;
+mod migration;
 pub mod rollup;
+
+pub use migration::{
+    metric_series_backup_path, metric_series_migrated, restore_metric_series_backup,
+};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,6 +49,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("storage lock poisoned")]
     LockPoisoned,
+    #[error("storage migration failed: {0}")]
+    Migration(String),
 }
 
 #[derive(Debug, Clone)]
@@ -164,7 +171,8 @@ impl HubDb {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let is_new = !path.exists() || fs::metadata(path)?.len() == 0;
+        let mut conn = Connection::open(path)?;
         if path.exists() {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
@@ -173,6 +181,18 @@ impl HubDb {
             "FULL" => "FULL",
             _ => "NORMAL",
         };
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        apply_migrations(&conn)?;
+        if !migration::is_compact(&conn)? {
+            if is_new {
+                migration::apply_compact_schema(&conn)?;
+            } else {
+                migration::upgrade_legacy_db(&conn, &path.canonicalize()?)?;
+                conn.close().map_err(|(_, err)| err)?;
+                conn = Connection::open(path)?;
+            }
+        }
+
         conn.execute_batch(&format!(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous={sync_mode};
@@ -181,7 +201,6 @@ impl HubDb {
              PRAGMA busy_timeout=5000;"
         ))?;
 
-        apply_migrations(&conn)?;
         // Separate read-only WAL connection so auth/status/query reads never block behind commits.
         let read_conn = Connection::open_with_flags(
             path,
@@ -308,14 +327,22 @@ impl HubDb {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
             let mark_ts = sessions.first().map(|s| s.now_ms).unwrap_or(0);
+            let mut current_series = None;
             for (key, delta) in buckets {
-                upsert_bucket(&tx, key, delta)?;
+                let identity = (key.node_id.as_str(), key.metric_id.as_str(), key.labels_json.as_str());
+                let series_id = match current_series {
+                    Some((previous, series_id)) if previous == identity => series_id,
+                    _ => {
+                        let series_id = resolve_series_id(&tx, identity)?;
+                        current_series = Some((identity, series_id));
+                        series_id
+                    }
+                };
+                upsert_bucket(&tx, series_id, key.bucket_start_ms, delta)?;
                 rollup::mark_dirty_bucket(
                     &tx,
                     "5m",
-                    &key.node_id,
-                    &key.metric_id,
-                    &key.labels_json,
+                    series_id,
                     rollup::bucket_start_5m(key.bucket_start_ms),
                     mark_ts,
                 )?;
@@ -373,25 +400,13 @@ impl HubDb {
                 )?;
             }
 
-            let mut pruned = 0usize;
-            if let Some(cutoff_ms) = prune_before_ms {
-                pruned = tx.execute(
-                    "DELETE FROM metrics_10s WHERE rowid IN (
-                        SELECT m.rowid FROM metrics_10s m
-                        WHERE m.bucket_start_ms < ?1
-                          AND NOT EXISTS (
-                              SELECT 1 FROM rollup_dirty_buckets d
-                              WHERE d.tier = '5m'
-                                AND d.node_id = m.node_id
-                                AND d.metric_id = m.metric_id
-                                AND d.labels_json = m.labels_json
-                                AND d.bucket_start_ms = ((m.bucket_start_ms / 300000) * 300000)
-                          )
-                        LIMIT 5000
-                     )",
-                    params![cutoff_ms],
-                )?;
-            }
+            let pruned = if let Some(cutoff_ms) = prune_before_ms {
+                rollup::cleanup_metric_rows_tx(
+                    &tx, "metrics_10s", cutoff_ms, 5000, Some(("5m", rollup::BUCKET_5M_MS)),
+                )?
+            } else {
+                0
+            };
 
             tx.commit()?;
             Ok(pruned)
@@ -406,41 +421,15 @@ impl HubDb {
         start_ms: i64,
         end_ms: i64,
     ) -> Result<Vec<Metric10sRow>, StorageError> {
-        self.with_conn(|conn| {
-            let mut out = Vec::new();
-            if let Some(lbl) = labels_json {
-                let mut stmt = conn.prepare(
-                    "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
-                            sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
-                            delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
-                            last_restart_count, state_durations_json, quality_flags
-                     FROM metrics_10s
-                     WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3
-                       AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5
-                     ORDER BY bucket_start_ms ASC",
-                )?;
-                let rows = stmt.query_map(params![node_id, metric_id, lbl, start_ms, end_ms], map_metric_row)?;
-                for row in rows {
-                    out.push(row?);
-                }
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
-                            sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
-                            delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
-                            last_restart_count, state_durations_json, quality_flags
-                     FROM metrics_10s
-                     WHERE node_id = ?1 AND metric_id = ?2
-                       AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4
-                     ORDER BY bucket_start_ms ASC, labels_json ASC",
-                )?;
-                let rows = stmt.query_map(params![node_id, metric_id, start_ms, end_ms], map_metric_row)?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-            Ok(out)
-        })
+        rollup::query_tier_metrics(
+            self,
+            "10s",
+            node_id,
+            metric_id,
+            labels_json,
+            start_ms,
+            end_ms,
+        )
     }
 
     pub fn query_sequence_gaps(
@@ -650,6 +639,12 @@ impl HubDb {
     }
 }
 
+pub(crate) const METRIC_VALUE_COLUMNS: &str = concat!(
+    "unit, kind, sample_count, covered_duration_ms, min_val, max_val, weighted_sum, delta_sum, ",
+    "peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms, last_restart_count, ",
+    "state_durations_json, quality_flags",
+);
+
 fn map_node_config_row(r: &rusqlite::Row<'_>) -> Result<StoredNodeConfig, rusqlite::Error> {
     let desired_json: String = r.get(2)?;
     let effective_json: String = r.get(4)?;
@@ -707,9 +702,25 @@ struct ExistingBucket {
     quality_flags: i64,
 }
 
+fn resolve_series_id(
+    tx: &Transaction<'_>,
+    identity: (&str, &str, &str),
+) -> Result<i64, rusqlite::Error> {
+    let args = params![identity.0, identity.1, identity.2];
+    if let Some(id) = tx.prepare_cached(
+        "SELECT series_id FROM metric_series WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3",
+    )?.query_row(args, |row| row.get(0)).optional()? {
+        return Ok(id);
+    }
+    tx.prepare_cached(
+        "INSERT INTO metric_series (node_id, metric_id, labels_json) VALUES (?1, ?2, ?3) RETURNING series_id",
+    )?.query_row(args, |row| row.get(0))
+}
+
 fn upsert_bucket(
     tx: &rusqlite::Transaction<'_>,
-    key: &BucketKey,
+    series_id: i64,
+    bucket_start_ms: i64,
     delta: &BucketDelta,
 ) -> Result<(), rusqlite::Error> {
     let existing: Option<ExistingBucket> = tx
@@ -718,13 +729,8 @@ fn upsert_bucket(
                     delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
                     last_restart_count, state_durations_json, quality_flags
              FROM metrics_10s
-             WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3 AND bucket_start_ms = ?4",
-            params![
-                key.node_id,
-                key.metric_id,
-                key.labels_json,
-                key.bucket_start_ms
-            ],
+             WHERE bucket_start_ms = ?1 AND series_id = ?2",
+            params![bucket_start_ms, series_id],
             |r| {
                 Ok(ExistingBucket {
                     sample_count: r.get(0)?,
@@ -796,7 +802,7 @@ fn upsert_bucket(
                  weighted_sum = ?5, delta_sum = ?6, peak_rate = ?7, ratio_num = ?8, ratio_den = ?9,
                  last_state = ?10, last_state_ts_ms = ?11, last_restart_count = ?12,
                  state_durations_json = ?13, quality_flags = ?14
-             WHERE node_id = ?15 AND metric_id = ?16 AND labels_json = ?17 AND bucket_start_ms = ?18",
+             WHERE bucket_start_ms = ?15 AND series_id = ?16",
             params![
                 new_sc,
                 new_cov,
@@ -812,10 +818,8 @@ fn upsert_bucket(
                 new_restarts,
                 merged_sd_json,
                 new_qflags,
-                key.node_id,
-                key.metric_id,
-                key.labels_json,
-                key.bucket_start_ms,
+                bucket_start_ms,
+                series_id,
             ],
         )?;
     } else {
@@ -826,16 +830,14 @@ fn upsert_bucket(
         };
         tx.execute(
             "INSERT INTO metrics_10s
-             (node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
+             (bucket_start_ms, series_id, unit, kind,
               sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
               delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
               last_restart_count, state_durations_json, quality_flags)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
-                key.node_id,
-                key.metric_id,
-                key.labels_json,
-                key.bucket_start_ms,
+                bucket_start_ms,
+                series_id,
                 delta.unit,
                 delta.kind,
                 delta.sample_count as i64,

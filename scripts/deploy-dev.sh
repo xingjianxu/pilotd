@@ -203,6 +203,9 @@ echo "[deploy] pre-flight check on staged binaries"
 "$NEW_BIN_DIR/pilotd-agent" --version-json >/dev/null
 "$NEW_BIN_DIR/pilotd-hub" --check-config --config "$ETC_DIR/hub.toml"
 "$NEW_BIN_DIR/pilotd-agent" --check-config --config "$ETC_DIR/agent.toml"
+STORAGE_BEFORE="$STAGE_DIR/storage-before.json"
+"$NEW_BIN_DIR/pilotd-hub" --storage-info --config "$ETC_DIR/hub.toml" >"$STORAGE_BEFORE"
+TARGET_STARTED=0
 
 HAD_PREV=0
 if [[ -x "$BIN_DIR/pilotd-hub" && -x "$BIN_DIR/pilotd-agent" ]]; then
@@ -214,6 +217,20 @@ fi
 rollback() {
   echo "[deploy] ROLLBACK triggered" >&2
   "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop all >/dev/null 2>&1 || true
+  if jq -e '.database_exists and (.metric_series | not)' "$STORAGE_BEFORE" >/dev/null; then
+    local storage_after
+    if ! storage_after="$("$NEW_BIN_DIR/pilotd-hub" --storage-info --config "$ETC_DIR/hub.toml")"; then
+      echo "[deploy] cannot verify storage schema for rollback" >&2
+      return 1
+    fi
+    if jq -e '.metric_series' <<<"$storage_after" >/dev/null; then
+      if [[ "$TARGET_STARTED" -eq 1 ]]; then
+        echo "[deploy] keeping the migrated database and matching binaries for recovery after startup" >&2
+        return 1
+      fi
+      "$NEW_BIN_DIR/pilotd-hub" --restore-storage-backup --config "$ETC_DIR/hub.toml"
+    fi
+  fi
   if [[ "$HAD_PREV" -eq 1 ]]; then
     install -m 0755 "$BACKUP_DIR/pilotd-hub" "$BIN_DIR/pilotd-hub.rollback"
     install -m 0755 "$BACKUP_DIR/pilotd-agent" "$BIN_DIR/pilotd-agent.rollback"
@@ -229,6 +246,10 @@ rollback() {
 }
 
 "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop all
+if ! "$NEW_BIN_DIR/pilotd-hub" --prepare-storage --config "$ETC_DIR/hub.toml"; then
+  rollback
+  exit 1
+fi
 
 install -m 0755 "$NEW_BIN_DIR/pilotd-hub" "$BIN_DIR/pilotd-hub.new"
 install -m 0755 "$NEW_BIN_DIR/pilotd-agent" "$BIN_DIR/pilotd-agent.new"
@@ -241,6 +262,7 @@ if [[ "$INJECT_FAIL_AFTER_INSTALL" -eq 1 ]]; then
   exit 1
 fi
 
+TARGET_STARTED=1
 if ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" start all \
   || ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" health >/dev/null; then
   rollback

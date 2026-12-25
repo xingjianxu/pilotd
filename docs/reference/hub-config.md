@@ -5,7 +5,8 @@
 ## 命令行参数
 
 ```text
-pilotd-hub [--version | --version-json] [--config <path>] [--check-config [--syntax-only]]
+pilotd-hub [--version | --version-json] [--config <path>]
+           [--check-config [--syntax-only] | --storage-info | --prepare-storage | --restore-storage-backup]
 ```
 
 | 参数 | 说明 |
@@ -15,6 +16,9 @@ pilotd-hub [--version | --version-json] [--config <path>] [--check-config [--syn
 | `--config <path>` | 指定 TOML 配置文件路径（默认 `/etc/pilotd/hub.toml`） |
 | `--check-config` | 校验配置文件与 TLS 证书/私钥可加载性后退出 |
 | `--syntax-only` | 仅配合 `--check-config` 使用，跳过证书文件存在性检查 |
+| `--storage-info` | 只读输出当前数据库是否已采用序列字典，以及迁移备份的位置和状态 |
+| `--prepare-storage` | 在离线部署期间初始化或迁移数据库，完成后退出 |
+| `--restore-storage-backup` | 将已停止的数据库恢复为升级前的快照，供匹配的旧 Hub 版本使用 |
 | `-h`, `--help` | 打印用法说明 |
 
 ## `[server]`
@@ -37,6 +41,8 @@ pilotd-hub [--version | --version-json] [--config <path>] [--check-config [--syn
 | `db_path` | path \| none | 无 | 未设置时默认为 `<data_dir>/pilotd.db` |
 | `sqlite_synchronous` | string | `"NORMAL"` | 仅允许 `"NORMAL"` 或 `"FULL"` |
 | `commit_interval_ms` | u64 | `1000` | SQLite 定期批写提交间隔（毫秒） |
+
+数据库首次升级为整数序列字典时，停止同一数据库的所有写入服务。Hub 检查可用空间，保存一致性备份 `<db_path>.pre-metric-series`，在同一文件系统的临时库中迁移、逐字段比对并检查完整性，再原子替换并用 WAL 打开。若迁移失败，中止新 Hub 启动并核对旧库可用性。需要切回旧版本时，在新版本尚未收到写入的离线窗口恢复备份，再启动匹配的旧程序。新库已有写入时，保留已迁移的数据库及可读取该结构的程序处理故障。
 
 ### 存储优化配置（目标版本）
 

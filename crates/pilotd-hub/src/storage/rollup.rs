@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use rusqlite::{params, Transaction, TransactionBehavior};
 
 use crate::ingest::aggregate::BucketDelta;
-use crate::storage::{is_legacy_cpu_series, map_metric_row, HubDb, Metric10sRow, StorageError};
+use crate::storage::{
+    is_legacy_cpu_series, map_metric_row, HubDb, Metric10sRow, StorageError, METRIC_VALUE_COLUMNS,
+};
 
 pub const BUCKET_5M_MS: i64 = 5 * 60 * 1_000;
 pub const BUCKET_1H_MS: i64 = 60 * 60 * 1_000;
@@ -38,7 +40,7 @@ pub struct RetentionReport {
 
 #[derive(Debug, Clone)]
 struct DirtyKey {
-    node_id: String,
+    series_id: i64,
     metric_id: String,
     labels_json: String,
     bucket_start_ms: i64,
@@ -70,28 +72,18 @@ pub fn row_to_delta(row: &Metric10sRow) -> BucketDelta {
     }
 }
 
-pub fn mark_dirty_bucket(
+pub(crate) fn mark_dirty_bucket(
     tx: &Transaction<'_>,
     tier: &str,
-    node_id: &str,
-    metric_id: &str,
-    labels_json: &str,
+    series_id: i64,
     bucket_start_ms: i64,
     now_ms: i64,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
+    tx.prepare_cached(
         "INSERT OR REPLACE INTO rollup_dirty_buckets
-         (tier, node_id, metric_id, labels_json, bucket_start_ms, marked_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            tier,
-            node_id,
-            metric_id,
-            labels_json,
-            bucket_start_ms,
-            now_ms
-        ],
-    )?;
+         (tier, series_id, bucket_start_ms, marked_at_ms) VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![tier, series_id, bucket_start_ms, now_ms])?;
     Ok(())
 }
 
@@ -101,15 +93,15 @@ fn load_dirty_keys(
     limit: usize,
 ) -> Result<Vec<DirtyKey>, rusqlite::Error> {
     let mut stmt = tx.prepare(
-        "SELECT node_id, metric_id, labels_json, bucket_start_ms
-         FROM rollup_dirty_buckets
-         WHERE tier = ?1
-         ORDER BY bucket_start_ms ASC
+        "SELECT dirty.series_id, series.metric_id, series.labels_json, dirty.bucket_start_ms
+         FROM rollup_dirty_buckets dirty JOIN metric_series series USING (series_id)
+         WHERE dirty.tier = ?1
+         ORDER BY dirty.bucket_start_ms ASC
          LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![tier, limit as i64], |r| {
         Ok(DirtyKey {
-            node_id: r.get(0)?,
+            series_id: r.get(0)?,
             metric_id: r.get(1)?,
             labels_json: r.get(2)?,
             bucket_start_ms: r.get(3)?,
@@ -129,25 +121,16 @@ fn merge_source_rows(
     span_ms: i64,
 ) -> Result<Option<BucketDelta>, rusqlite::Error> {
     let sql = format!(
-        "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
-                sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
-                delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
-                last_restart_count, state_durations_json, quality_flags
-         FROM {source_table}
-         WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3
-           AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5
-         ORDER BY bucket_start_ms ASC"
+        "SELECT series.node_id, series.metric_id, series.labels_json, source.bucket_start_ms,
+                {METRIC_VALUE_COLUMNS}
+         FROM {source_table} source JOIN metric_series series USING (series_id)
+         WHERE source.series_id = ?1 AND source.bucket_start_ms >= ?2 AND source.bucket_start_ms < ?3
+         ORDER BY source.bucket_start_ms ASC"
     );
-    let mut stmt = tx.prepare(&sql)?;
+    let mut stmt = tx.prepare_cached(&sql)?;
     let end_ms = key.bucket_start_ms.saturating_add(span_ms);
     let rows = stmt.query_map(
-        params![
-            key.node_id,
-            key.metric_id,
-            key.labels_json,
-            key.bucket_start_ms,
-            end_ms
-        ],
+        params![key.series_id, key.bucket_start_ms, end_ms],
         map_metric_row,
     )?;
 
@@ -177,19 +160,17 @@ fn write_tier_bucket(
         };
         let sql = format!(
             "INSERT OR REPLACE INTO {target_table}
-             (node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
+             (bucket_start_ms, series_id, unit, kind,
               sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
               delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
               last_restart_count, state_durations_json, quality_flags)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         );
         tx.execute(
             &sql,
             params![
-                key.node_id,
-                key.metric_id,
-                key.labels_json,
                 key.bucket_start_ms,
+                key.series_id,
                 d.unit,
                 d.kind,
                 d.sample_count as i64,
@@ -211,17 +192,9 @@ fn write_tier_bucket(
     } else {
         let sql = format!(
             "DELETE FROM {target_table}
-             WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3 AND bucket_start_ms = ?4"
+             WHERE bucket_start_ms = ?1 AND series_id = ?2"
         );
-        tx.execute(
-            &sql,
-            params![
-                key.node_id,
-                key.metric_id,
-                key.labels_json,
-                key.bucket_start_ms
-            ],
-        )?;
+        tx.execute(&sql, params![key.bucket_start_ms, key.series_id])?;
     }
     Ok(())
 }
@@ -243,23 +216,15 @@ pub fn run_rollup_once(
                 mark_dirty_bucket(
                     &tx,
                     "1h",
-                    &key.node_id,
-                    &key.metric_id,
-                    &key.labels_json,
+                    key.series_id,
                     bucket_start_1h(key.bucket_start_ms),
                     now_ms,
                 )?;
             }
             tx.execute(
                 "DELETE FROM rollup_dirty_buckets
-                 WHERE tier = '5m' AND node_id = ?1 AND metric_id = ?2
-                   AND labels_json = ?3 AND bucket_start_ms = ?4",
-                params![
-                    key.node_id,
-                    key.metric_id,
-                    key.labels_json,
-                    key.bucket_start_ms
-                ],
+                 WHERE tier = '5m' AND bucket_start_ms = ?1 AND series_id = ?2",
+                params![key.bucket_start_ms, key.series_id],
             )?;
             processed_5m += 1;
         }
@@ -273,14 +238,8 @@ pub fn run_rollup_once(
             }
             tx.execute(
                 "DELETE FROM rollup_dirty_buckets
-                 WHERE tier = '1h' AND node_id = ?1 AND metric_id = ?2
-                   AND labels_json = ?3 AND bucket_start_ms = ?4",
-                params![
-                    key.node_id,
-                    key.metric_id,
-                    key.labels_json,
-                    key.bucket_start_ms
-                ],
+                 WHERE tier = '1h' AND bucket_start_ms = ?1 AND series_id = ?2",
+                params![key.bucket_start_ms, key.series_id],
             )?;
             processed_1h += 1;
         }
@@ -310,43 +269,31 @@ pub fn run_retention_cleanup_once(
 
     db.with_conn(|conn| {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-        let deleted_10s = tx.execute(
-            "DELETE FROM metrics_10s WHERE rowid IN (
-                SELECT m.rowid FROM metrics_10s m
-                WHERE m.bucket_start_ms < ?1
-                  AND NOT EXISTS (
-                      SELECT 1 FROM rollup_dirty_buckets d
-                      WHERE d.tier = '5m'
-                        AND d.node_id = m.node_id
-                        AND d.metric_id = m.metric_id
-                        AND d.labels_json = m.labels_json
-                        AND d.bucket_start_ms = ((m.bucket_start_ms / 300000) * 300000)
-                  )
-                LIMIT ?2
-             )",
-            params![cutoff_10s, limit],
+        let deleted_10s = cleanup_metric_rows_tx(
+            &tx,
+            "metrics_10s",
+            cutoff_10s,
+            limit,
+            Some(("5m", BUCKET_5M_MS)),
         )?;
-        let deleted_5m = tx.execute(
-            "DELETE FROM metrics_5m WHERE rowid IN (
-                SELECT m.rowid FROM metrics_5m m
-                WHERE m.bucket_start_ms < ?1
-                  AND NOT EXISTS (
-                      SELECT 1 FROM rollup_dirty_buckets d
-                      WHERE d.tier = '1h'
-                        AND d.node_id = m.node_id
-                        AND d.metric_id = m.metric_id
-                        AND d.labels_json = m.labels_json
-                        AND d.bucket_start_ms = ((m.bucket_start_ms / 3600000) * 3600000)
-                  )
-                LIMIT ?2
-             )",
-            params![cutoff_5m, limit],
+        let deleted_5m = cleanup_metric_rows_tx(
+            &tx,
+            "metrics_5m",
+            cutoff_5m,
+            limit,
+            Some(("1h", BUCKET_1H_MS)),
         )?;
-        let deleted_1h = tx.execute(
-            "DELETE FROM metrics_1h WHERE rowid IN (
-                SELECT rowid FROM metrics_1h WHERE bucket_start_ms < ?1 LIMIT ?2
+        let deleted_1h = cleanup_metric_rows_tx(&tx, "metrics_1h", cutoff_1h, limit, None)?;
+        tx.execute(
+            "DELETE FROM metric_series WHERE series_id IN (
+                SELECT series_id FROM metric_series s
+                WHERE NOT EXISTS (SELECT 1 FROM metrics_10s WHERE series_id = s.series_id)
+                  AND NOT EXISTS (SELECT 1 FROM metrics_5m WHERE series_id = s.series_id)
+                  AND NOT EXISTS (SELECT 1 FROM metrics_1h WHERE series_id = s.series_id)
+                  AND NOT EXISTS (SELECT 1 FROM rollup_dirty_buckets WHERE series_id = s.series_id)
+                ORDER BY series_id LIMIT ?1
              )",
-            params![cutoff_1h, limit],
+            [limit],
         )?;
         let deleted_lan_client_hourly =
             crate::storage::lan_client_hourly::cleanup_lan_client_hourly_tx(&tx, now_ms, limit)?;
@@ -361,6 +308,36 @@ pub fn run_retention_cleanup_once(
             deleted_domain_hourly,
         })
     })
+}
+
+pub(super) fn cleanup_metric_rows_tx(
+    tx: &Transaction<'_>,
+    table: &str,
+    cutoff: i64,
+    limit: i64,
+    dependent_rollup: Option<(&str, i64)>,
+) -> Result<usize, rusqlite::Error> {
+    let protect = if dependent_rollup.is_some() {
+        "AND NOT EXISTS (
+            SELECT 1 FROM rollup_dirty_buckets d
+            WHERE d.tier = ?3 AND d.series_id = m.series_id
+              AND d.bucket_start_ms = m.bucket_start_ms - ((m.bucket_start_ms % ?4 + ?4) % ?4)
+        )"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "DELETE FROM {table} WHERE (bucket_start_ms, series_id) IN (
+            SELECT m.bucket_start_ms, m.series_id FROM {table} m
+            WHERE m.bucket_start_ms < ?1 {protect}
+            ORDER BY m.bucket_start_ms, m.series_id LIMIT ?2
+        )"
+    );
+    if let Some((tier, span)) = dependent_rollup {
+        tx.execute(&sql, params![cutoff, limit, tier, span])
+    } else {
+        tx.execute(&sql, params![cutoff, limit])
+    }
 }
 
 pub fn count_pending_dirty(db: &HubDb) -> u64 {
@@ -389,8 +366,8 @@ pub fn has_pending_dirty_in_range(
         for mid in metric_ids {
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(
-                    SELECT 1 FROM rollup_dirty_buckets
-                    WHERE node_id = ?1 AND metric_id = ?2
+                    SELECT 1 FROM rollup_dirty_buckets d JOIN metric_series s USING (series_id)
+                    WHERE s.node_id = ?1 AND s.metric_id = ?2
                       AND (
                         (tier = '5m' AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4)
                         OR (tier = '1h' AND bucket_start_ms >= ?5 AND bucket_start_ms < ?4)
@@ -423,46 +400,32 @@ pub fn query_tier_metrics(
         _ => "metrics_10s",
     };
     db.with_read_conn(|conn| {
-        let mut out = Vec::new();
-        if let Some(lbl) = labels_json {
-            let sql = format!(
-                "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
-                        sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
-                        delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
-                        last_restart_count, state_durations_json, quality_flags
-                 FROM {table}
-                 WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3
-                   AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5
-                 ORDER BY bucket_start_ms ASC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(
-                params![node_id, metric_id, lbl, start_ms, end_ms],
-                map_metric_row,
-            )?;
-            for r in rows {
-                out.push(r?);
-            }
+        let filter = if labels_json.is_some() {
+            "AND series.labels_json = ?5"
         } else {
-            let sql = format!(
-                "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
-                        sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
-                        delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
-                        last_restart_count, state_durations_json, quality_flags
-                 FROM {table}
-                 WHERE node_id = ?1 AND metric_id = ?2
-                   AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4
-                 ORDER BY bucket_start_ms ASC, labels_json ASC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(
+            ""
+        };
+        let sql = format!(
+            "SELECT series.node_id, series.metric_id, series.labels_json, metric.bucket_start_ms,
+                    {METRIC_VALUE_COLUMNS}
+             FROM metric_series series JOIN {table} metric USING (series_id)
+             WHERE series.node_id = ?1 AND series.metric_id = ?2
+                AND metric.bucket_start_ms >= ?3 AND metric.bucket_start_ms < ?4
+                {filter}
+             ORDER BY metric.bucket_start_ms, series.labels_json"
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = if let Some(labels) = labels_json {
+            stmt.query_map(
+                params![node_id, metric_id, start_ms, end_ms, labels],
+                map_metric_row,
+            )?
+        } else {
+            stmt.query_map(
                 params![node_id, metric_id, start_ms, end_ms],
                 map_metric_row,
-            )?;
-            for r in rows {
-                out.push(r?);
-            }
-        }
-        Ok(out)
+            )?
+        };
+        rows.collect()
     })
 }

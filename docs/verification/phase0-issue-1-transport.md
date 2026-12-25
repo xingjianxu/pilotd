@@ -34,8 +34,8 @@
 
 **关键发现**：
 - `pilotd-agent-proto` 全程 `listening_sockets = 0`（核验 `/proc/self/fd`、`tcp`、`tcp6` 与 `unix` 监听状态），严格满足零入站监听约束。
-- TLS 场景 p99 出现 ~40 ms 尖峰，源于默认未显式开启 `TCP_NODELAY` 时 Linux delayed ACK（40 ms）与 HTTP/2 帧交互；后续阶段 1 实现应显式启用 `tcp_nodelay(true)`。
-- **运行时选型结论**：弱机与常规 `pilotd-agent` 推荐默认使用 Tokio **`current-thread`**，相比 `multi-thread`(2) 节省约 256–348 KB RSS 且消除跨线程唤醒与调度开销（阻塞采集按架构 6.3 节放入有界 `spawn_blocking` 池）。
+- TLS 场景 p99 出现 ~40 ms 尖峰，推测源于默认未显式开启 `TCP_NODELAY` 时 Linux delayed ACK（40 ms）与 HTTP/2 帧交互（待阶段 1 开启 `tcp_nodelay(true)` 复测确认）。
+- **运行时选型结论**：弱机与常规 `pilotd-agent` 推荐默认使用 Tokio **`current-thread`**，相比 `multi-thread`(2) 节省约 256–348 KB RSS，避免多线程 Worker 的额外栈与调度复杂度（阻塞采集按架构 6.3 节放入有界 `spawn_blocking` 池）。
 
 ### 2.2 单端口多协议分流与安全拒绝
 
@@ -46,7 +46,7 @@
 | HTTP/1.1 `GET /healthz` | 通过，`{"ok":true,"proto":"HTTP/1.1"}` |
 | HTTP/2 `GET /healthz` | 通过，`{"ok":true,"proto":"HTTP/2"}` |
 | HTTP/1.1 WebSocket Upgrade `/ws` | 通过，`101 Switching Protocols`，`ping:42` → `pong:42` |
-| Tonic gRPC 三流并发 | 通过（`ControlStream` / `TelemetryStream` / `FlowStream` 同端口工作） |
+| Tonic gRPC 三流 | 通过（同端口分流：`ControlStream` / `TelemetryStream` 在步骤 1 验证，`FlowStream` 在步骤 4 独立 netns 同端口验证；HTTP/1.1、HTTP/2、WS 与 gRPC 在脚本中按顺序探测） |
 | 错误 CA 证书 | 拒绝（`PASS_REJECT:wrong_ca`） |
 | 错误 SNI / 服务名 | 拒绝（`PASS_REJECT:wrong_sni`） |
 | 错误 Bearer Token | 拒绝（`PASS_REJECT:bad_token`） |
@@ -57,15 +57,17 @@
 
 ### 2.3 弱网大快照干扰与断连重连
 
-在隔离 `ip netns` 中通过 `tc netem delay 20ms`（双向共 40 ms RTT）+ `tc tbf rate 1mbit burst 32kbit latency 200ms` 构造 1 Mbit/s 弱网瓶颈：
+在隔离 `ip netns` 中通过 `tc netem delay 20ms`（双向共 40 ms RTT）+ `veth-ag` 出口 `tc tbf rate 1mbit burst 32kbit latency 200ms` 构造上行（Agent → Hub）1 Mbit/s 弱网瓶颈：
 
-| 场景 | 发送快照 / 丢弃 | 发送字节 | RSS 峰值 | 单核 CPU% | 控制 RTT p50 / p95 / p99 / max |
+| 场景 | 入队快照 / 丢弃 | 入队字节（非 Hub 实收） | RSS 峰值 | 单核 CPU% | 控制 RTT p50 / p95 / p99 / max |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 基线（无快照） | 0 / 0 | 0 | 5392 KB | 0.00% | 40.25 / 80.35 / 80.46 / 80.46 ms |
 | 128 KiB @ 1 Hz | 9 / 0 | 1,179,648 | 5800 KB | 0.12% | **1085.22** / 1726.89 / 1926.17 / 1926.17 ms |
 | 512 KiB @ 2 Hz | 7 / 10 | 3,670,016 | **9028 KB** | 0.25% | **4109.38** / 5309.45 / 5708.96 / 5708.96 ms |
 
-- **断连与重连**：链路 `veth-ag down` 中断 1200 ms 后恢复，Agent 重试间隔 200 ms，第 7 次尝试重连成功；含 1200 ms 中断与 2000 ms 活跃运行总墙钟耗时 3570 ms（链路恢复后重连 + TLS 握手约 370 ms），握手耗时 225.26 ms。
+> 说明：原型中 `flow_sent` / `flow_bytes_sent` 统计的是 Agent 侧 `try_send` 成功入队计数（Hub 返回的 `FlowStreamAck` 未单独打印），因此 8 s / 1 Mbit/s（物理上限约 1 MB）下入队字节大于链路可送达字节。阶段 1/2 原型将显式记录 Hub 实收确认字节。
+
+- **断连与重连**：链路 `veth-ag down` 中断 1200 ms 后恢复，Agent 重试间隔 200 ms，第 7 次尝试重连成功；含 `sudo`/启动开销、1200 ms 中断与 2000 ms 活跃运行总墙钟耗时 3570 ms（握手耗时 225.26 ms）。
 - **限流与拆分连接判断依据**：
   - 同一 HTTP/2 TCP 连接上（RFC 9113 §5.2），即使应用层 `FlowStream` 使用容量为 2 的有界通道并丢弃了 10/17 帧，1 Mbit/s 弱网下 512 KiB@2 Hz 仍将 `ControlStream` p50 延迟从 **40.25 ms 拉高至 4109.38 ms（102 倍）**，p99 达 **5708.96 ms**，并使 RSS 从 5.4 MB 升至 **9.0 MB**。
   - **结论**：默认保持单连接以降低弱机和常规 LAN 资源占用，但必须满足：（1）`FlowStream` 启用压缩与按链路预算限频/限大小（弱网默认 `<= 0.5 Hz` 或 `<= 64 KiB`）；（2）显式 `TCP_NODELAY` 与较小 HTTP/2 stream/conn send window；（3）当节点链路 `< 2 Mbit/s` 且持续订阅实时连接明细时，**将 `FlowStream` 拆分为独立 TCP/TLS 连接**（阶段 2/3 复测验证）。

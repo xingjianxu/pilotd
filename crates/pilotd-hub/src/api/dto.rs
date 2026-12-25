@@ -342,6 +342,58 @@ pub struct StorageSummaryDto {
     #[serde(default)]
     #[ts(type = "number")]
     pub flow_snapshot_replacements: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub pending_recompute_buckets: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct HistoryPointDto {
+    #[ts(type = "number")]
+    pub bucket_start_ms: i64,
+    #[ts(type = "number")]
+    pub sample_count: i64,
+    #[ts(type = "number")]
+    pub covered_duration_ms: i64,
+    pub coverage_ratio: f64,
+    pub min_val: Option<f64>,
+    pub max_val: Option<f64>,
+    pub weighted_mean: Option<f64>,
+    #[ts(type = "number")]
+    pub delta_sum: i64,
+    pub effective_rate_per_sec: Option<f64>,
+    pub peak_rate: Option<f64>,
+    #[ts(type = "number")]
+    pub ratio_num: i64,
+    #[ts(type = "number")]
+    pub ratio_den: i64,
+    pub loss_ppm: Option<u32>,
+    #[ts(type = "number")]
+    pub quality_flags: i64,
+    pub last_state: Option<String>,
+    pub state_durations_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct HistorySeriesDto {
+    pub metric_id: String,
+    pub labels_json: String,
+    pub points: Vec<HistoryPointDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct HistoryQueryResponseDto {
+    pub node_id: String,
+    pub source_tier: String,
+    #[ts(type = "number")]
+    pub granularity_ms: i64,
+    #[ts(type = "number")]
+    pub start_ms: i64,
+    #[ts(type = "number")]
+    pub end_ms: i64,
+    pub pending_recompute: bool,
+    pub gaps: Vec<SequenceGapDto>,
+    pub series: Vec<HistorySeriesDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -512,6 +564,9 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     SeriesPointDto::export_all_to(out_dir)?;
     NodeSeriesDto::export_all_to(out_dir)?;
     StorageSummaryDto::export_all_to(out_dir)?;
+    HistoryPointDto::export_all_to(out_dir)?;
+    HistorySeriesDto::export_all_to(out_dir)?;
+    HistoryQueryResponseDto::export_all_to(out_dir)?;
     OverviewSnapshotDto::export_all_to(out_dir)?;
     ModuleConfigDto::export_all_to(out_dir)?;
     ModuleCapabilityDto::export_all_to(out_dir)?;

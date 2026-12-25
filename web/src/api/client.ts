@@ -1,4 +1,5 @@
 import type {
+  HistoryQueryResponseDto,
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
   LoginRequestDto,
@@ -142,5 +143,30 @@ export async function updateNodeConfig(
       headers: { "X-CSRF-Token": csrfToken },
       body: JSON.stringify(req),
     },
+  );
+}
+
+export async function fetchNodeHistory(
+  nodeId: string,
+  params: {
+    metricIds: string[];
+    startMs: number;
+    endMs: number;
+    maxPoints?: number;
+    labelsJson?: string;
+  },
+): Promise<HistoryQueryResponseDto> {
+  const sp = new URLSearchParams({
+    metric_ids: params.metricIds.join(","),
+    start_ms: String(Math.floor(params.startMs)),
+    end_ms: String(Math.ceil(params.endMs)),
+    max_points: String(params.maxPoints ?? 300),
+  });
+  if (params.labelsJson) {
+    sp.set("labels_json", params.labelsJson);
+  }
+  return requestJson<HistoryQueryResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/history?${sp.toString()}`,
+    { method: "GET" },
   );
 }

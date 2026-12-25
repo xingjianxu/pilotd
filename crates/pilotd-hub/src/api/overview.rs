@@ -246,6 +246,7 @@ pub fn build_storage_summary(
         realtime_memory_budget_bytes: realtime.memory_budget_bytes(),
         slow_client_disconnects: realtime.slow_client_disconnects(),
         flow_snapshot_replacements: realtime.flow_snapshot_replacements(),
+        pending_recompute_buckets: h.pending_recompute_buckets,
     }
 }
 

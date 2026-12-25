@@ -1,0 +1,31 @@
+[Unit]
+Description=pilotd hub monitoring server
+Documentation=https://github.com/xingjianxu/pilotd
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pilotd-hub
+Group=pilotd-hub
+SupplementaryGroups=pilotd-ipc
+ExecStart=/usr/bin/pilotd-hub --config /etc/pilotd/hub.toml
+Restart=on-failure
+RestartSec=3s
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/pilotd/hub /run/pilotd
+
+[Install]
+WantedBy=multi-user.target

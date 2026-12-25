@@ -1,0 +1,13 @@
+[package]
+name = "pilotd-ebpf"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pilotd-ebpf"
+path = "src/main.rs"
+
+[dependencies]
+aya-ebpf.workspace = true
+pilotd-ebpf-common.workspace = true

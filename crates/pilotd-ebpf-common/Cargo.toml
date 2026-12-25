@@ -1,0 +1,8 @@
+[package]
+name = "pilotd-ebpf-common"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"

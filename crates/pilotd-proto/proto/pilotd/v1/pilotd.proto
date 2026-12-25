@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package pilotd.v1;
+
+// Workspace bootstrap placeholder; full contract is defined in Issue #8.
+message ProtocolMetadata {
+  uint32 protocol_version = 1;
+}

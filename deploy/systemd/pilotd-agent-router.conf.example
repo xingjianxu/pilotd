@@ -1,0 +1,5 @@
+# Optional drop-in for router profile (/etc/systemd/system/pilotd-agent.service.d/router.conf).
+# Enables WireGuard/ctnetlink reads and optional raw ICMP active probes.
+[Service]
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW

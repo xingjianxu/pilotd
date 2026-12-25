@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pilotd-proto",
+    "crates/pilotd-ebpf-common",
+    "crates/pilotd-ebpf",
+    "crates/pilotd-agent",
+    "crates/pilotd-hub",
+]
+default-members = [
+    "crates/pilotd-proto",
+    "crates/pilotd-agent",
+    "crates/pilotd-hub",
+]
+exclude = ["prototypes"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+axum = { version = "0.8", features = ["ws", "json"] }
+aya-ebpf = "0.1.1"
+base64 = "0.22"
+bytes = "1"
+http = "1"
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service", "http1", "http2"] }
+pilotd-ebpf-common = { path = "crates/pilotd-ebpf-common" }
+pilotd-proto = { path = "crates/pilotd-proto" }
+prost = "0.13"
+prost-types = "0.13"
+rand = "0.9"
+rcgen = "0.13"
+ring = "0.17"
+rusqlite = { version = "0.33", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+thiserror = "2"
+time = "0.3"
+tokio = { version = "1" }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-stream = { version = "0.1", features = ["net", "sync"] }
+tokio-util = { version = "0.7" }
+toml = "0.8"
+tonic = { version = "0.13", default-features = false }
+tonic-build = "0.13"
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zeroize = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.ebpf-release]
+inherits = "release"
+opt-level = 2
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = false

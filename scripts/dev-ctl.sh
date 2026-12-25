@@ -181,7 +181,7 @@ case "$ACTION" in
   status)
     for svc in hub agent; do
       if is_running "$svc"; then
-        local sjson="{}"
+        sjson="{}"
         if [[ -f "$(status_file "$svc")" ]]; then
           sjson="$(cat "$(status_file "$svc")")"
         fi

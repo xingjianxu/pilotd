@@ -39,6 +39,11 @@ test "$(stat -c '%a' "$RT_DIR/etc/agent.token")" = "600"
 
 HEALTH_JSON="$("$REPO_ROOT/scripts/dev-ctl.sh" --runtime-dir "$RT_DIR" health)"
 echo "$HEALTH_JSON" | head -n 1 | jq -e ".status == \"ok\" and .git_sha == \"$EXPECTED_SHA\"" >/dev/null
+STATUS_OUT="$("$REPO_ROOT/scripts/dev-ctl.sh" --runtime-dir "$RT_DIR" status)"
+grep -q 'hub: running' <<<"$STATUS_OUT"
+grep -q 'agent: running' <<<"$STATUS_OUT"
+VERSION_OUT="$("$REPO_ROOT/scripts/dev-ctl.sh" --runtime-dir "$RT_DIR" version)"
+grep -q "$EXPECTED_SHA" <<<"$VERSION_OUT"
 AGENT_JSON="$(cat "$RT_DIR/run/agent-status.json")"
 echo "$AGENT_JSON" | jq -e '.listening_sockets == 0 and .profile == "basic"' >/dev/null
 

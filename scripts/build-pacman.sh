@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/env.sh
 source "$SCRIPT_DIR/lib/env.sh"
 
-PKG_DIR="$PILOTD_REPO_ROOT/packaging/archlinux"
+PKG_SOURCE_DIR="packaging/archlinux"
 OUT_DIR="${PILOTD_PKG_OUT_DIR:-$PILOTD_DEV_ROOT/packages/archlinux}"
 STAGE_DIR="$PILOTD_BUILD_DIR/pacman/stage"
 PACMAN_CACHE_DIR="${PILOTD_PACMAN_CACHE_DIR:-$PILOTD_CACHE_DIR/pacman}"
@@ -104,8 +104,10 @@ EOF
   shift
 done
 
+COMMIT_SHA="$(git -C "$PILOTD_REPO_ROOT" rev-parse --verify "${REF}^{commit}")"
 if [[ -z "$PKGVER" ]]; then
-  PKGVER="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' "$PILOTD_REPO_ROOT/Cargo.toml" | head -n 1)"
+  PKGVER="$(git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:Cargo.toml" |
+    sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' | head -n 1)"
 fi
 if [[ -z "$PKGVER" ]]; then
   echo "error: could not determine workspace version from Cargo.toml" >&2
@@ -116,7 +118,8 @@ if [[ ! "$PKGVER" =~ ^[A-Za-z0-9._]+$ ]]; then
   exit 1
 fi
 if [[ -z "$PKGREL" ]]; then
-  PKGREL="$(sed -n 's/^pkgrel=//p' "$PKG_DIR/PKGBUILD")"
+  PKGREL="$(git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:$PKG_SOURCE_DIR/PKGBUILD" |
+    sed -n 's/^pkgrel=//p')"
 fi
 if [[ ! "$PKGREL" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "error: invalid Arch pkgrel: $PKGREL" >&2
@@ -127,7 +130,6 @@ if [[ -n "$CONTAINER_ENGINE" && "$CONTAINER_ENGINE" != "podman" && "$CONTAINER_E
   exit 2
 fi
 
-COMMIT_SHA="$(git -C "$PILOTD_REPO_ROOT" rev-parse --verify "${REF}^{commit}")"
 SOURCE_EPOCH="$(git -C "$PILOTD_REPO_ROOT" show -s --format=%ct "$COMMIT_SHA")"
 BUILD_TIME="$(date -u -d "@$SOURCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -153,7 +155,7 @@ for f in \
   pilotd-agent.sysusers \
   pilotd-hub.tmpfiles \
   pilotd-agent.tmpfiles; do
-  cp "$PKG_DIR/$f" "$STAGE_DIR/$f"
+  git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:$PKG_SOURCE_DIR/$f" > "$STAGE_DIR/$f"
 done
 
 sum_tar="$(sha256sum "$STAGE_DIR/$TARBALL" | awk '{print $1}')"

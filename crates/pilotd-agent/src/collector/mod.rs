@@ -42,6 +42,7 @@ pub mod metrics {
     pub const NET_IF_RX_ERRORS: &str = "net_if.rx_errors";
     pub const NET_IF_TX_ERRORS: &str = "net_if.tx_errors";
     pub const NET_IF_OPERSTATE: &str = "net_if.operstate";
+    pub const NET_IF_PPPOE_UPTIME_SECS: &str = "net_if.pppoe.uptime_secs";
 }
 
 #[derive(Debug, Error)]

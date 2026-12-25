@@ -9,6 +9,11 @@ import type {
   FlowSnapshotDto,
   HistoryPointDto,
   HistoryQueryResponseDto,
+  InterfaceInfoDto,
+  NeighborEntryDto,
+  NodeTopologyDto,
+  RouteEntryDto,
+  WireGuardPeerDto,
 } from "../generated";
 import {
   buildAlignedPair,
@@ -21,8 +26,20 @@ import {
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-type DetailSubTab = "metrics" | "flows";
+type DetailSubTab = "metrics" | "flows" | "topology";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
+
+function formatNeighborState(state: number): string {
+  if (state & 0x80) return "PERMANENT";
+  if (state & 0x02) return "REACHABLE";
+  if (state & 0x04) return "STALE";
+  if (state & 0x08) return "DELAY";
+  if (state & 0x10) return "PROBE";
+  if (state & 0x01) return "INCOMPLETE";
+  if (state & 0x20) return "FAILED";
+  if (state & 0x40) return "NOARP";
+  return String(state);
+}
 
 const RANGE_OPTIONS: { key: RangePreset; label: string; spanMs: number }[] = [
   { key: "live", label: "实时", spanMs: 0 },
@@ -37,6 +54,7 @@ type Props = {
   nodeId: string;
   overview: OverviewState;
   liveFlow: FlowSnapshotDto | null;
+  topology: NodeTopologyDto | null;
   leases: ActiveLeaseDto[];
   theme: "light" | "dark";
   historyMode: boolean;
@@ -95,6 +113,7 @@ export function NodeDetailPage({
   nodeId,
   overview,
   liveFlow,
+  topology,
   leases,
   theme,
   historyMode,
@@ -109,6 +128,7 @@ export function NodeDetailPage({
   const [cpuReadout, setCpuReadout] = useState("游标：—");
   const [netReadout, setNetReadout] = useState("游标：—");
   const [flowFilter, setFlowFilter] = useState("");
+  const [routeFilter, setRouteFilter] = useState("");
   const [frozenFlow, setFrozenFlow] = useState<FlowSnapshotDto | null>(null);
   const [rangePreset, setRangePreset] = useState<RangePreset>("live");
   const [customRange, setCustomRange] = useState<{ startMs: number; endMs: number } | null>(null);
@@ -334,6 +354,180 @@ export function NodeDetailPage({
     [],
   );
 
+  const filteredRoutes = useMemo(() => {
+    const routes = topology?.routes ?? [];
+    const q = routeFilter.trim().toLowerCase();
+    return q
+      ? routes.filter((r) =>
+          `${r.dst_ip}/${r.prefix_len} ${r.gateway_ip} ${r.out_iface} ${r.table_id}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : routes;
+  }, [topology, routeFilter]);
+
+  const ifaceColumns: DataTableColumn<InterfaceInfoDto>[] = useMemo(
+    () => [
+      { key: "name", title: "接口", dataIndex: "name", width: 130 },
+      { key: "ifindex", title: "ifindex", dataIndex: "ifindex", width: 70 },
+      {
+        key: "kind",
+        title: "类型",
+        dataIndex: "kind",
+        width: 100,
+        render: (_v, r) => r.kind || "-",
+      },
+      {
+        key: "parent",
+        title: "父接口",
+        dataIndex: "parent_iface",
+        width: 110,
+        render: (_v, r) => r.parent_iface || "-",
+      },
+      {
+        key: "vlan",
+        title: "VLAN",
+        dataIndex: "vlan_id",
+        width: 75,
+        render: (_v, r) => (r.vlan_id > 0 ? String(r.vlan_id) : "-"),
+      },
+      {
+        key: "mtu",
+        title: "MTU",
+        dataIndex: "mtu",
+        width: 70,
+        render: (_v, r) => (r.mtu > 0 ? String(r.mtu) : "-"),
+      },
+      {
+        key: "state",
+        title: "状态",
+        dataIndex: "operstate",
+        width: 90,
+        render: (_v, r) => <Tag>{r.operstate || "unknown"}</Tag>,
+      },
+      {
+        key: "pppoe",
+        title: "PPPoE 在线",
+        dataIndex: "pppoe_uptime_secs",
+        width: 100,
+        render: (_v, r) => (r.pppoe_uptime_secs !== null ? `${r.pppoe_uptime_secs}s` : "-"),
+      },
+      {
+        key: "mac",
+        title: "MAC",
+        dataIndex: "mac",
+        width: 150,
+        render: (_v, r) => <span className="tabular">{r.mac || "-"}</span>,
+      },
+    ],
+    [],
+  );
+
+  const wgColumns: DataTableColumn<WireGuardPeerDto>[] = useMemo(
+    () => [
+      { key: "iface", title: "接口", dataIndex: "iface", width: 90 },
+      {
+        key: "pubkey",
+        title: "公钥",
+        dataIndex: "public_key_b64",
+        width: 340,
+        render: (_v, r) => (
+          <span className="tabular" style={{ wordBreak: "break-all" }}>
+            {r.public_key_b64}
+          </span>
+        ),
+      },
+      {
+        key: "endpoint",
+        title: "端点",
+        dataIndex: "endpoint_ip",
+        width: 170,
+        render: (_v, r) => (
+          <span className="tabular">
+            {r.endpoint_ip ? `${r.endpoint_ip}:${r.endpoint_port}` : "-"}
+          </span>
+        ),
+      },
+      {
+        key: "handshake",
+        title: "最近握手",
+        dataIndex: "latest_handshake_sec",
+        width: 155,
+        render: (_v, r) =>
+          r.latest_handshake_sec > 0
+            ? new Date(r.latest_handshake_sec * 1000).toLocaleString()
+            : "从未",
+      },
+      {
+        key: "bytes",
+        title: "RX / TX",
+        dataIndex: "rx_bytes",
+        width: 155,
+        render: (_v, r) => (
+          <span className="tabular">{`${formatBytes(r.rx_bytes)} / ${formatBytes(r.tx_bytes)}`}</span>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const routeColumns: DataTableColumn<RouteEntryDto>[] = useMemo(
+    () => [
+      {
+        key: "dst",
+        title: "目的网段",
+        dataIndex: "dst_ip",
+        width: 175,
+        render: (_v, r) => <span className="tabular">{`${r.dst_ip}/${r.prefix_len}`}</span>,
+      },
+      {
+        key: "gw",
+        title: "网关",
+        dataIndex: "gateway_ip",
+        width: 145,
+        render: (_v, r) => <span className="tabular">{r.gateway_ip || "-"}</span>,
+      },
+      {
+        key: "iface",
+        title: "出口",
+        dataIndex: "out_iface",
+        width: 110,
+        render: (_v, r) => r.out_iface || "-",
+      },
+      { key: "metric", title: "Metric", dataIndex: "metric", width: 85 },
+      { key: "table", title: "表ID", dataIndex: "table_id", width: 75 },
+    ],
+    [],
+  );
+
+  const neighborColumns: DataTableColumn<NeighborEntryDto>[] = useMemo(
+    () => [
+      {
+        key: "ip",
+        title: "IP",
+        dataIndex: "ip",
+        width: 160,
+        render: (_v, r) => <span className="tabular">{r.ip}</span>,
+      },
+      {
+        key: "mac",
+        title: "MAC",
+        dataIndex: "mac",
+        width: 160,
+        render: (_v, r) => <span className="tabular">{r.mac || "-"}</span>,
+      },
+      { key: "iface", title: "接口", dataIndex: "iface", width: 110 },
+      {
+        key: "state",
+        title: "状态",
+        dataIndex: "state",
+        width: 120,
+        render: (_v, r) => <Tag>{formatNeighborState(r.state)}</Tag>,
+      },
+    ],
+    [],
+  );
+
   const effectiveLeases = leases.length > 0 ? leases : (node?.active_leases ?? []);
   const memStats = overview.storage;
 
@@ -477,6 +671,13 @@ export function NodeDetailPage({
             >
               实时连接明细
             </Button>
+            <Button
+              size="small"
+              aria-pressed={subTab === "topology"}
+              onClick={() => onSubTabChange("topology")}
+            >
+              网络与拓扑
+            </Button>
           </div>
           {subTab === "flows" && (
             <div className="topbar-group">
@@ -492,6 +693,15 @@ export function NodeDetailPage({
               />
             </div>
           )}
+          {subTab === "topology" && (
+            <Input
+              aria-label="筛选路由"
+              placeholder="筛选目的 / 网关 / 接口 / 表ID"
+              value={routeFilter}
+              onChange={(e) => setRouteFilter(e.target.value)}
+              style={{ width: 240 }}
+            />
+          )}
         </div>
 
         {subTab === "metrics" ? (
@@ -506,7 +716,7 @@ export function NodeDetailPage({
               ))
             )}
           </div>
-        ) : (
+        ) : subTab === "flows" ? (
           <div style={{ display: "grid", gap: 10 }}>
             {flowPaused && (
               <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，图表继续按策略提频。" />
@@ -540,6 +750,83 @@ export function NodeDetailPage({
               dataSource={filteredEntries}
               scroll={{ x: 820 }}
             />
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 12 }}>
+            {topology && (topology.coverage !== "full" || topology.degraded_reason) && (
+              <Alert
+                tone="info"
+                title={`拓扑采集降级（${topology.coverage}）：${topology.degraded_reason || "部分数据不可用"}`}
+              />
+            )}
+            <div className="module-badges tabular">
+              {topology ? (
+                <>
+                  <Tag>{`快照 #${topology.snapshot_seq}`}</Tag>
+                  <Tag>{`覆盖 ${topology.coverage}`}</Tag>
+                  <Tag>{`接口 ${topology.interfaces.length}`}</Tag>
+                  <Tag>{`WireGuard ${topology.wg_peers.length}`}</Tag>
+                  <Tag>{`路由 ${filteredRoutes.length} / ${topology.routes.length}`}</Tag>
+                  <Tag>{`邻居 ${topology.neighbors.length}`}</Tag>
+                </>
+              ) : (
+                <span className="muted">等待网络拓扑快照...</span>
+              )}
+            </div>
+            <div>
+              <h3 className="section-title" style={{ marginBottom: 6 }}>
+                网络接口
+              </h3>
+              <DataTable<InterfaceInfoDto>
+                rowKey={(r) => `${r.name}-${r.ifindex}`}
+                size="small"
+                pagination={false}
+                columns={ifaceColumns}
+                dataSource={topology?.interfaces ?? []}
+                scroll={{ x: 900 }}
+              />
+            </div>
+            <div>
+              <h3 className="section-title" style={{ marginBottom: 6 }}>
+                WireGuard Peers
+              </h3>
+              <DataTable<WireGuardPeerDto>
+                rowKey={(r) => `${r.iface}-${r.public_key_b64}`}
+                size="small"
+                pagination={false}
+                columns={wgColumns}
+                dataSource={topology?.wg_peers ?? []}
+                scroll={{ x: 910 }}
+              />
+            </div>
+            <div>
+              <h3 className="section-title" style={{ marginBottom: 6 }}>
+                路由表
+              </h3>
+              <DataTable<RouteEntryDto>
+                rowKey={(r, idx) =>
+                  `${r.table_id}-${r.dst_ip}/${r.prefix_len}-${r.gateway_ip}-${r.out_iface}-${r.metric}-${idx ?? 0}`
+                }
+                size="small"
+                pagination={false}
+                columns={routeColumns}
+                dataSource={filteredRoutes}
+                scroll={{ x: 640 }}
+              />
+            </div>
+            <div>
+              <h3 className="section-title" style={{ marginBottom: 6 }}>
+                邻居表
+              </h3>
+              <DataTable<NeighborEntryDto>
+                rowKey={(r) => `${r.iface}-${r.ip}`}
+                size="small"
+                pagination={false}
+                columns={neighborColumns}
+                dataSource={topology?.neighbors ?? []}
+                scroll={{ x: 580 }}
+              />
+            </div>
           </div>
         )}
       </Card>

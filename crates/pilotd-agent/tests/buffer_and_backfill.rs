@@ -130,6 +130,7 @@ fn aggregator_flushes_on_count_bytes_window_drops_oversize_and_splits_topology()
         routes,
         neighbors: vec![],
         wg_peers: vec![],
+        ..Default::default()
     };
     let mut batches = agg.push_collected(vec![], vec![topo], t0);
     if let Some(last) = agg.flush_now() {

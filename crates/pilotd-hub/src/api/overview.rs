@@ -2,12 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, TopologySnapshot};
 
 use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, FlowEntryDto, FlowSnapshotDto,
-    MetricDatumDto, ModuleHealthDto, NodeOverviewDto, NodeSeriesDto, OverviewSnapshotDto,
-    PrimaryInterfaceDto, SeriesPointDto, StorageSummaryDto, TcpStateCountDto,
+    InterfaceInfoDto, MetricDatumDto, ModuleHealthDto, NeighborEntryDto, NodeOverviewDto,
+    NodeSeriesDto, NodeTopologyDto, OverviewSnapshotDto, PrimaryInterfaceDto, RouteEntryDto,
+    SeriesPointDto, StorageSummaryDto, TcpStateCountDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -204,6 +207,95 @@ pub fn flow_snapshot_to_dto(node_id: &str, snap: &FlowSnapshot) -> FlowSnapshotD
         entries,
         tcp_state_counts,
         client_active_flows,
+    }
+}
+
+pub fn format_mac_bytes(bytes: &[u8]) -> String {
+    if bytes.len() == 6 {
+        format!(
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+        )
+    } else {
+        String::new()
+    }
+}
+
+pub fn empty_topology_dto(node_id: &str) -> NodeTopologyDto {
+    NodeTopologyDto {
+        node_id: node_id.to_string(),
+        collected_at_ms: 0,
+        snapshot_seq: 0,
+        coverage: "no_data".to_string(),
+        degraded_reason: String::new(),
+        interfaces: Vec::new(),
+        routes: Vec::new(),
+        neighbors: Vec::new(),
+        wg_peers: Vec::new(),
+    }
+}
+
+pub fn topology_to_dto(node_id: &str, snap: &TopologySnapshot) -> NodeTopologyDto {
+    let interfaces = snap
+        .interfaces
+        .iter()
+        .map(|i| InterfaceInfoDto {
+            name: i.name.clone(),
+            ifindex: i.ifindex,
+            operstate: i.operstate.clone(),
+            mtu: i.mtu,
+            kind: i.kind.clone(),
+            parent_iface: i.parent_iface.clone(),
+            vlan_id: i.vlan_id,
+            mac: format_mac_bytes(&i.mac),
+            pppoe_uptime_secs: i.pppoe_uptime_secs,
+        })
+        .collect();
+    let routes = snap
+        .routes
+        .iter()
+        .map(|r| RouteEntryDto {
+            dst_ip: format_ip_bytes(&r.dst_ip).unwrap_or_else(|| "0.0.0.0".to_string()),
+            prefix_len: r.prefix_len,
+            gateway_ip: format_ip_bytes(&r.gateway_ip).unwrap_or_default(),
+            out_iface: r.out_iface.clone(),
+            metric: r.metric,
+            table_id: r.table_id,
+        })
+        .collect();
+    let neighbors = snap
+        .neighbors
+        .iter()
+        .map(|n| NeighborEntryDto {
+            ip: format_ip_bytes(&n.ip).unwrap_or_default(),
+            mac: format_mac_bytes(&n.mac),
+            iface: n.iface.clone(),
+            state: n.state,
+        })
+        .collect();
+    let wg_peers = snap
+        .wg_peers
+        .iter()
+        .map(|p| WireGuardPeerDto {
+            iface: p.iface.clone(),
+            public_key_b64: BASE64_STANDARD.encode(&p.public_key),
+            endpoint_ip: format_ip_bytes(&p.endpoint_ip).unwrap_or_default(),
+            endpoint_port: p.endpoint_port,
+            latest_handshake_sec: p.latest_handshake_sec,
+            rx_bytes: p.rx_bytes,
+            tx_bytes: p.tx_bytes,
+        })
+        .collect();
+    NodeTopologyDto {
+        node_id: node_id.to_string(),
+        collected_at_ms: snap.collected_at_ms,
+        snapshot_seq: snap.snapshot_seq,
+        coverage: coverage_str(snap.coverage),
+        degraded_reason: snap.degraded_reason.clone(),
+        interfaces,
+        routes,
+        neighbors,
+        wg_peers,
     }
 }
 

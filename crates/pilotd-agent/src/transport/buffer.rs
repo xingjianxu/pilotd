@@ -182,49 +182,63 @@ impl BatchAggregator {
 }
 
 pub fn split_topology_snapshot(
-    topo: TopologySnapshot,
+    mut topo: TopologySnapshot,
     max_payload_bytes: usize,
     dropped_oversize: &mut u64,
 ) -> Vec<TopologySnapshot> {
     if topo.encoded_len() + 4 <= max_payload_bytes {
+        if topo.chunk_total == 0 {
+            topo.chunk_index = 0;
+            topo.chunk_total = 1;
+        }
         return vec![topo];
     }
 
-    let base_overhead = TopologySnapshot {
-        collected_at_ms: topo.collected_at_ms,
-        iface: topo.iface.clone(),
+    let make_empty = |t: &TopologySnapshot| TopologySnapshot {
+        collected_at_ms: t.collected_at_ms,
+        iface: t.iface.clone(),
         routes: Vec::new(),
         neighbors: Vec::new(),
         wg_peers: Vec::new(),
-    }
-    .encoded_len()
-        + 16;
-
-    let mut out = Vec::new();
-    let mut cur = TopologySnapshot {
-        collected_at_ms: topo.collected_at_ms,
-        iface: topo.iface.clone(),
-        routes: Vec::new(),
-        neighbors: Vec::new(),
-        wg_peers: Vec::new(),
+        interfaces: Vec::new(),
+        chunk_index: 0,
+        chunk_total: 0,
+        snapshot_seq: t.snapshot_seq,
+        coverage: t.coverage,
+        degraded_reason: t.degraded_reason.clone(),
     };
+
+    let base_overhead = make_empty(&topo).encoded_len() + 24;
+    let mut out = Vec::new();
+    let mut cur = make_empty(&topo);
     let mut cur_bytes = base_overhead;
 
     let flush =
         |out: &mut Vec<TopologySnapshot>, cur: &mut TopologySnapshot, cur_bytes: &mut usize| {
-            if !cur.routes.is_empty() || !cur.neighbors.is_empty() || !cur.wg_peers.is_empty() {
-                let mut next = TopologySnapshot {
-                    collected_at_ms: cur.collected_at_ms,
-                    iface: cur.iface.clone(),
-                    routes: Vec::new(),
-                    neighbors: Vec::new(),
-                    wg_peers: Vec::new(),
-                };
+            if !cur.interfaces.is_empty()
+                || !cur.routes.is_empty()
+                || !cur.neighbors.is_empty()
+                || !cur.wg_peers.is_empty()
+            {
+                let mut next = make_empty(cur);
                 std::mem::swap(cur, &mut next);
                 out.push(next);
                 *cur_bytes = base_overhead;
             }
         };
+
+    for iface in topo.interfaces {
+        let len = iface.encoded_len() + 4;
+        if base_overhead + len > max_payload_bytes {
+            *dropped_oversize = dropped_oversize.saturating_add(1);
+            continue;
+        }
+        if cur_bytes + len > max_payload_bytes {
+            flush(&mut out, &mut cur, &mut cur_bytes);
+        }
+        cur_bytes += len;
+        cur.interfaces.push(iface);
+    }
 
     for r in topo.routes {
         let len = r.encoded_len() + 4;
@@ -266,6 +280,11 @@ pub fn split_topology_snapshot(
     }
 
     flush(&mut out, &mut cur, &mut cur_bytes);
+    let total = out.len() as u32;
+    for (idx, chunk) in out.iter_mut().enumerate() {
+        chunk.chunk_index = idx as u32;
+        chunk.chunk_total = total;
+    }
     out
 }
 

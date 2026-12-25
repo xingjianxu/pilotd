@@ -2,7 +2,9 @@ pub mod dbus;
 pub mod hwmon;
 pub mod netlink;
 pub mod procfs;
+pub mod wireguard;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -10,8 +12,12 @@ use thiserror::Error;
 
 pub use dbus::{DbusSystemdSource, SystemdUnitSnapshot};
 pub use hwmon::{FsHwmonSource, HwmonReading};
-pub use netlink::{NetIfCounterReading, NetlinkNetSource, SysfsNetSource};
+pub use netlink::{
+    query_rtnetlink_neighbors, query_rtnetlink_routes, NeighborReading, NetIfCounterReading,
+    NetlinkNetSource, RouteReading, SysfsNetSource,
+};
 pub use procfs::{CpuTimes, FsProcSource, LoadAvg, MemInfo, ProcStatSnapshot, SoftirqCounts};
+pub use wireguard::{query_wireguard_peers, WireGuardPeerReading};
 
 #[derive(Debug, Error)]
 pub enum SourceError {
@@ -50,12 +56,74 @@ pub trait NetIfSource: Send + Sync {
     fn read_interfaces(&self) -> Result<Vec<NetIfCounterReading>, SourceError>;
 }
 
+pub trait NetTopologySource: Send + Sync {
+    fn read_routes(&self, ifnames: &HashMap<u32, String>)
+        -> Result<Vec<RouteReading>, SourceError>;
+    fn read_neighbors(
+        &self,
+        ifnames: &HashMap<u32, String>,
+    ) -> Result<Vec<NeighborReading>, SourceError>;
+    fn read_wg_peers(&self, wg_ifaces: &[String])
+        -> Result<Vec<WireGuardPeerReading>, SourceError>;
+}
+
+pub struct NetlinkTopologySource;
+
+impl NetTopologySource for NetlinkTopologySource {
+    fn read_routes(
+        &self,
+        ifnames: &HashMap<u32, String>,
+    ) -> Result<Vec<RouteReading>, SourceError> {
+        query_rtnetlink_routes(ifnames)
+    }
+
+    fn read_neighbors(
+        &self,
+        ifnames: &HashMap<u32, String>,
+    ) -> Result<Vec<NeighborReading>, SourceError> {
+        query_rtnetlink_neighbors(ifnames)
+    }
+
+    fn read_wg_peers(
+        &self,
+        wg_ifaces: &[String],
+    ) -> Result<Vec<WireGuardPeerReading>, SourceError> {
+        query_wireguard_peers(wg_ifaces)
+    }
+}
+
+pub struct NoopTopologySource;
+
+impl NetTopologySource for NoopTopologySource {
+    fn read_routes(
+        &self,
+        _ifnames: &HashMap<u32, String>,
+    ) -> Result<Vec<RouteReading>, SourceError> {
+        Ok(Vec::new())
+    }
+
+    fn read_neighbors(
+        &self,
+        _ifnames: &HashMap<u32, String>,
+    ) -> Result<Vec<NeighborReading>, SourceError> {
+        Ok(Vec::new())
+    }
+
+    fn read_wg_peers(
+        &self,
+        _wg_ifaces: &[String],
+    ) -> Result<Vec<WireGuardPeerReading>, SourceError> {
+        Ok(Vec::new())
+    }
+}
+
 #[derive(Clone)]
 pub struct SystemSources {
     pub proc_fs: Arc<dyn ProcSource>,
     pub hwmon: Arc<dyn HwmonSource>,
     pub systemd: Arc<dyn SystemdSource>,
     pub net_if: Arc<dyn NetIfSource>,
+    pub topology: Arc<dyn NetTopologySource>,
 }
 
 impl SystemSources {
@@ -67,16 +135,24 @@ impl SystemSources {
     ) -> Self {
         let hwmon_root = sys_root.join("class/hwmon");
         let sys_net_root = sys_root.join("class/net");
-        let net_if: Arc<dyn NetIfSource> = if use_netlink {
-            Arc::new(NetlinkNetSource::with_sysfs_fallback(sys_net_root))
+        let (net_if, topology): (Arc<dyn NetIfSource>, Arc<dyn NetTopologySource>) = if use_netlink
+        {
+            (
+                Arc::new(NetlinkNetSource::with_sysfs_fallback(sys_net_root)),
+                Arc::new(NetlinkTopologySource),
+            )
         } else {
-            Arc::new(SysfsNetSource::new(sys_net_root))
+            (
+                Arc::new(SysfsNetSource::new(sys_net_root)),
+                Arc::new(NoopTopologySource),
+            )
         };
         Self {
             proc_fs: Arc::new(FsProcSource::new(proc_root)),
             hwmon: Arc::new(FsHwmonSource::new(hwmon_root)),
             systemd: Arc::new(DbusSystemdSource::new(dbus_socket)),
             net_if,
+            topology,
         }
     }
 }

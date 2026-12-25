@@ -222,6 +222,7 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
         net_if: Arc::new(ReplayNetIf {
             frames: Mutex::new(VecDeque::new()),
         }),
+        topology: Arc::new(pilotd_agent::source::NoopTopologySource),
     };
 
     let mut collector = SysCollector::new(15_000);
@@ -355,6 +356,7 @@ fn net_if_collector_handles_known_traffic_real_zero_counter_reset_and_device_rep
         tx_dropped: tx_d,
         rx_errors: rx_e,
         tx_errors: tx_e,
+        ..Default::default()
     };
 
     let frames = VecDeque::from([
@@ -394,6 +396,7 @@ fn net_if_collector_handles_known_traffic_real_zero_counter_reset_and_device_rep
         net_if: Arc::new(ReplayNetIf {
             frames: Mutex::new(frames),
         }),
+        topology: Arc::new(pilotd_agent::source::NoopTopologySource),
     };
 
     let mut collector = NetIfCollector::new(5_000);
@@ -571,6 +574,7 @@ fn real_netlink_observes_loopback_udp_traffic() {
             units: vec![],
         }),
         net_if: Arc::new(NetlinkNetSource::new()),
+        topology: Arc::new(pilotd_agent::source::NoopTopologySource),
     };
 
     let mut collector = NetIfCollector::new(1000);
@@ -753,8 +757,10 @@ async fn scheduler_degrades_independently_clamps_intervals_and_defaults_to_sys_n
                 tx_dropped: 0,
                 rx_errors: 0,
                 tx_errors: 0,
+                ..Default::default()
             }]])),
         }),
+        topology: Arc::new(pilotd_agent::source::NoopTopologySource),
     };
 
     let priv_shutdown = Arc::new(AtomicBool::new(false));

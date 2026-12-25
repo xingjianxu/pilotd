@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, MtoneProvider, Tag } from "@bixlab/mtone";
-import { fetchOverview, fetchSession, logout } from "./api/client";
+import { fetchNodeTopology, fetchOverview, fetchSession, logout } from "./api/client";
 import { PilotdWsClient, type SubscribeMessage, type WsConnectionState } from "./api/ws";
 import type {
   ActiveLeaseDto,
   FlowSnapshotDto,
+  NodeTopologyDto,
   SessionResponseDto,
   WsServerMessage,
 } from "./generated";
@@ -22,7 +23,7 @@ import {
 } from "./stores/overviewStore";
 
 type ActiveTab = "overview" | "detail" | "config" | "tokens";
-type DetailSubTab = "metrics" | "flows";
+type DetailSubTab = "metrics" | "flows" | "topology";
 
 declare global {
   interface Window {
@@ -31,6 +32,7 @@ declare global {
       getOverviewState: () => OverviewState;
       getWsState: () => WsConnectionState;
       getFlowState: () => Record<string, FlowSnapshotDto>;
+      getTopologyState: () => Record<string, NodeTopologyDto>;
       getLeasesState: () => Record<string, ActiveLeaseDto[]>;
       getSubscription: () => SubscribeMessage | null;
     };
@@ -50,6 +52,7 @@ export default function App() {
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
   const [flowsByNode, setFlowsByNode] = useState<Record<string, FlowSnapshotDto>>({});
+  const [topologyByNode, setTopologyByNode] = useState<Record<string, NodeTopologyDto>>({});
   const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
 
   const wsRef = useRef<PilotdWsClient | null>(null);
@@ -59,6 +62,8 @@ export default function App() {
   wsStateRef.current = wsState;
   const flowsRef = useRef(flowsByNode);
   flowsRef.current = flowsByNode;
+  const topologyRef = useRef(topologyByNode);
+  topologyRef.current = topologyByNode;
   const leasesRef = useRef(leasesByNode);
   leasesRef.current = leasesByNode;
 
@@ -115,6 +120,11 @@ export default function App() {
         delete next[msg.node_id];
         return next;
       });
+    } else if (msg.type === "topology") {
+      setTopologyByNode((prev) => ({
+        ...prev,
+        [msg.topology.node_id]: msg.topology,
+      }));
     } else if (msg.type === "lease_status") {
       setLeasesByNode((prev) => ({
         ...prev,
@@ -214,11 +224,27 @@ export default function App() {
   }, [session, computeSubscription]);
 
   useEffect(() => {
+    if (!session || activeTab !== "detail" || !detailNodeId) return;
+    let alive = true;
+    fetchNodeTopology(detailNodeId)
+      .then((topo) => {
+        if (alive && topo.snapshot_seq > 0) {
+          setTopologyByNode((prev) => ({ ...prev, [detailNodeId]: topo }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [session, activeTab, detailNodeId]);
+
+  useEffect(() => {
     window.__PILOTD_APP__ = {
       reconnectWs: () => wsRef.current?.reconnectNow(),
       getOverviewState: () => overviewRef.current,
       getWsState: () => wsStateRef.current,
       getFlowState: () => flowsRef.current,
+      getTopologyState: () => topologyRef.current,
       getLeasesState: () => leasesRef.current,
       getSubscription: () => wsRef.current?.getLastSubscription() ?? null,
     };
@@ -244,6 +270,7 @@ export default function App() {
     setSession(null);
     setOverview(initialOverviewState());
     setFlowsByNode({});
+    setTopologyByNode({});
     setLeasesByNode({});
     setActiveTab("overview");
   };
@@ -338,6 +365,7 @@ export default function App() {
             nodeId={detailNodeId}
             overview={overview}
             liveFlow={flowsByNode[detailNodeId] ?? null}
+            topology={topologyByNode[detailNodeId] ?? null}
             leases={leasesByNode[detailNodeId] ?? []}
             theme={theme}
             historyMode={detailHistoryMode}

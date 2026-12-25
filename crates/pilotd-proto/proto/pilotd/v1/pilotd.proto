@@ -379,6 +379,18 @@ message NeighborEntry {
   uint32 state = 4;
 }
 
+message InterfaceInfo {
+  string name = 1;
+  uint32 ifindex = 2;
+  string operstate = 3;
+  uint32 mtu = 4;
+  string kind = 5;
+  string parent_iface = 6;
+  uint32 vlan_id = 7;
+  bytes mac = 8; // 0 or 6 bytes
+  optional uint64 pppoe_uptime_secs = 9;
+}
+
 message WireGuardPeer {
   bytes public_key = 1; // 32 bytes
   bytes endpoint_ip = 2; // 0, 4, or 16 bytes
@@ -386,6 +398,7 @@ message WireGuardPeer {
   int64 latest_handshake_sec = 4;
   uint64 rx_bytes = 5;
   uint64 tx_bytes = 6;
+  string iface = 7;
 }
 
 message TopologySnapshot {
@@ -394,6 +407,12 @@ message TopologySnapshot {
   repeated RouteEntry routes = 3;
   repeated NeighborEntry neighbors = 4;
   repeated WireGuardPeer wg_peers = 5;
+  repeated InterfaceInfo interfaces = 6;
+  uint32 chunk_index = 7;
+  uint32 chunk_total = 8;
+  uint64 snapshot_seq = 9;
+  CoverageState coverage = 10;
+  string degraded_reason = 11;
 }
 
 message FlowEntry {

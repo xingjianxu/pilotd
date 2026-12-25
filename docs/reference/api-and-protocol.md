@@ -49,7 +49,7 @@ service PilotdService {
 | `GET /api/v1/auth/session` | 会话 | 返回当前有效会话及 `csrf_token` |
 | `POST /api/v1/auth/logout` | 会话 + CSRF | 注销会话并关闭关联 WebSocket 连接 |
 | `GET /api/v1/overview` | 会话 | 获取全部节点最新状态快照与存储摘要 |
-| `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计 |
+| `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计，`capacity` 返回后台缓存的 SQLite 容量、增长、进程写入和 checkpoint 采样 |
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |

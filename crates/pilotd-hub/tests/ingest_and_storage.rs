@@ -492,6 +492,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
     );
     hub.ingest.rollup_now().await.unwrap();
     hub.ingest.cleanup_retention_now().await.unwrap();
+    assert!(hub.ingest.health().retention_deleted_rows >= 2);
     let after_prune = hub
         .db
         .query_metrics_10s(

@@ -354,11 +354,6 @@ fn count_due_rollups(conn: &Connection, now_ms: i64) -> Result<u64, rusqlite::Er
     )
 }
 
-pub fn count_pending_dirty(db: &HubDb, now_ms: i64) -> u64 {
-    db.with_read_conn(|conn| count_due_rollups(conn, now_ms))
-        .unwrap_or(0)
-}
-
 pub fn has_pending_dirty_in_range(
     db: &HubDb,
     node_id: &str,

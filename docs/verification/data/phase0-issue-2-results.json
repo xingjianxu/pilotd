@@ -1,0 +1,259 @@
+{
+  "bench": {
+    "capacity": [
+      {
+        "buckets_per_series": 360,
+        "bytes_per_row_measured": 49.61,
+        "checkpoint_busy": 0,
+        "checkpoint_frames": 0,
+        "checkpoint_log_frames": 0,
+        "checkpoint_ms": 24.9,
+        "db_bytes_after_cp": 1785856,
+        "db_bytes_before_cp": 4096,
+        "extrapolated_mib_per_node": {
+          "metrics_10s_24h": 40.88,
+          "metrics_1h_1y": 41.44,
+          "metrics_5m_30d": 40.88,
+          "total_base": 123.19,
+          "with_50pct_wal_and_maint": 184.79
+        },
+        "insert_ms": 32.7,
+        "series_count": 100,
+        "total_rows": 36000,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 1821072
+      },
+      {
+        "buckets_per_series": 360,
+        "bytes_per_row_measured": 50.29,
+        "checkpoint_busy": 0,
+        "checkpoint_frames": 0,
+        "checkpoint_log_frames": 0,
+        "checkpoint_ms": 30.42,
+        "db_bytes_after_cp": 9052160,
+        "db_bytes_before_cp": 4096,
+        "extrapolated_mib_per_node": {
+          "metrics_10s_24h": 207.19,
+          "metrics_1h_1y": 210.07,
+          "metrics_5m_30d": 207.19,
+          "total_base": 624.44,
+          "with_50pct_wal_and_maint": 936.66
+        },
+        "insert_ms": 165.67,
+        "series_count": 500,
+        "total_rows": 180000,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 9129952
+      },
+      {
+        "buckets_per_series": 360,
+        "bytes_per_row_measured": 50.54,
+        "checkpoint_busy": 0,
+        "checkpoint_frames": 0,
+        "checkpoint_log_frames": 0,
+        "checkpoint_ms": 92.34,
+        "db_bytes_after_cp": 36388864,
+        "db_bytes_before_cp": 4096,
+        "extrapolated_mib_per_node": {
+          "metrics_10s_24h": 832.88,
+          "metrics_1h_1y": 844.44,
+          "metrics_5m_30d": 832.88,
+          "total_base": 2510.19,
+          "with_50pct_wal_and_maint": 3765.29
+        },
+        "insert_ms": 687.93,
+        "series_count": 2000,
+        "total_rows": 720000,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 36626832
+      }
+    ],
+    "replay": [
+      {
+        "ack_latency_ms": {
+          "max": 10001.88,
+          "p50": 6001.58,
+          "p95": 10001.88,
+          "p99": 10001.88
+        },
+        "avg_batches_per_tx": 10,
+        "batches_per_sec": 1,
+        "commit_latency_ms": {
+          "max": 1.16,
+          "p50": 1.16,
+          "p95": 1.16,
+          "p99": 1.16
+        },
+        "db_bytes_after_cp": 32768,
+        "db_bytes_before_cp": 4096,
+        "early_threshold": 0,
+        "elapsed_ms": 10001.9,
+        "mode": "normal-timer-10s",
+        "samples_per_batch": 16,
+        "synchronous": "NORMAL",
+        "timer_ms": 10000,
+        "total_batches": 10,
+        "tx_count": 1,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 61832,
+        "wal_bytes_peak": 61832,
+        "window_batches": 32
+      },
+      {
+        "ack_latency_ms": {
+          "max": 10002.67,
+          "p50": 9380.61,
+          "p95": 9942.47,
+          "p99": 9982.61
+        },
+        "avg_batches_per_tx": 32,
+        "batches_per_sec": 6.02,
+        "commit_latency_ms": {
+          "max": 2.91,
+          "p50": 2.91,
+          "p95": 2.91,
+          "p99": 2.91
+        },
+        "db_bytes_after_cp": 81920,
+        "db_bytes_before_cp": 4096,
+        "early_threshold": 0,
+        "elapsed_ms": 10627.66,
+        "mode": "backfill-timer-10s",
+        "samples_per_batch": 16,
+        "synchronous": "NORMAL",
+        "timer_ms": 10000,
+        "total_batches": 64,
+        "tx_count": 2,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 152472,
+        "wal_bytes_peak": 152472,
+        "window_batches": 32
+      },
+      {
+        "ack_latency_ms": {
+          "max": 465.81,
+          "p50": 223.88,
+          "p95": 444.49,
+          "p99": 464.56
+        },
+        "avg_batches_per_tx": 23.7,
+        "batches_per_sec": 51.73,
+        "commit_latency_ms": {
+          "max": 4.31,
+          "p50": 2.67,
+          "p95": 3.35,
+          "p99": 4.31
+        },
+        "db_bytes_after_cp": 581632,
+        "db_bytes_before_cp": 4096,
+        "early_threshold": 24,
+        "elapsed_ms": 12372,
+        "mode": "backfill-early-75pct-1s",
+        "samples_per_batch": 16,
+        "synchronous": "NORMAL",
+        "timer_ms": 1000,
+        "total_batches": 640,
+        "tx_count": 27,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 8178232,
+        "wal_bytes_peak": 8178232,
+        "window_batches": 32
+      },
+      {
+        "ack_latency_ms": {
+          "max": 470.57,
+          "p50": 229.41,
+          "p95": 449.16,
+          "p99": 469.22
+        },
+        "avg_batches_per_tx": 23.7,
+        "batches_per_sec": 51.31,
+        "commit_latency_ms": {
+          "max": 9.05,
+          "p50": 6.35,
+          "p95": 9.03,
+          "p99": 9.05
+        },
+        "db_bytes_after_cp": 581632,
+        "db_bytes_before_cp": 4096,
+        "early_threshold": 24,
+        "elapsed_ms": 12473.71,
+        "mode": "backfill-early-75pct-1s",
+        "samples_per_batch": 16,
+        "synchronous": "FULL",
+        "timer_ms": 1000,
+        "total_batches": 640,
+        "tx_count": 27,
+        "wal_bytes_after_cp": 0,
+        "wal_bytes_before_cp": 8178232,
+        "wal_bytes_peak": 8178232,
+        "window_batches": 32
+      }
+    ],
+    "sqlite_version": "3.48.0",
+    "sync_cost": [
+      {
+        "commit_ms": {
+          "max": 0.1,
+          "p50": 0.06,
+          "p95": 0.09,
+          "p99": 0.1
+        },
+        "commits": 200,
+        "synchronous": "NORMAL"
+      },
+      {
+        "commit_ms": {
+          "max": 30.46,
+          "p50": 8.35,
+          "p95": 21.15,
+          "p99": 27.1
+        },
+        "commits": 200,
+        "synchronous": "FULL"
+      }
+    ]
+  },
+  "crash_before_commit": {
+    "abort_exit_code": 134,
+    "state_after_crash": {
+      "acked": 5,
+      "gaps": 0,
+      "sum_count": 40,
+      "sum_delta": 4000
+    },
+    "after_replay": {
+      "after_acked": 15,
+      "after_gaps": 1,
+      "after_sum_count": 96,
+      "after_sum_delta": 9600,
+      "applied_new": 7,
+      "before_acked": 5,
+      "before_gaps": 0,
+      "before_sum_count": 40,
+      "before_sum_delta": 4000,
+      "skipped_duplicates": 5
+    }
+  },
+  "crash_after_commit_before_ack": {
+    "abort_exit_code": 134,
+    "state_after_crash": {
+      "acked": 12,
+      "gaps": 1,
+      "sum_count": 72,
+      "sum_delta": 7200
+    },
+    "after_replay": {
+      "after_acked": 15,
+      "after_gaps": 1,
+      "after_sum_count": 96,
+      "after_sum_delta": 9600,
+      "applied_new": 3,
+      "before_acked": 12,
+      "before_gaps": 1,
+      "before_sum_count": 72,
+      "before_sum_delta": 7200,
+      "skipped_duplicates": 9
+    }
+  }
+}

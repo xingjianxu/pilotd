@@ -1,0 +1,2 @@
+d /var/lib/pilotd/hub 0750 pilotd-hub pilotd-hub -
+d /run/pilotd 2750 pilotd-hub pilotd-ipc -

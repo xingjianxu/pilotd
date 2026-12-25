@@ -1,0 +1,17 @@
+post_install() {
+  cat <<'EOF'
+==> pilotd-agent installed (default "basic" profile: no extra capabilities).
+    1. Edit /etc/pilotd/agent.toml (node_id, hub transport/address).
+    2. Place the node bearer token at /etc/pilotd/agent.token (mode 0640, root:pilotd-agent).
+    3. Optional systemd drop-ins for router / eBPF capabilities are available at:
+         /usr/share/doc/pilotd-agent/systemd/router.conf.example
+         /usr/share/doc/pilotd-agent/systemd/router-ebpf.conf.example
+    4. Validate config and start the service:
+         pilotd-agent --check-config --config /etc/pilotd/agent.toml
+         systemctl enable --now pilotd-agent.service
+EOF
+}
+
+post_upgrade() {
+  echo "==> pilotd-agent upgraded. Restart to apply: systemctl try-restart pilotd-agent.service"
+}

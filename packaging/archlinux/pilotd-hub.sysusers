@@ -1,0 +1,3 @@
+g pilotd-ipc -
+u pilotd-hub - "pilotd hub service" /var/lib/pilotd/hub /usr/bin/nologin
+m pilotd-hub pilotd-ipc

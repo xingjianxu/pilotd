@@ -378,16 +378,14 @@ impl PilotdService for PilotdGrpcService {
                             "control stream established"
                         );
                         let conn_id_saved = conn_id.clone();
+                        let (negotiated_batches, negotiated_bytes) =
+                            crate::node::telemetry_window(&hello);
                         let ack = HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
                                 conn_id,
                                 acked_seq,
-                                negotiated_in_flight_batches: hello
-                                    .max_in_flight_batches
-                                    .clamp(1, 32),
-                                negotiated_in_flight_bytes: hello
-                                    .max_in_flight_bytes
-                                    .clamp(64 * 1024, 1024 * 1024),
+                                negotiated_in_flight_batches: negotiated_batches,
+                                negotiated_in_flight_bytes: negotiated_bytes,
                                 protocol_version: PROTOCOL_VERSION,
                                 server_time_ms: now_ms(),
                                 resync_required,

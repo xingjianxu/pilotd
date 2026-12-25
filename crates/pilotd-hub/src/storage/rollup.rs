@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
 use crate::ingest::aggregate::BucketDelta;
 use crate::storage::{
@@ -72,7 +72,7 @@ pub fn row_to_delta(row: &Metric10sRow) -> BucketDelta {
     }
 }
 
-pub(crate) fn mark_dirty_bucket(
+pub(crate) fn schedule_rollup_bucket(
     tx: &Transaction<'_>,
     tier: &str,
     series_id: i64,
@@ -80,7 +80,7 @@ pub(crate) fn mark_dirty_bucket(
     now_ms: i64,
 ) -> Result<(), rusqlite::Error> {
     tx.prepare_cached(
-        "INSERT OR REPLACE INTO rollup_dirty_buckets
+        "INSERT OR IGNORE INTO rollup_dirty_buckets
          (tier, series_id, bucket_start_ms, marked_at_ms) VALUES (?1, ?2, ?3, ?4)",
     )?
     .execute(params![tier, series_id, bucket_start_ms, now_ms])?;
@@ -91,15 +91,22 @@ fn load_dirty_keys(
     tx: &Transaction<'_>,
     tier: &str,
     limit: usize,
+    before_ms: i64,
 ) -> Result<Vec<DirtyKey>, rusqlite::Error> {
     let mut stmt = tx.prepare(
         "SELECT dirty.series_id, series.metric_id, series.labels_json, dirty.bucket_start_ms
          FROM rollup_dirty_buckets dirty JOIN metric_series series USING (series_id)
-         WHERE dirty.tier = ?1
+         WHERE dirty.tier = ?1 AND dirty.bucket_start_ms < ?2
+           AND (?1 = '5m' OR NOT EXISTS (
+             SELECT 1 FROM rollup_dirty_buckets lower
+             WHERE lower.series_id = dirty.series_id AND lower.tier = '5m'
+               AND lower.bucket_start_ms >= dirty.bucket_start_ms
+               AND lower.bucket_start_ms < dirty.bucket_start_ms + 3600000
+           ))
          ORDER BY dirty.bucket_start_ms ASC
-         LIMIT ?2",
+         LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![tier, limit as i64], |r| {
+    let rows = stmt.query_map(params![tier, before_ms, limit as i64], |r| {
         Ok(DirtyKey {
             series_id: r.get(0)?,
             metric_id: r.get(1)?,
@@ -207,13 +214,13 @@ pub fn run_rollup_once(
     let limit = max_buckets.max(1);
     db.with_conn(|conn| {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-        let dirty_5m = load_dirty_keys(&tx, "5m", limit)?;
+        let dirty_5m = load_dirty_keys(&tx, "5m", limit, bucket_start_5m(now_ms))?;
         let mut processed_5m = 0usize;
         for key in dirty_5m {
             if !is_legacy_cpu_series(&key.metric_id, &key.labels_json) {
                 let merged = merge_source_rows(&tx, "metrics_10s", &key, BUCKET_5M_MS)?;
                 write_tier_bucket(&tx, "metrics_5m", &key, merged.as_ref())?;
-                mark_dirty_bucket(
+                schedule_rollup_bucket(
                     &tx,
                     "1h",
                     key.series_id,
@@ -229,7 +236,7 @@ pub fn run_rollup_once(
             processed_5m += 1;
         }
 
-        let dirty_1h = load_dirty_keys(&tx, "1h", limit)?;
+        let dirty_1h = load_dirty_keys(&tx, "1h", limit, bucket_start_1h(now_ms))?;
         let mut processed_1h = 0usize;
         for key in dirty_1h {
             if !is_legacy_cpu_series(&key.metric_id, &key.labels_json) {
@@ -244,15 +251,12 @@ pub fn run_rollup_once(
             processed_1h += 1;
         }
 
-        let pending_after: i64 =
-            tx.query_row("SELECT COUNT(*) FROM rollup_dirty_buckets", [], |r| {
-                r.get(0)
-            })?;
+        let pending_after = count_due_rollups(&tx, now_ms)?;
         tx.commit()?;
         Ok(RollupReport {
             processed_5m,
             processed_1h,
-            pending_after: pending_after.max(0) as u64,
+            pending_after,
         })
     })
 }
@@ -310,7 +314,7 @@ pub fn run_retention_cleanup_once(
     })
 }
 
-pub(super) fn cleanup_metric_rows_tx(
+fn cleanup_metric_rows_tx(
     tx: &Transaction<'_>,
     table: &str,
     cutoff: i64,
@@ -340,14 +344,19 @@ pub(super) fn cleanup_metric_rows_tx(
     }
 }
 
-pub fn count_pending_dirty(db: &HubDb) -> u64 {
-    db.with_read_conn(|conn| {
-        conn.query_row("SELECT COUNT(*) FROM rollup_dirty_buckets", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .map(|v| v.max(0) as u64)
-    })
-    .unwrap_or(0)
+fn count_due_rollups(conn: &Connection, now_ms: i64) -> Result<u64, rusqlite::Error> {
+    conn.query_row(
+        "SELECT
+           (SELECT COUNT(*) FROM rollup_dirty_buckets WHERE tier = '5m' AND bucket_start_ms < ?1)
+           + (SELECT COUNT(*) FROM rollup_dirty_buckets WHERE tier = '1h' AND bucket_start_ms < ?2)",
+        params![bucket_start_5m(now_ms), bucket_start_1h(now_ms)],
+        |row| row.get(0),
+    )
+}
+
+pub fn count_pending_dirty(db: &HubDb, now_ms: i64) -> u64 {
+    db.with_read_conn(|conn| count_due_rollups(conn, now_ms))
+        .unwrap_or(0)
 }
 
 pub fn has_pending_dirty_in_range(
@@ -356,6 +365,7 @@ pub fn has_pending_dirty_in_range(
     metric_ids: &[String],
     start_ms: i64,
     end_ms: i64,
+    now_ms: i64,
 ) -> bool {
     if metric_ids.is_empty() {
         return false;
@@ -370,10 +380,17 @@ pub fn has_pending_dirty_in_range(
                     WHERE s.node_id = ?1 AND s.metric_id = ?2
                       AND (
                         (tier = '5m' AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4)
-                        OR (tier = '1h' AND bucket_start_ms >= ?5 AND bucket_start_ms < ?4)
+                        OR (tier = '1h' AND bucket_start_ms >= ?5 AND bucket_start_ms < ?6)
                       )
                  )",
-                params![node_id, mid, aligned_5m_start, end_ms, aligned_1h_start],
+                params![
+                    node_id,
+                    mid,
+                    aligned_5m_start,
+                    end_ms.min(bucket_start_5m(now_ms)),
+                    aligned_1h_start,
+                    end_ms.min(bucket_start_1h(now_ms))
+                ],
                 |r| r.get(0),
             )?;
             if exists {
@@ -385,6 +402,15 @@ pub fn has_pending_dirty_in_range(
     .unwrap_or(false)
 }
 
+#[derive(Clone, Copy)]
+pub struct MetricHistoryQuery<'a> {
+    pub node_id: &'a str,
+    pub metric_id: &'a str,
+    pub labels_json: Option<&'a str>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
 pub fn query_tier_metrics(
     db: &HubDb,
     tier: &str,
@@ -394,38 +420,169 @@ pub fn query_tier_metrics(
     start_ms: i64,
     end_ms: i64,
 ) -> Result<Vec<Metric10sRow>, StorageError> {
+    db.with_read_conn(|conn| {
+        query_stored(
+            conn,
+            tier,
+            MetricHistoryQuery {
+                node_id,
+                metric_id,
+                labels_json,
+                start_ms,
+                end_ms,
+            },
+        )
+    })
+}
+
+fn query_stored(
+    conn: &Connection,
+    tier: &str,
+    query: MetricHistoryQuery<'_>,
+) -> Result<Vec<Metric10sRow>, rusqlite::Error> {
     let table = match tier {
         "5m" => "metrics_5m",
         "1h" => "metrics_1h",
         _ => "metrics_10s",
     };
+    let filter = if query.labels_json.is_some() {
+        "AND series.labels_json = ?5"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT series.node_id, series.metric_id, series.labels_json, metric.bucket_start_ms,
+                {METRIC_VALUE_COLUMNS}
+         FROM metric_series series JOIN {table} metric USING (series_id)
+         WHERE series.node_id = ?1 AND series.metric_id = ?2
+            AND metric.bucket_start_ms >= ?3 AND metric.bucket_start_ms < ?4
+            {filter}
+         ORDER BY metric.bucket_start_ms, series.labels_json"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let MetricHistoryQuery {
+        node_id,
+        metric_id,
+        labels_json,
+        start_ms,
+        end_ms,
+    } = query;
+    let rows = if let Some(labels) = labels_json {
+        stmt.query_map(
+            params![node_id, metric_id, start_ms, end_ms, labels],
+            map_metric_row,
+        )?
+    } else {
+        stmt.query_map(
+            params![node_id, metric_id, start_ms, end_ms],
+            map_metric_row,
+        )?
+    };
+    rows.collect()
+}
+
+pub fn query_metric_history(
+    db: &HubDb,
+    tier: &str,
+    query: MetricHistoryQuery<'_>,
+    now_ms: i64,
+) -> Result<Vec<Metric10sRow>, StorageError> {
     db.with_read_conn(|conn| {
-        let filter = if labels_json.is_some() {
-            "AND series.labels_json = ?5"
-        } else {
-            ""
-        };
-        let sql = format!(
-            "SELECT series.node_id, series.metric_id, series.labels_json, metric.bucket_start_ms,
-                    {METRIC_VALUE_COLUMNS}
-             FROM metric_series series JOIN {table} metric USING (series_id)
-             WHERE series.node_id = ?1 AND series.metric_id = ?2
-                AND metric.bucket_start_ms >= ?3 AND metric.bucket_start_ms < ?4
-                {filter}
-             ORDER BY metric.bucket_start_ms, series.labels_json"
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = if let Some(labels) = labels_json {
-            stmt.query_map(
-                params![node_id, metric_id, start_ms, end_ms, labels],
-                map_metric_row,
-            )?
-        } else {
-            stmt.query_map(
-                params![node_id, metric_id, start_ms, end_ms],
-                map_metric_row,
-            )?
-        };
-        rows.collect()
+        let tx = conn.unchecked_transaction()?;
+        let rows = query_history_snapshot(&tx, tier, query, now_ms)?;
+        tx.commit()?;
+        Ok(rows)
     })
+}
+
+fn query_history_snapshot(
+    conn: &Connection,
+    tier: &str,
+    query: MetricHistoryQuery<'_>,
+    now_ms: i64,
+) -> Result<Vec<Metric10sRow>, rusqlite::Error> {
+    let (lower, width) = match tier {
+        "5m" => ("10s", BUCKET_5M_MS),
+        "1h" => ("5m", BUCKET_1H_MS),
+        _ => return query_stored(conn, tier, query),
+    };
+    let open = now_ms.div_euclid(width) * width;
+    let mut rows = query_stored(
+        conn,
+        tier,
+        MetricHistoryQuery {
+            end_ms: query.end_ms.min(open),
+            ..query
+        },
+    )?;
+    // The just-ended bucket may be waiting for the background worker. Use its
+    // lower tier only for series that have no corresponding stored result yet.
+    for start in [open.saturating_sub(width), open] {
+        if start < query.start_ms || start >= query.end_ms {
+            continue;
+        }
+        let stored: std::collections::BTreeSet<_> = rows
+            .iter()
+            .filter(|row| row.bucket_start_ms == start)
+            .map(|row| row.labels_json.as_str())
+            .collect();
+        let mut combined = BTreeMap::<String, (Metric10sRow, BucketDelta)>::new();
+        for row in query_history_snapshot(
+            conn,
+            lower,
+            MetricHistoryQuery {
+                start_ms: start,
+                end_ms: start.saturating_add(width),
+                ..query
+            },
+            now_ms,
+        )? {
+            if stored.contains(row.labels_json.as_str()) {
+                continue;
+            }
+            let delta = row_to_delta(&row);
+            match combined.entry(row.labels_json.clone()) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().1.merge_from(&delta)
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert((row, delta));
+                }
+            }
+        }
+        rows.extend(
+            combined
+                .into_values()
+                .map(|(row, delta)| rollup_row(row, start, delta)),
+        );
+    }
+    rows.sort_by(|left, right| {
+        (left.bucket_start_ms, &left.labels_json).cmp(&(right.bucket_start_ms, &right.labels_json))
+    });
+    Ok(rows)
+}
+
+fn rollup_row(row: Metric10sRow, bucket_start_ms: i64, delta: BucketDelta) -> Metric10sRow {
+    Metric10sRow {
+        bucket_start_ms,
+        unit: delta.unit,
+        kind: delta.kind,
+        sample_count: delta.sample_count as i64,
+        covered_duration_ms: delta.covered_duration_ms as i64,
+        min_val: delta.min_val,
+        max_val: delta.max_val,
+        weighted_sum: delta.weighted_sum,
+        delta_sum: delta.delta_sum as i64,
+        peak_rate: delta.peak_rate,
+        ratio_num: delta.ratio_num as i64,
+        ratio_den: delta.ratio_den as i64,
+        last_state: delta.last_state,
+        last_state_ts_ms: delta.last_state_ts_ms,
+        last_restart_count: delta.last_restart_count.map(|value| value as i64),
+        state_durations_json: (!delta.state_durations.is_empty())
+            .then(|| serde_json::to_string(&delta.state_durations).ok())
+            .flatten(),
+        quality_flags: delta.quality_flags as i64,
+        ..row
+    }
 }

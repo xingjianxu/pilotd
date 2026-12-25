@@ -30,6 +30,7 @@ pub struct NodeRecord {
     pub last_seen_ms: i64,
     pub last_sample_at_ms: Option<i64>,
     pub acked_seq: u64,
+    telemetry_window: (u32, u64),
 }
 
 type ControlSenderMap = HashMap<String, (String, mpsc::Sender<Result<HubControl, Status>>)>;
@@ -47,6 +48,13 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+pub(crate) fn telemetry_window(hello: &HelloReq) -> (u32, u64) {
+    (
+        hello.max_in_flight_batches.clamp(1, 32),
+        hello.max_in_flight_bytes.clamp(64 * 1024, 1024 * 1024),
+    )
 }
 
 impl NodeRegistry {
@@ -84,6 +92,7 @@ impl NodeRegistry {
                     last_seen_ms: now,
                     last_sample_at_ms: None,
                     acked_seq,
+                    telemetry_window: telemetry_window(hello),
                 });
             if entry.session_id != hello.session_id {
                 entry.session_changes = entry.session_changes.saturating_add(1);
@@ -101,7 +110,18 @@ impl NodeRegistry {
             entry.connected_at_ms = now;
             entry.last_seen_ms = now;
             entry.acked_seq = acked_seq;
+            entry.telemetry_window = telemetry_window(hello);
         }
+    }
+
+    pub(crate) fn telemetry_window_for_conn(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+    ) -> Option<(u32, u64)> {
+        let nodes = self.nodes.lock().ok()?;
+        let node = nodes.get(node_id)?;
+        (node.conn_id.as_deref() == Some(conn_id)).then_some(node.telemetry_window)
     }
 
     pub fn on_status_report(&self, node_id: &str, report: &NodeStatusReport) {

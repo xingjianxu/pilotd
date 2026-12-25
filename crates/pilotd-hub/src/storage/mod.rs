@@ -270,8 +270,7 @@ impl HubDb {
         buckets: &BTreeMap<BucketKey, BucketDelta>,
         gaps: &[GapRecord],
         sessions: &[SessionCommitUpdate],
-        prune_before_ms: Option<i64>,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<(), StorageError> {
         let empty = BTreeMap::new();
         self.commit_ingest_batch_with_hourly(
             buckets,
@@ -279,7 +278,6 @@ impl HubDb {
             lan_client_hourly::DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
             gaps,
             sessions,
-            prune_before_ms,
         )
     }
 
@@ -293,8 +291,7 @@ impl HubDb {
         lan_client_max_dims_per_node_hour: usize,
         gaps: &[GapRecord],
         sessions: &[SessionCommitUpdate],
-        prune_before_ms: Option<i64>,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<(), StorageError> {
         let empty_domains = BTreeMap::new();
         self.commit_ingest_batch_with_all_hourly(
             buckets,
@@ -304,7 +301,6 @@ impl HubDb {
             domain_hourly::DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
             gaps,
             sessions,
-            prune_before_ms,
         )
     }
 
@@ -321,13 +317,13 @@ impl HubDb {
         domain_max_dims_per_node_hour: usize,
         gaps: &[GapRecord],
         sessions: &[SessionCommitUpdate],
-        prune_before_ms: Option<i64>,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<(), StorageError> {
         self.with_conn(|conn| {
             let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
             let mark_ts = sessions.first().map(|s| s.now_ms).unwrap_or(0);
             let mut current_series = None;
+            let mut last_scheduled = None;
             for (key, delta) in buckets {
                 let identity = (key.node_id.as_str(), key.metric_id.as_str(), key.labels_json.as_str());
                 let series_id = match current_series {
@@ -339,13 +335,11 @@ impl HubDb {
                     }
                 };
                 upsert_bucket(&tx, series_id, key.bucket_start_ms, delta)?;
-                rollup::mark_dirty_bucket(
-                    &tx,
-                    "5m",
-                    series_id,
-                    rollup::bucket_start_5m(key.bucket_start_ms),
-                    mark_ts,
-                )?;
+                let bucket_start = rollup::bucket_start_5m(key.bucket_start_ms);
+                if last_scheduled != Some((series_id, bucket_start)) {
+                    rollup::schedule_rollup_bucket(&tx, "5m", series_id, bucket_start, mark_ts)?;
+                    last_scheduled = Some((series_id, bucket_start));
+                }
             }
 
             lan_client_hourly::upsert_lan_client_hourly_tx(
@@ -400,16 +394,8 @@ impl HubDb {
                 )?;
             }
 
-            let pruned = if let Some(cutoff_ms) = prune_before_ms {
-                rollup::cleanup_metric_rows_tx(
-                    &tx, "metrics_10s", cutoff_ms, 5000, Some(("5m", rollup::BUCKET_5M_MS)),
-                )?
-            } else {
-                0
-            };
-
             tx.commit()?;
-            Ok(pruned)
+            Ok(())
         })
     }
 

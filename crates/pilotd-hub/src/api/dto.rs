@@ -488,6 +488,7 @@ pub struct NodeLanClientsHistoryResponseDto {
 pub struct DomainRankDto {
     pub scope: String,
     pub observation_point: String,
+    pub direction: String,
     pub source: String,
     pub domain: String,
     pub evidence: String,
@@ -501,6 +502,35 @@ pub struct DomainRankDto {
     #[ts(type = "number")]
     pub quality_flags: u32,
     pub is_estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DomainLiveRankDto {
+    pub scope: String,
+    pub observation_point: String,
+    pub direction: String,
+    pub source: String,
+    pub domain: String,
+    pub evidence: String,
+    pub metering_coverage: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number | null")]
+    pub last_collected_at_ms: Option<i64>,
+    pub quality: String,
+    pub is_estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeDomainsResponseDto {
+    pub node_id: String,
+    pub module_state: String,
+    pub coverage: String,
+    pub reason: String,
+    pub source_note: String,
+    pub estimated: bool,
+    pub domains: Vec<DomainLiveRankDto>,
+    pub coverage_by_obs: Vec<DomainObsCoverageDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -938,8 +968,10 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     LanClientHourlyBucketDto::export_all_to(out_dir)?;
     NodeLanClientsHistoryResponseDto::export_all_to(out_dir)?;
     DomainRankDto::export_all_to(out_dir)?;
+    DomainLiveRankDto::export_all_to(out_dir)?;
     DomainObsCoverageDto::export_all_to(out_dir)?;
     DomainHourlyBucketDto::export_all_to(out_dir)?;
+    NodeDomainsResponseDto::export_all_to(out_dir)?;
     NodeDomainsHistoryResponseDto::export_all_to(out_dir)?;
     ConntrackSummaryDto::export_all_to(out_dir)?;
     PrimaryInterfaceDto::export_all_to(out_dir)?;

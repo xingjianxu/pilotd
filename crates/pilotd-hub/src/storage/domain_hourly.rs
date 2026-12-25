@@ -65,6 +65,7 @@ impl DomainHourlyDelta {
 pub struct DomainRankRow {
     pub scope: String,
     pub observation_point: String,
+    pub direction: String,
     pub source: String,
     pub domain: String,
     pub evidence: String,
@@ -577,6 +578,7 @@ pub fn query_domain_history(
     start_ms: i64,
     end_ms: i64,
     obs_filter: Option<&str>,
+    direction_filter: Option<&str>,
     limit: usize,
 ) -> Result<DomainHistoryResult, StorageError> {
     let clamped_limit = limit.clamp(1, MAX_DOMAIN_LIMIT);
@@ -588,9 +590,10 @@ pub fn query_domain_history(
         (start_ms, end_ms)
     };
     let obs_opt = obs_filter.map(str::trim).filter(|s| !s.is_empty());
+    let dir_opt = direction_filter.map(str::trim).filter(|s| !s.is_empty());
 
     db.with_read_conn(|conn| {
-        type DomainKey = (String, String, String, String, String, String);
+        type DomainKey = (String, String, String, String, String, String, String);
         type DomainAgg = (u64, u64, u64, u32, bool);
         type ObsKey = (String, String, String);
         type ObsAgg = (u64, u64, u64, u64, String, u32, bool);
@@ -604,6 +607,7 @@ pub fn query_domain_history(
 
         let mut handle_row = |scope: String,
                               obs: String,
+                              direction: String,
                               source: String,
                               domain: String,
                               evidence: String,
@@ -618,6 +622,7 @@ pub fn query_domain_history(
             let dkey = (
                 scope.clone(),
                 obs.clone(),
+                direction,
                 source.clone(),
                 domain.clone(),
                 evidence,
@@ -668,63 +673,49 @@ pub fn query_domain_history(
             hentry.6 |= est;
         };
 
+        let mut sql = String::from(
+            "SELECT scope, observation_point, direction, source, domain, evidence, metering_coverage,
+                    bucket_start_ms, bytes_delta, sample_count, covered_duration_ms,
+                    quality_flags, is_estimated
+             FROM domain_hourly
+             WHERE node_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms < ?3",
+        );
+        let mut sql_params: Vec<rusqlite::types::Value> = vec![
+            rusqlite::types::Value::from(node_id.to_string()),
+            rusqlite::types::Value::from(eff_start),
+            rusqlite::types::Value::from(eff_end),
+        ];
         if let Some(obs_f) = obs_opt {
-            let mut stmt = conn.prepare(
-                "SELECT scope, observation_point, source, domain, evidence, metering_coverage,
-                        bucket_start_ms, bytes_delta, sample_count, covered_duration_ms,
-                        quality_flags, is_estimated
-                 FROM domain_hourly
-                 WHERE node_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms < ?3
-                   AND observation_point = ?4",
-            )?;
-            let rows = stmt.query_map(params![node_id, eff_start, eff_end, obs_f], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?.max(0) as u64,
-                    r.get::<_, i64>(8)?.max(0) as u64,
-                    r.get::<_, i64>(9)?.max(0) as u64,
-                    r.get::<_, i64>(10)?.max(0) as u32,
-                    r.get::<_, i64>(11)? != 0,
-                ))
-            })?;
-            for r in rows {
-                let t = r?;
-                handle_row(t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11);
-            }
-        } else {
-            let mut stmt = conn.prepare(
-                "SELECT scope, observation_point, source, domain, evidence, metering_coverage,
-                        bucket_start_ms, bytes_delta, sample_count, covered_duration_ms,
-                        quality_flags, is_estimated
-                 FROM domain_hourly
-                 WHERE node_id = ?1 AND bucket_start_ms >= ?2 AND bucket_start_ms < ?3",
-            )?;
-            let rows = stmt.query_map(params![node_id, eff_start, eff_end], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?.max(0) as u64,
-                    r.get::<_, i64>(8)?.max(0) as u64,
-                    r.get::<_, i64>(9)?.max(0) as u64,
-                    r.get::<_, i64>(10)?.max(0) as u32,
-                    r.get::<_, i64>(11)? != 0,
-                ))
-            })?;
-            for r in rows {
-                let t = r?;
-                handle_row(t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11);
-            }
+            sql_params.push(rusqlite::types::Value::from(obs_f.to_string()));
+            sql.push_str(&format!(" AND observation_point = ?{}", sql_params.len()));
+        }
+        if let Some(dir_f) = dir_opt {
+            sql_params.push(rusqlite::types::Value::from(dir_f.to_string()));
+            sql.push_str(&format!(" AND direction = ?{}", sql_params.len()));
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(sql_params), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?.max(0) as u64,
+                r.get::<_, i64>(9)?.max(0) as u64,
+                r.get::<_, i64>(10)?.max(0) as u64,
+                r.get::<_, i64>(11)?.max(0) as u32,
+                r.get::<_, i64>(12)? != 0,
+            ))
+        })?;
+        for r in rows {
+            let t = r?;
+            handle_row(
+                t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11, t.12,
+            );
         }
 
         let mut meta_by_hour: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
@@ -753,11 +744,12 @@ pub fn query_domain_history(
             .into_iter()
             .map(
                 |(
-                    (scope, observation_point, source, domain, evidence, metering_coverage),
+                    (scope, observation_point, direction, source, domain, evidence, metering_coverage),
                     (bytes, sample_count, covered_duration_ms, quality_flags, is_estimated),
                 )| DomainRankRow {
                     scope,
                     observation_point,
+                    direction,
                     source,
                     domain,
                     evidence,
@@ -774,6 +766,7 @@ pub fn query_domain_history(
             b.bytes
                 .cmp(&a.bytes)
                 .then_with(|| a.domain.cmp(&b.domain))
+                .then_with(|| a.direction.cmp(&b.direction))
                 .then_with(|| a.scope.cmp(&b.scope))
         });
 

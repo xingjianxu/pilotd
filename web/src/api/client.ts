@@ -7,6 +7,8 @@ import type {
   NodeConfigDetailDto,
   NodeConfigsListResponseDto,
   NodeDetailSeriesDto,
+  NodeDomainsHistoryResponseDto,
+  NodeDomainsResponseDto,
   NodeLanClientsHistoryResponseDto,
   NodeLanClientsResponseDto,
   NodeProbesResponseDto,
@@ -233,6 +235,37 @@ export async function fetchNodeLanClientsHistory(
   const qs = sp.toString();
   return requestJson<NodeLanClientsHistoryResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/lan_clients/history${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeDomains(
+  nodeId: string,
+  params?: { obs?: string; direction?: string },
+): Promise<NodeDomainsResponseDto> {
+  const sp = new URLSearchParams();
+  if (params?.obs) sp.set("obs", params.obs);
+  if (params?.direction) sp.set("direction", params.direction);
+  const qs = sp.toString();
+  return requestJson<NodeDomainsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/domains${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+  );
+}
+
+export async function fetchNodeDomainsHistory(
+  nodeId: string,
+  params?: { startMs?: number; endMs?: number; obs?: string; direction?: string; limit?: number },
+): Promise<NodeDomainsHistoryResponseDto> {
+  const sp = new URLSearchParams();
+  if (params?.startMs !== undefined) sp.set("start_ms", String(Math.floor(params.startMs)));
+  if (params?.endMs !== undefined) sp.set("end_ms", String(Math.ceil(params.endMs)));
+  if (params?.obs) sp.set("obs", params.obs);
+  if (params?.direction) sp.set("direction", params.direction);
+  if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return requestJson<NodeDomainsHistoryResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/domains/history${qs ? `?${qs}` : ""}`,
     { method: "GET" },
   );
 }

@@ -7,12 +7,13 @@ use base64::Engine;
 use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, TopologySnapshot};
 
 use crate::api::dto::{
-    ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, FlowEntryDto,
-    FlowSnapshotDto, InterfaceInfoDto, LanClientRankDto, MetricDatumDto, ModuleCapabilityDto,
-    ModuleHealthDto, NeighborEntryDto, NodeDetailSeriesDto, NodeLanClientsResponseDto,
-    NodeOverviewDto, NodeProbesResponseDto, NodeSeriesDto, NodeTopologyDto, NodeTrafficSummaryDto,
-    OverviewSnapshotDto, PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto,
-    StorageSummaryDto, TcpStateCountDto, TrafficSourceBucketDto, WireGuardPeerDto,
+    ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, DomainLiveRankDto,
+    DomainObsCoverageDto, FlowEntryDto, FlowSnapshotDto, InterfaceInfoDto, LanClientRankDto,
+    MetricDatumDto, ModuleCapabilityDto, ModuleHealthDto, NeighborEntryDto, NodeDetailSeriesDto,
+    NodeDomainsResponseDto, NodeLanClientsResponseDto, NodeOverviewDto, NodeProbesResponseDto,
+    NodeSeriesDto, NodeTopologyDto, NodeTrafficSummaryDto, OverviewSnapshotDto,
+    PrimaryInterfaceDto, ProbeTargetSummaryDto, RouteEntryDto, SeriesPointDto, StorageSummaryDto,
+    TcpStateCountDto, TrafficSourceBucketDto, WireGuardPeerDto,
 };
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
@@ -942,5 +943,243 @@ pub fn build_node_lan_clients_dto(
         reason,
         source_note: "仅基于 LAN 侧 eBPF TC 增量与采集时刻邻居/租约证据归属；不使用 Conntrack 字节估算，不与 WAN/cgroup 叠加。".to_string(),
         clients,
+    }
+}
+
+fn merge_metering_cov(a: &str, b: &str) -> &'static str {
+    if a == b {
+        return match a {
+            "full" => "full",
+            "partial" => "partial",
+            "unavailable" => "unavailable",
+            _ => "unknown",
+        };
+    }
+    if a == "unavailable" || b == "unavailable" || a == "partial" || b == "partial" {
+        "partial"
+    } else {
+        "unknown"
+    }
+}
+
+pub fn build_node_domains_dto(
+    node_id: &str,
+    nodes: &NodeRegistry,
+    realtime: &RealtimeStore,
+    obs_filter: Option<&str>,
+    direction_filter: Option<&str>,
+) -> NodeDomainsResponseDto {
+    let latest = realtime.latest_for_node(node_id);
+    let rec = nodes.get(node_id);
+    let (module_state, coverage, reason) = rec
+        .and_then(|r| {
+            r.modules
+                .iter()
+                .find(|s| s.module_id == "domain_attr")
+                .map(|s| {
+                    (
+                        module_state_str(s.state),
+                        coverage_str(s.coverage),
+                        s.reason.clone(),
+                    )
+                })
+                .or_else(|| {
+                    r.capabilities
+                        .iter()
+                        .find(|c| c.module_id == "domain_attr")
+                        .map(|c| {
+                            (
+                                module_state_str(c.state),
+                                "unavailable".to_string(),
+                                c.reason.clone(),
+                            )
+                        })
+                })
+        })
+        .unwrap_or_else(|| {
+            (
+                "no_data".to_string(),
+                "unavailable".to_string(),
+                String::new(),
+            )
+        });
+
+    let obs_opt = obs_filter.map(str::trim).filter(|s| !s.is_empty());
+    let dir_opt = direction_filter.map(str::trim).filter(|s| !s.is_empty());
+
+    type DomainKey = (String, String, String, String, String, String, String);
+    type DomainAgg = (u64, Option<i64>, String, bool);
+    type ObsKey = (String, String, String);
+    type ObsAgg = (u64, u64, u64, u64, String, u32, bool);
+
+    let mut domain_map: BTreeMap<DomainKey, DomainAgg> = BTreeMap::new();
+    let mut obs_map: BTreeMap<ObsKey, ObsAgg> = BTreeMap::new();
+    let mut any_estimated = false;
+
+    for (metric_id, labels_json) in latest.keys() {
+        if metric_id != "domain_attr.traffic_bytes_delta" {
+            continue;
+        }
+        let lbls: BTreeMap<String, String> = serde_json::from_str(labels_json).unwrap_or_default();
+        let obs = lbls
+            .get("obs")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+        let dir = lbls
+            .get("direction")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+        if let Some(f) = obs_opt {
+            if obs != f {
+                continue;
+            }
+        }
+        if let Some(f) = dir_opt {
+            if dir != f {
+                continue;
+            }
+        }
+        let scope = lbls
+            .get("scope")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+        let source = lbls
+            .get("source")
+            .cloned()
+            .unwrap_or_else(|| "ebpf_tc_domain".to_string());
+        let domain = lbls
+            .get("domain")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string())
+            .to_ascii_lowercase();
+        let evidence = lbls
+            .get("evidence")
+            .cloned()
+            .unwrap_or_else(|| "none".to_string());
+        let metering_cov = lbls
+            .get("metering_coverage")
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let pts = realtime.series_points(node_id, metric_id, labels_json);
+        let sum_bytes: u64 = pts.iter().filter_map(|p| p.delta).sum();
+        let last_ts = pts.iter().map(|p| p.collected_at_ms).max();
+        let last_q = pts
+            .last()
+            .map(|p| quality_str(p.quality))
+            .unwrap_or_else(|| "no_data".to_string());
+        let is_est = domain == "other"
+            || pts
+                .iter()
+                .any(|p| p.quality == DataQuality::Estimated as i32);
+        let mut qf = 0u32;
+        if is_est {
+            qf |= crate::ingest::aggregate::QUALITY_FLAG_ESTIMATED;
+        }
+        if domain == "unknown" || metering_cov != "full" {
+            qf |= crate::ingest::aggregate::QUALITY_FLAG_PARTIAL;
+        }
+        any_estimated |= is_est;
+
+        let dkey = (
+            scope.clone(),
+            obs.clone(),
+            dir,
+            source.clone(),
+            domain.clone(),
+            evidence,
+            metering_cov.clone(),
+        );
+        let dentry = domain_map
+            .entry(dkey)
+            .or_insert((0, None, "no_data".to_string(), false));
+        dentry.0 = dentry.0.saturating_add(sum_bytes);
+        dentry.1 = match (dentry.1, last_ts) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        dentry.2 = last_q;
+        dentry.3 |= is_est;
+
+        let okey = (scope, obs, source);
+        let oentry = obs_map
+            .entry(okey)
+            .or_insert_with(|| (0, 0, 0, 0, metering_cov.clone(), 0, false));
+        oentry.0 = oentry.0.saturating_add(sum_bytes);
+        if domain == "unknown" {
+            oentry.3 = oentry.3.saturating_add(sum_bytes);
+        } else {
+            oentry.1 = oentry.1.saturating_add(sum_bytes);
+            if domain == "other" {
+                oentry.2 = oentry.2.saturating_add(sum_bytes);
+            }
+        }
+        oentry.4 = merge_metering_cov(&oentry.4, &metering_cov).to_string();
+        oentry.5 |= qf;
+        oentry.6 |= is_est;
+    }
+
+    let mut domains: Vec<DomainLiveRankDto> = domain_map
+        .into_iter()
+        .map(
+            |(
+                (scope, observation_point, direction, source, domain, evidence, metering_coverage),
+                (bytes, last_collected_at_ms, quality, is_estimated),
+            )| DomainLiveRankDto {
+                scope,
+                observation_point,
+                direction,
+                source,
+                domain,
+                evidence,
+                metering_coverage,
+                bytes,
+                last_collected_at_ms,
+                quality,
+                is_estimated,
+            },
+        )
+        .collect();
+    domains.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.domain.cmp(&b.domain))
+            .then_with(|| a.direction.cmp(&b.direction))
+            .then_with(|| a.scope.cmp(&b.scope))
+    });
+
+    let coverage_by_obs: Vec<DomainObsCoverageDto> = obs_map
+        .into_iter()
+        .map(
+            |(
+                (scope, observation_point, source),
+                (observed, attributed, other, unknown, metering_coverage, quality_flags, estimated),
+            )| DomainObsCoverageDto {
+                scope,
+                observation_point,
+                source,
+                observed_bytes: observed,
+                attributed_bytes: attributed,
+                other_bytes: other,
+                unknown_bytes: unknown,
+                attribution_coverage_ratio: crate::storage::domain_hourly::compute_coverage_ratio(
+                    attributed, observed,
+                ),
+                metering_coverage,
+                quality_flags,
+                estimated,
+            },
+        )
+        .collect();
+
+    NodeDomainsResponseDto {
+        node_id: node_id.to_string(),
+        module_state,
+        coverage,
+        reason,
+        source_note: "实时内存窗口内的域名归属估算（基于独立授权 DNS/TLS 证据）；已识别含 other（估算），unknown 单列并标注原因，归属覆盖率与计量覆盖状态独立报告，零分母为 null。".to_string(),
+        estimated: any_estimated,
+        domains,
+        coverage_by_obs,
     }
 }

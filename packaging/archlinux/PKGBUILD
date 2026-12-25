@@ -1,0 +1,126 @@
+# Maintainer: pilotd contributors
+pkgbase=pilotd
+pkgname=('pilotd-hub' 'pilotd-agent')
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
+arch=('x86_64' 'aarch64')
+url='https://github.com/xingjianxu/pilotd'
+license=('LicenseRef-unknown')
+depends=('glibc' 'libgcc')
+makedepends=('cargo' 'nodejs' 'pnpm' 'protobuf')
+options=('!lto' '!debug')
+source=(
+  "${pkgbase}-${pkgver}.tar.gz"
+  'pilotd-hub.sysusers'
+  'pilotd-agent.sysusers'
+  'pilotd-hub.tmpfiles'
+  'pilotd-agent.tmpfiles'
+)
+# Local tarball checksum is filled into the staged PKGBUILD by scripts/build-pacman.sh.
+sha256sums=(
+  'SKIP'
+  'SKIP'
+  'SKIP'
+  'SKIP'
+  'SKIP'
+)
+
+prepare() {
+  cd "${pkgbase}-${pkgver}"
+
+  local host_triple
+  host_triple="$(rustc -vV | sed -n 's/^host: //p')"
+
+  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
+  cargo fetch --locked --target "$host_triple"
+
+  cd web
+  pnpm install --frozen-lockfile --store-dir "${PNPM_STORE_DIR:-$srcdir/pnpm-store}"
+}
+
+build() {
+  cd "${pkgbase}-${pkgver}"
+
+  export PILOTD_WEB_DIST="$srcdir/web-dist"
+  export PILOTD_GIT_SHA="${PILOTD_GIT_SHA:-pkg-${pkgver}-${pkgrel}}"
+  export PILOTD_GIT_DIRTY="${PILOTD_GIT_DIRTY:-false}"
+  if [[ -z "${PILOTD_BUILD_TIME:-}" ]]; then
+    if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+      PILOTD_BUILD_TIME="$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+    else
+      PILOTD_BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
+  fi
+  export PILOTD_BUILD_TIME
+
+  (
+    cd web
+    pnpm run typecheck
+    pnpm run build
+  )
+
+  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/usr/src/${pkgbase}"
+
+  cargo build --frozen --release --bin pilotd-hub --bin pilotd-agent
+}
+
+check() {
+  cd "${pkgbase}-${pkgver}"
+
+  local bin_dir="$srcdir/target/release"
+  "$bin_dir/pilotd-hub" --version-json > /dev/null
+  "$bin_dir/pilotd-agent" --version-json > /dev/null
+  "$bin_dir/pilotd-hub" --check-config --syntax-only --config deploy/config/hub.toml.example
+  "$bin_dir/pilotd-agent" --check-config --syntax-only --config deploy/config/agent.toml.example
+}
+
+package_pilotd-hub() {
+  pkgdesc='Central monitoring hub and embedded web UI for pilotd'
+  optdepends=('pilotd-agent: collect local host metrics over Unix domain socket')
+  backup=('etc/pilotd/hub.toml')
+  install='pilotd-hub.install'
+
+  cd "${pkgbase}-${pkgver}"
+
+  install -Dm0755 "$srcdir/target/release/pilotd-hub" "$pkgdir/usr/bin/pilotd-hub"
+  install -dm0755 "$pkgdir/etc/pilotd"
+  install -Dm0644 deploy/config/hub.toml.example "$pkgdir/etc/pilotd/hub.toml"
+  install -Dm0644 deploy/systemd/pilotd-hub.service "$pkgdir/usr/lib/systemd/system/pilotd-hub.service"
+  install -Dm0644 "$srcdir/pilotd-hub.sysusers" "$pkgdir/usr/lib/sysusers.d/pilotd-hub.conf"
+  install -Dm0644 "$srcdir/pilotd-hub.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/pilotd-hub.conf"
+  install -Dm0644 docs/SECURITY.md "$pkgdir/usr/share/doc/pilotd-hub/SECURITY.md"
+  install -Dm0644 deploy/config/hub.toml.example "$pkgdir/usr/share/doc/pilotd-hub/hub.toml.example"
+  install -dm0755 "$pkgdir/usr/share/licenses/pilotd-hub"
+  printf '%s\n' "No license file is currently declared in the upstream pilotd repository (${url})." \
+    > "$pkgdir/usr/share/licenses/pilotd-hub/NOTICE"
+  chmod 0644 "$pkgdir/usr/share/licenses/pilotd-hub/NOTICE"
+}
+
+package_pilotd-agent() {
+  pkgdesc='Lightweight distributed telemetry agent for pilotd'
+  optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket')
+  backup=('etc/pilotd/agent.toml')
+  install='pilotd-agent.install'
+
+  cd "${pkgbase}-${pkgver}"
+
+  install -Dm0755 "$srcdir/target/release/pilotd-agent" "$pkgdir/usr/bin/pilotd-agent"
+  install -dm0755 "$pkgdir/etc/pilotd"
+  install -Dm0644 deploy/config/agent.toml.example "$pkgdir/etc/pilotd/agent.toml"
+  install -Dm0644 deploy/systemd/pilotd-agent.service "$pkgdir/usr/lib/systemd/system/pilotd-agent.service"
+  install -Dm0644 "$srcdir/pilotd-agent.sysusers" "$pkgdir/usr/lib/sysusers.d/pilotd-agent.conf"
+  install -Dm0644 "$srcdir/pilotd-agent.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/pilotd-agent.conf"
+  install -Dm0644 deploy/config/agent.toml.example "$pkgdir/usr/share/doc/pilotd-agent/agent.toml.example"
+  install -Dm0644 deploy/systemd/pilotd-agent-router.conf.example \
+    "$pkgdir/usr/share/doc/pilotd-agent/systemd/router.conf.example"
+  install -Dm0644 deploy/systemd/pilotd-agent-router-ebpf.conf.example \
+    "$pkgdir/usr/share/doc/pilotd-agent/systemd/router-ebpf.conf.example"
+  install -dm0755 "$pkgdir/usr/share/licenses/pilotd-agent"
+  printf '%s\n' "No license file is currently declared in the upstream pilotd repository (${url})." \
+    > "$pkgdir/usr/share/licenses/pilotd-agent/NOTICE"
+  chmod 0644 "$pkgdir/usr/share/licenses/pilotd-agent/NOTICE"
+}

@@ -1,0 +1,3 @@
+g pilotd-ipc -
+u pilotd-agent - "pilotd agent service" /var/lib/pilotd/agent /usr/bin/nologin
+m pilotd-agent pilotd-ipc

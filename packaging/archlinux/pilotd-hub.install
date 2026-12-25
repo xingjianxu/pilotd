@@ -1,0 +1,19 @@
+post_install() {
+  cat <<'EOF'
+==> pilotd-hub installed.
+    1. Edit /etc/pilotd/hub.toml and provide TLS cert/key at:
+         /etc/pilotd/certs/server.pem
+         /etc/pilotd/certs/server.key
+       (pilotd-hub refuses to start without valid TLS cert/key.)
+    2. Security note: server.listen defaults to 0.0.0.0:8443 and Web password
+       is fixed to "1". Restrict access with firewall/ACL or a reverse proxy.
+       See /usr/share/doc/pilotd-hub/SECURITY.md for details.
+    3. Validate config and start the service:
+         pilotd-hub --check-config --config /etc/pilotd/hub.toml
+         systemctl enable --now pilotd-hub.service
+EOF
+}
+
+post_upgrade() {
+  echo "==> pilotd-hub upgraded. Restart to apply: systemctl try-restart pilotd-hub.service"
+}

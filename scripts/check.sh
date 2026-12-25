@@ -73,6 +73,47 @@ fi
 "$CARGO_TARGET_DIR/debug/pilotd-hub" --check-config --syntax-only --config deploy/config/hub.toml.example
 "$CARGO_TARGET_DIR/debug/pilotd-agent" --check-config --syntax-only --config deploy/config/agent.toml.example
 
+for pkg_file in \
+  packaging/archlinux/PKGBUILD \
+  packaging/archlinux/pilotd-hub.install \
+  packaging/archlinux/pilotd-agent.install \
+  packaging/archlinux/pilotd-hub.sysusers \
+  packaging/archlinux/pilotd-agent.sysusers \
+  packaging/archlinux/pilotd-hub.tmpfiles \
+  packaging/archlinux/pilotd-agent.tmpfiles \
+  packaging/archlinux/README.md \
+  scripts/build-pacman.sh; do
+  test -f "$pkg_file"
+done
+
+bash -n scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
+
+ws_ver="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' Cargo.toml | head -n 1)"
+pkg_ver="$(sed -n 's/^pkgver=//p' packaging/archlinux/PKGBUILD | head -n 1)"
+if [[ -z "$ws_ver" || "$ws_ver" != "$pkg_ver" ]]; then
+  echo "error: PKGBUILD pkgver ($pkg_ver) != Cargo.toml workspace version ($ws_ver)" >&2
+  exit 1
+fi
+
+for line in \
+  "$(grep '^g pilotd-ipc ' deploy/sysusers.d/pilotd.conf)" \
+  "$(grep '^u pilotd-hub ' deploy/sysusers.d/pilotd.conf)" \
+  "$(grep '^m pilotd-hub ' deploy/sysusers.d/pilotd.conf)"; do
+  grep -Fqx "$line" packaging/archlinux/pilotd-hub.sysusers
+done
+for line in \
+  "$(grep '^g pilotd-ipc ' deploy/sysusers.d/pilotd.conf)" \
+  "$(grep '^u pilotd-agent ' deploy/sysusers.d/pilotd.conf)" \
+  "$(grep '^m pilotd-agent ' deploy/sysusers.d/pilotd.conf)"; do
+  grep -Fqx "$line" packaging/archlinux/pilotd-agent.sysusers
+done
+for line in \
+  "$(grep '^d /var/lib/pilotd/hub ' deploy/tmpfiles.d/pilotd.conf)" \
+  "$(grep '^d /run/pilotd ' deploy/tmpfiles.d/pilotd.conf)"; do
+  grep -Fqx "$line" packaging/archlinux/pilotd-hub.tmpfiles
+done
+grep -Fqx "$(grep '^d /var/lib/pilotd/agent ' deploy/tmpfiles.d/pilotd.conf)" packaging/archlinux/pilotd-agent.tmpfiles
+
 if [[ -e "$PILOTD_REPO_ROOT/target" ]]; then
   echo "error: build artifacts leaked into $PILOTD_REPO_ROOT/target" >&2
   exit 1

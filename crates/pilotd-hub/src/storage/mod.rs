@@ -1,6 +1,7 @@
 pub mod domain_hourly;
 pub mod lan_client_hourly;
 mod migration;
+pub mod observe;
 pub mod rollup;
 
 pub use migration::{

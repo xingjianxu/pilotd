@@ -572,10 +572,15 @@ async fn list_node_configs(State(state): State<WebState>, headers: HeaderMap) ->
         .into_iter()
         .map(|id| build_node_config_detail(&state, &id))
         .collect();
-    let storage = build_storage_summary(&state.db, &state.ingest, &state.realtime);
+    let storage = build_storage_summary(&state.ingest, &state.realtime);
+    let capacity = state.ingest.storage_capacity();
     (
         StatusCode::OK,
-        Json(NodeConfigsListResponseDto { nodes, storage }),
+        Json(NodeConfigsListResponseDto {
+            nodes,
+            storage,
+            capacity,
+        }),
     )
         .into_response()
 }
@@ -678,7 +683,6 @@ async fn get_overview(State(state): State<WebState>, headers: HeaderMap) -> Resp
         &state.nodes,
         &state.realtime,
         &state.leases,
-        &state.db,
         &state.ingest,
         &[],
     );
@@ -1591,7 +1595,7 @@ fn queue_realtime_event(
             if let Some(rec) = state.nodes.get(&node_id) {
                 let now = now_ms();
                 let (node, points) = build_node_view(&rec, &state.realtime, &state.leases, now);
-                let storage = build_storage_summary(&state.db, &state.ingest, &state.realtime);
+                let storage = build_storage_summary(&state.ingest, &state.realtime);
                 let msg = WsServerMessage::Delta {
                     server_time_ms: now,
                     node: Box::new(node),
@@ -1704,7 +1708,6 @@ async fn handle_ws(
                             &state.nodes,
                             &state.realtime,
                             &state.leases,
-                            &state.db,
                             &state.ingest,
                             &filter_nodes,
                         );
@@ -1762,7 +1765,6 @@ async fn handle_ws(
                             &state.nodes,
                             &state.realtime,
                             &state.leases,
-                            &state.db,
                             &state.ingest,
                             &filter_nodes,
                         );
@@ -1834,7 +1836,6 @@ async fn handle_ws(
                                     &state.nodes,
                                     &state.realtime,
                                     &state.leases,
-                                    &state.db,
                                     &state.ingest,
                                     &filter_nodes,
                                 );

@@ -18,7 +18,6 @@ use crate::api::dto::{
 use crate::ingest::IngestService;
 use crate::node::{NodeRecord, NodeRegistry};
 use crate::realtime::{CpuDetailSeries, LeaseManager, RealtimePoint, RealtimeStore};
-use crate::storage::HubDb;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -322,14 +321,14 @@ pub fn active_lease_dtos(leases: &LeaseManager, node_id: &str) -> Vec<ActiveLeas
 }
 
 pub fn build_storage_summary(
-    db: &HubDb,
     ingest: &IngestService,
     realtime: &RealtimeStore,
 ) -> StorageSummaryDto {
     let h = ingest.health();
+    let sample = ingest.storage_files();
     StorageSummaryDto {
         storage_ok: h.storage_ok,
-        db_size_bytes: db.db_size_bytes(),
+        db_size_bytes: sample.database_bytes.saturating_add(sample.wal_bytes),
         committed_batches: h.committed_batches,
         committed_gaps: h.committed_gaps,
         write_errors: h.write_errors,
@@ -342,6 +341,7 @@ pub fn build_storage_summary(
         slow_client_disconnects: realtime.slow_client_disconnects(),
         flow_snapshot_replacements: realtime.flow_snapshot_replacements(),
         pending_recompute_buckets: h.pending_recompute_buckets,
+        retention_deleted_rows: h.retention_deleted_rows,
     }
 }
 
@@ -721,7 +721,6 @@ pub fn build_overview_snapshot(
     nodes: &NodeRegistry,
     realtime: &RealtimeStore,
     leases: &LeaseManager,
-    db: &HubDb,
     ingest: &IngestService,
     filter_nodes: &[String],
 ) -> OverviewSnapshotDto {
@@ -742,7 +741,7 @@ pub fn build_overview_snapshot(
         server_time_ms: now,
         nodes: node_list,
         series: series_list,
-        storage: build_storage_summary(db, ingest, realtime),
+        storage: build_storage_summary(ingest, realtime),
     }
 }
 

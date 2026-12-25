@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::auth::TokenMetadata;
+use crate::storage::observe::StorageCapacityDto;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LoginRequestDto {
@@ -735,6 +736,9 @@ pub struct StorageSummaryDto {
     #[serde(default)]
     #[ts(type = "number")]
     pub pending_recompute_buckets: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub retention_deleted_rows: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -863,6 +867,8 @@ pub struct NodeConfigDetailDto {
 pub struct NodeConfigsListResponseDto {
     pub nodes: Vec<NodeConfigDetailDto>,
     pub storage: StorageSummaryDto,
+    #[serde(default)]
+    pub capacity: StorageCapacityDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

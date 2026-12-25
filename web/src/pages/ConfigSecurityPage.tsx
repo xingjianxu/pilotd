@@ -4,7 +4,10 @@ import { fetchNodeConfigs, updateNodeConfig } from "../api/client";
 import type {
   ModuleConfigDto,
   NodeConfigDetailDto,
+  NodeStorageCapacityDto,
   SequenceGapDto,
+  StorageCapacityDto,
+  StorageObjectSizeDto,
   StorageSummaryDto,
 } from "../generated";
 import { formatBytes } from "../stores/overviewStore";
@@ -14,6 +17,28 @@ const KNOWN_MODULES = ["sys", "net_if", "conntrack", "probe", "ebpf_net"];
 type Props = {
   csrfToken: string;
 };
+
+function measuredBytes(value: number | null | undefined): string {
+  return value == null ? "数据不足" : formatBytes(value);
+}
+
+function netGrowth(value: number | null): string {
+  if (value === null) return "数据不足";
+  const sign = value < 0 ? "−" : value > 0 ? "+" : "";
+  return sign + formatBytes(Math.abs(value));
+}
+
+const storageObjectColumns: DataTableColumn<StorageObjectSizeDto>[] = [
+  { key: "name", title: "对象", dataIndex: "name" },
+  { key: "table", title: "表占用", render: (_value, row) => formatBytes(row.table_bytes) },
+  { key: "index", title: "索引占用", render: (_value, row) => formatBytes(row.index_bytes) },
+];
+
+const nodeCapacityColumns: DataTableColumn<NodeStorageCapacityDto>[] = [
+  { key: "node", title: "节点", dataIndex: "node_id" },
+  { key: "series", title: "近 24 小时活跃序列", dataIndex: "active_series" },
+  { key: "steady", title: "预计稳态容量", render: (_value, row) => measuredBytes(row.estimated_steady_bytes) },
+];
 
 function defaultModuleDraft(node: NodeConfigDetailDto): ModuleConfigDto[] {
   const byId = new Map<string, ModuleConfigDto>();
@@ -61,6 +86,7 @@ function statusLabel(status: string): string {
 export function ConfigSecurityPage({ csrfToken }: Props) {
   const [nodes, setNodes] = useState<NodeConfigDetailDto[]>([]);
   const [storage, setStorage] = useState<StorageSummaryDto | null>(null);
+  const [capacity, setCapacity] = useState<StorageCapacityDto | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModuleConfigDto[]>([]);
   const [saving, setSaving] = useState(false);
@@ -72,6 +98,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
       const res = await fetchNodeConfigs();
       setNodes(res.nodes);
       setStorage(res.storage);
+      setCapacity(res.capacity);
       setSelectedNodeId((prev) => {
         const nextId =
           prev && res.nodes.some((n) => n.node_id === prev)
@@ -90,7 +117,15 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
 
   useEffect(() => {
     void loadAll(false);
+    const refresh = window.setInterval(() => {
+      if (!document.hidden) void loadAll(true);
+    }, 60_000);
+    return () => window.clearInterval(refresh);
   }, [loadAll]);
+
+  const files = capacity?.files;
+  const tables = capacity?.tables;
+  const checkpoint = tables?.checkpoint;
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.node_id === selectedNodeId) ?? null,
@@ -308,6 +343,24 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
           {storage ? (
             <div className="cell-stack tabular">
               <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
+              {files && (
+                <>
+                  <span>{`主库 ${formatBytes(files.database_bytes)} · WAL ${formatBytes(files.wal_bytes)} · 磁盘剩余 ${measuredBytes(files.disk_available_bytes)}`}</span>
+                  <span>{`净增长近 1 小时 ${netGrowth(files.growth_1h_bytes)} · 近 24 小时 ${netGrowth(files.growth_24h_bytes)}`}</span>
+                  <span title="从 Linux /proc/self/io 的 write_bytes 按实际采样间隔换算">
+                    {`Hub 进程写入：${files.write_bytes_per_sec === null ? "数据不足" : formatBytes(files.write_bytes_per_sec) + "/s"}`}
+                  </span>
+                  <span>{`空闲页面：${files.free_pages ?? "数据不足"} · WAL checkpoint：${checkpoint && checkpoint.wal_frames >= 0
+                    ? `${checkpoint.busy ? "繁忙 · " : ""}${checkpoint.checkpointed_frames}/${checkpoint.wal_frames} 页`
+                    : "数据不足"}`}</span>
+                  <span>{`待重算：${files.pending_rollups ?? "数据不足"} · 最老积压：${files.oldest_rollup_age_ms === null
+                    ? (files.pending_rollups === null ? "数据不足" : "无")
+                    : `${Math.round(files.oldest_rollup_age_ms / 1000)} 秒`} · 已清理：${storage.retention_deleted_rows} 行`}</span>
+                  <time className="muted" dateTime={new Date(files.sampled_at_ms).toISOString()}>
+                    {new Date(files.sampled_at_ms).toLocaleTimeString()}
+                  </time>
+                </>
+              )}
               <span>{`已提交批次：${storage.committed_batches} · 缺口事件：${storage.committed_gaps}`}</span>
               <span>{`待提交：${storage.pending_batches} 批 / ${formatBytes(storage.pending_bytes)} · 写错误：${storage.write_errors}`}</span>
               {selectedNode && (
@@ -337,6 +390,34 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
           ) : (
             <span className="muted">暂无缓冲上报</span>
           )}
+        </Card>
+      </div>
+
+      <div className="charts-grid">
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">SQLite 表与索引</h2>
+            {tables && <time className="muted" dateTime={new Date(tables.sampled_at_ms).toISOString()}>
+              {new Date(tables.sampled_at_ms).toLocaleTimeString()}
+            </time>}
+          </div>
+          {tables ? (
+            <DataTable<StorageObjectSizeDto>
+              rowKey={(row) => row.name} size="small" pagination={false}
+              columns={storageObjectColumns} dataSource={tables.objects}
+            />
+          ) : <span className="muted">等待后台空间采样</span>}
+        </Card>
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">每节点容量</h2>
+          </div>
+          {tables && tables.nodes.length > 0 ? (
+            <DataTable<NodeStorageCapacityDto>
+              rowKey={(row) => row.node_id} size="small" pagination={false}
+              columns={nodeCapacityColumns} dataSource={tables.nodes}
+            />
+          ) : <span className="muted">{tables ? "暂无活跃序列" : "等待后台空间采样"}</span>}
         </Card>
       </div>
 

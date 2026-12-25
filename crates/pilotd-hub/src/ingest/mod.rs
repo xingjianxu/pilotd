@@ -25,8 +25,10 @@ use crate::storage::lan_client_hourly::{
     aggregate_lan_client_sample, LanClientHourlyDelta, LanClientHourlyKey,
     DEFAULT_MAX_DIMENSIONS_PER_NODE_HOUR,
 };
+use crate::storage::observe::{StorageCapacityDto, StorageFileSampleDto, StorageObserver};
 use crate::storage::rollup::{
-    count_pending_dirty, run_retention_cleanup_once, run_rollup_once, RetentionReport, RollupReport,
+    run_retention_cleanup_once, run_rollup_once, RetentionReport, RollupReport, RETENTION_1H_MS,
+    RETENTION_5M_MS,
 };
 use crate::storage::{GapRecord, HubDb, SessionCommitUpdate, StorageError};
 
@@ -103,6 +105,7 @@ pub struct IngestHealthSnapshot {
     pub dropped_expired_samples: u64,
     pub dropped_anomaly_samples: u64,
     pub pending_recompute_buckets: u64,
+    pub retention_deleted_rows: u64,
     pub last_write_error: Option<String>,
 }
 
@@ -187,6 +190,7 @@ struct IngestState {
     write_errors: u64,
     dropped_expired_samples: u64,
     dropped_anomaly_samples: u64,
+    retention_deleted_rows: u64,
     last_write_error: Option<String>,
     shutting_down: bool,
 }
@@ -197,6 +201,7 @@ pub struct IngestService {
     realtime: RealtimeStore,
     nodes: NodeRegistry,
     cfg: IngestConfig,
+    storage_observer: StorageObserver,
     state: Arc<Mutex<IngestState>>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     notify: Arc<Notify>,
@@ -226,18 +231,21 @@ impl IngestService {
             write_errors: 0,
             dropped_expired_samples: 0,
             dropped_anomaly_samples: 0,
+            retention_deleted_rows: 0,
             last_write_error: None,
             shutting_down: false,
         }));
         let flush_lock = Arc::new(tokio::sync::Mutex::new(()));
         let notify = Arc::new(Notify::new());
         let cancel = CancellationToken::new();
+        let storage_observer = StorageObserver::new(&db, (cfg.clock)());
 
         let svc = Self {
             db,
             realtime,
             nodes,
             cfg,
+            storage_observer,
             state,
             flush_lock,
             notify,
@@ -248,7 +256,15 @@ impl IngestService {
 
         let bg = svc.clone();
         let handle = tokio::spawn(async move {
-            bg.writer_loop().await;
+            tokio::join!(
+                bg.writer_loop(),
+                bg.storage_observer.run(
+                    bg.db.clone(),
+                    bg.cfg.clock.clone(),
+                    [bg.cfg.retention_ms, RETENTION_5M_MS, RETENTION_1H_MS],
+                    bg.cancel.clone(),
+                ),
+            );
         });
         if let Ok(mut guard) = svc._writer_task.lock() {
             *guard = Some(handle);
@@ -627,13 +643,36 @@ impl IngestService {
     pub async fn cleanup_retention_now(&self) -> Result<RetentionReport, StorageError> {
         let db = self.db.clone();
         let now = (self.cfg.clock)();
-        tokio::task::spawn_blocking(move || run_retention_cleanup_once(&db, now, 5_000))
-            .await
-            .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?
+        let report =
+            tokio::task::spawn_blocking(move || run_retention_cleanup_once(&db, now, 5_000))
+                .await
+                .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))??;
+        let count = [
+            report.deleted_10s,
+            report.deleted_5m,
+            report.deleted_1h,
+            report.deleted_lan_client_hourly,
+            report.deleted_domain_hourly,
+        ]
+        .into_iter()
+        .map(|count| count as u64)
+        .fold(0, u64::saturating_add);
+        if let Ok(mut state) = self.state.lock() {
+            state.retention_deleted_rows = state.retention_deleted_rows.saturating_add(count);
+        }
+        Ok(report)
     }
 
     pub fn pending_recompute_buckets(&self) -> u64 {
-        count_pending_dirty(&self.db, (self.cfg.clock)())
+        self.storage_observer.files().pending_rollups.unwrap_or(0)
+    }
+
+    pub(crate) fn storage_capacity(&self) -> StorageCapacityDto {
+        self.storage_observer.snapshot()
+    }
+
+    pub(crate) fn storage_files(&self) -> StorageFileSampleDto {
+        self.storage_observer.files()
     }
 
     pub fn health(&self) -> IngestHealthSnapshot {
@@ -651,6 +690,7 @@ impl IngestService {
                 dropped_expired_samples: guard.dropped_expired_samples,
                 dropped_anomaly_samples: guard.dropped_anomaly_samples,
                 pending_recompute_buckets,
+                retention_deleted_rows: guard.retention_deleted_rows,
                 last_write_error: guard.last_write_error.clone(),
             }
         } else {
@@ -666,6 +706,7 @@ impl IngestService {
                 dropped_expired_samples: 0,
                 dropped_anomaly_samples: 0,
                 pending_recompute_buckets,
+                retention_deleted_rows: 0,
                 last_write_error: Some("ingest lock poisoned".into()),
             }
         }

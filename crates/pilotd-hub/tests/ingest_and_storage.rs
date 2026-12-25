@@ -120,6 +120,87 @@ fn lbl(k: &str, v: &str) -> Label {
 }
 
 #[tokio::test]
+async fn negotiated_window_and_backfill_wait_flush_before_the_normal_interval() {
+    let now = 1_700_000_060_000i64;
+    for (name, max_batches, age_ms, limit_ms) in [
+        ("one-window-slot", 1, 0, 900),
+        ("first-backfill", 32, 10_000, 2_000),
+    ] {
+        let node = "node-flush";
+        let cfg = IngestConfig {
+            flush_interval_ms: 10_000,
+            clock: Arc::new(move || now),
+            ..IngestConfig::default()
+        };
+        let hub = spawn_test_hub(name, node, cfg, RealtimeStore::default()).await;
+        let channel = Channel::from_shared(hub.url.clone())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let mut client = AgentGrpcClient::new(channel, node, Some(hub.token.clone()));
+        let session_id = vec![1; 16];
+        let (ctrl_tx, ctrl_rx) = mpsc::channel(4);
+        ctrl_tx
+            .send(AgentControl {
+                body: Some(AgentCtrlBody::Hello(HelloReq {
+                    node_id: node.into(),
+                    session_id: session_id.clone(),
+                    protocol_version: PROTOCOL_VERSION,
+                    max_in_flight_batches: max_batches,
+                    max_in_flight_bytes: 1024 * 1024,
+                    ..Default::default()
+                })),
+            })
+            .await
+            .unwrap();
+        let mut ctrl_replies = client.open_control_stream(ctrl_rx).await.unwrap();
+        let Some(HubCtrlBody::HelloAck(hello)) =
+            ctrl_replies.message().await.unwrap().unwrap().body
+        else {
+            panic!("missing HelloAck");
+        };
+        assert_eq!(hello.negotiated_in_flight_batches, max_batches);
+        let (telemetry, frames) = mpsc::channel(4);
+        let mut replies = client
+            .open_telemetry_stream(&hello.conn_id, frames)
+            .await
+            .unwrap();
+        telemetry
+            .send(TelemetryFrame {
+                session_id: session_id.clone(),
+                body: Some(TelBody::Batch(MetricBatchFrame {
+                    seq: 1,
+                    batch: Some(MetricBatch {
+                        created_at_ms: now,
+                        samples: vec![MetricSample {
+                            collected_at_ms: now - age_ms,
+                            metric_id: "sys.cpu.utilization".into(),
+                            unit: MetricUnit::Percent as i32,
+                            kind: MetricKind::Gauge as i32,
+                            labels: vec![lbl("cpu", "total")],
+                            quality: DataQuality::Ok as i32,
+                            coverage: CoverageState::Full as i32,
+                            covered_duration_ms: Some(1000),
+                            value: Some(Value::GaugeValue(10.0)),
+                        }],
+                        topologies: vec![],
+                    }),
+                })),
+            })
+            .await
+            .unwrap();
+        let ack = tokio::time::timeout(Duration::from_millis(limit_ms), replies.message())
+            .await
+            .expect("ACK arrived before normal commit interval")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.acked_seq, 1);
+        assert_eq!(hub.db.load_session_acked_seq(node, &session_id).unwrap(), 1);
+    }
+}
+
+#[tokio::test]
 async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_missing_and_retention()
 {
     let base_ts: i64 = 1_700_000_000_000; // aligned to 10s
@@ -395,6 +476,22 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
     let ack2 = tel_in.message().await.unwrap().unwrap();
     assert_eq!(ack2.acked_seq, 2);
 
+    assert_eq!(
+        hub.db
+            .query_metrics_10s(
+                "node-agg-1",
+                "sys.cpu.utilization",
+                Some(r#"{"cpu":"total"}"#),
+                0,
+                next_day + 10_000,
+            )
+            .unwrap()
+            .len(),
+        3,
+        "committing a batch leaves expired rows for background maintenance",
+    );
+    hub.ingest.rollup_now().await.unwrap();
+    hub.ingest.cleanup_retention_now().await.unwrap();
     let after_prune = hub
         .db
         .query_metrics_10s(

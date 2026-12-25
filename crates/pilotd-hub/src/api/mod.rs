@@ -727,8 +727,8 @@ async fn get_node_history(
 
     use crate::ingest::aggregate::BucketDelta;
     use crate::storage::rollup::{
-        has_pending_dirty_in_range, query_tier_metrics, row_to_delta, BUCKET_1H_MS, BUCKET_5M_MS,
-        RETENTION_10S_MS, RETENTION_5M_MS,
+        has_pending_dirty_in_range, query_metric_history, row_to_delta, MetricHistoryQuery,
+        BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_5M_MS,
     };
 
     let now = now_ms();
@@ -750,14 +750,17 @@ async fn get_node_history(
 
     let mut series = Vec::new();
     for mid in &metric_ids {
-        let rows = match query_tier_metrics(
+        let rows = match query_metric_history(
             &state.db,
             source_tier,
-            &node_id,
-            mid,
-            query.labels_json.as_deref(),
-            query.start_ms,
-            query.end_ms,
+            MetricHistoryQuery {
+                node_id: &node_id,
+                metric_id: mid,
+                labels_json: query.labels_json.as_deref(),
+                start_ms: query.start_ms,
+                end_ms: query.end_ms,
+            },
+            now,
         ) {
             Ok(r) => r,
             Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -851,6 +854,7 @@ async fn get_node_history(
         &metric_ids,
         query.start_ms,
         query.end_ms,
+        now,
     );
     let gaps = state
         .db

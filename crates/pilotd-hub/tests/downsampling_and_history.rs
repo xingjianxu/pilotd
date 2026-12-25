@@ -11,9 +11,9 @@ use pilotd_hub::ingest::aggregate::{
 };
 use pilotd_hub::start_server;
 use pilotd_hub::storage::rollup::{
-    bucket_start_1h, bucket_start_5m, query_tier_metrics, run_retention_cleanup_once,
-    run_rollup_once, BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_1H_MS,
-    RETENTION_5M_MS,
+    bucket_start_1h, bucket_start_5m, query_metric_history, query_tier_metrics,
+    run_retention_cleanup_once, run_rollup_once, MetricHistoryQuery, BUCKET_1H_MS, BUCKET_5M_MS,
+    RETENTION_10S_MS, RETENTION_1H_MS, RETENTION_5M_MS,
 };
 use pilotd_hub::storage::{HubDb, SessionCommitUpdate};
 use pilotd_proto::v1::metric_sample::Value;
@@ -211,7 +211,6 @@ fn rollup_mixed_intervals_late_correction_dirty_guard_and_retention() {
             dropped_anomaly_delta: 0,
             gap_count_delta: 0,
         }],
-        None,
     )
     .unwrap();
 
@@ -220,8 +219,48 @@ fn rollup_mixed_intervals_late_correction_dirty_guard_and_retention() {
     let rep_blocked = run_retention_cleanup_once(&db, past_24h, 5_000).unwrap();
     assert_eq!(rep_blocked.deleted_10s, 0);
 
-    // Run rollup: 10s -> 5m -> 1h.
-    let rr = run_rollup_once(&db, base_1h + 60_000, 100).unwrap();
+    let current = base_1h + 60_000;
+    let open = run_rollup_once(&db, current, 100).unwrap();
+    assert_eq!((open.processed_5m, open.processed_1h), (0, 0));
+    let current_rows = query_metric_history(
+        &db,
+        "1h",
+        MetricHistoryQuery {
+            node_id: "n1",
+            metric_id: "sys.cpu.utilization",
+            labels_json: Some(r#"{"cpu":"total"}"#),
+            start_ms: base_1h,
+            end_ms: base_1h + BUCKET_1H_MS,
+        },
+        current,
+    )
+    .unwrap();
+    assert_eq!(current_rows.len(), 1);
+    assert_eq!(current_rows[0].covered_duration_ms, 6000);
+    assert_eq!(current_rows[0].weighted_mean(), Some(45.0));
+
+    let halfway = base_1h + BUCKET_5M_MS + 60_000;
+    let first_closed = run_rollup_once(&db, halfway, 100).unwrap();
+    assert!(first_closed.processed_5m > 0);
+    assert_eq!(first_closed.processed_1h, 0);
+    let hour_with_open_tail = query_metric_history(
+        &db,
+        "1h",
+        MetricHistoryQuery {
+            node_id: "n1",
+            metric_id: "net_if.rx_bytes_rate",
+            labels_json: Some(r#"{"iface":"eth0"}"#),
+            start_ms: base_1h,
+            end_ms: base_1h + BUCKET_1H_MS,
+        },
+        halfway,
+    )
+    .unwrap();
+    assert_eq!(hour_with_open_tail.len(), 1);
+    assert_eq!(hour_with_open_tail[0].delta_sum, 1001);
+    assert_eq!(hour_with_open_tail[0].covered_duration_ms, 60_000);
+
+    let rr = run_rollup_once(&db, base_1h + BUCKET_1H_MS, 100).unwrap();
     assert!(rr.processed_5m > 0 && rr.processed_1h > 0);
     assert_eq!(rr.pending_after, 0);
 
@@ -333,10 +372,10 @@ fn rollup_mixed_intervals_late_correction_dirty_guard_and_retention() {
             value: Some(Value::GaugeValue(80.0)),
         },
     );
-    db.commit_ingest_batch(&late, &[], &[], None).unwrap();
+    db.commit_ingest_batch(&late, &[], &[]).unwrap();
     assert_eq!(bucket_start_5m(base_1h + 15_000), base_1h);
     assert_eq!(bucket_start_1h(base_1h + 15_000), base_1h);
-    run_rollup_once(&db, base_1h + 120_000, 100).unwrap();
+    run_rollup_once(&db, base_1h + BUCKET_1H_MS, 100).unwrap();
 
     let cpu_1h_after = query_tier_metrics(
         &db,
@@ -425,7 +464,7 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
             value: Some(Value::GaugeValue(42.0)),
         },
     );
-    hub.db.commit_ingest_batch(&b, &[], &[], None).unwrap();
+    hub.db.commit_ingest_batch(&b, &[], &[]).unwrap();
     hub.ingest.rollup_now().await.unwrap();
 
     let (st_login, cookie, _) = https_get(

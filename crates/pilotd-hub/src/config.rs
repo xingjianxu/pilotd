@@ -169,7 +169,7 @@ fn default_sync_mode() -> String {
     "NORMAL".to_string()
 }
 fn default_commit_interval_ms() -> u64 {
-    1_000
+    5_000
 }
 fn default_session_ttl_secs() -> u64 {
     28_800
@@ -264,6 +264,11 @@ impl HubConfig {
         if self.storage.data_dir.as_os_str().is_empty() {
             return Err(ConfigError::Invalid(
                 "storage.data_dir must be non-empty".into(),
+            ));
+        }
+        if self.storage.commit_interval_ms > 10_000 {
+            return Err(ConfigError::Invalid(
+                "storage.commit_interval_ms must be at most 10000".into(),
             ));
         }
         match self.storage.sqlite_synchronous.as_str() {
@@ -362,8 +367,13 @@ tls_key = "/etc/pilotd/certs/server.key"
 data_dir = "/var/lib/pilotd/hub"
 sqlite_synchronous = "NORMAL"
 "#;
-        let cfg: HubConfig = toml::from_str(raw).unwrap();
+        let mut cfg: HubConfig = toml::from_str(raw).unwrap();
         cfg.validate(true).unwrap();
         assert_eq!(cfg.uds_mode_octal().unwrap(), 0o660);
+        assert_eq!(cfg.storage.commit_interval_ms, 5_000);
+        cfg.storage.commit_interval_ms = 10_000;
+        cfg.validate(true).unwrap();
+        cfg.storage.commit_interval_ms = 10_001;
+        assert!(cfg.validate(true).is_err());
     }
 }

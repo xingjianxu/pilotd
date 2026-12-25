@@ -69,7 +69,7 @@ pub struct IngestConfig {
 impl Default for IngestConfig {
     fn default() -> Self {
         Self {
-            flush_interval_ms: 1_000,
+            flush_interval_ms: 5_000,
             early_flush_batches: 24,
             early_flush_bytes: 768 * 1024,
             max_pending_batches: 256,
@@ -200,6 +200,7 @@ pub struct IngestService {
     state: Arc<Mutex<IngestState>>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     notify: Arc<Notify>,
+    backfill_pending: Arc<Notify>,
     cancel: CancellationToken,
     _writer_task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -240,6 +241,7 @@ impl IngestService {
             state,
             flush_lock,
             notify,
+            backfill_pending: Arc::new(Notify::new()),
             cancel,
             _writer_task: Arc::new(Mutex::new(None)),
         };
@@ -476,6 +478,9 @@ impl IngestService {
                     let is_backfill = samples
                         .iter()
                         .any(|s| now.saturating_sub(s.collected_at_ms) >= 5_000);
+                    if is_backfill && !guard.pending.iter().any(|item| item.is_backfill) {
+                        self.backfill_pending.notify_one();
+                    }
                     guard.pending.push(PendingItem {
                         commit_id,
                         session: session_key.clone(),
@@ -502,8 +507,12 @@ impl IngestService {
                         });
                     should_notify = guard.pending.len() >= self.cfg.early_flush_batches
                         || guard.pending_bytes >= self.cfg.early_flush_bytes
-                        || node_batches >= self.cfg.early_flush_batches
-                        || node_bytes >= self.cfg.early_flush_bytes;
+                        || conn_id
+                            .and_then(|id| self.nodes.telemetry_window_for_conn(node_id, id))
+                            .is_some_and(|(batches, bytes)| {
+                                node_batches >= (3 * batches as usize).div_ceil(4)
+                                    || node_bytes >= (3 * bytes as usize).div_ceil(4)
+                            });
                     outcome = EnqueueOutcome::PendingCommit(rx);
                 }
                 Some(TelBody::Gap(gap)) => {
@@ -624,11 +633,11 @@ impl IngestService {
     }
 
     pub fn pending_recompute_buckets(&self) -> u64 {
-        count_pending_dirty(&self.db)
+        count_pending_dirty(&self.db, (self.cfg.clock)())
     }
 
     pub fn health(&self) -> IngestHealthSnapshot {
-        let pending_recompute_buckets = count_pending_dirty(&self.db);
+        let pending_recompute_buckets = self.pending_recompute_buckets();
         if let Ok(guard) = self.state.lock() {
             IngestHealthSnapshot {
                 storage_ok: guard.last_write_error.is_none(),
@@ -691,7 +700,7 @@ impl IngestService {
                 match oldest_backfill_wait {
                     Some(ts) => {
                         let rem = backfill_max_wait.saturating_sub(ts.elapsed());
-                        interval.min(rem.max(Duration::from_millis(20)))
+                        interval.min(rem)
                     }
                     None => interval,
                 }
@@ -704,6 +713,7 @@ impl IngestService {
                 _ = self.notify.notified() => {
                     let _ = self.flush_pending_once().await;
                 }
+                _ = self.backfill_pending.notified() => continue,
                 _ = tokio::time::sleep(sleep_dur) => {
                     let _ = self.flush_pending_once().await;
                 }
@@ -838,12 +848,11 @@ impl IngestService {
 
         let updates_vec: Vec<SessionCommitUpdate> = sess_updates.values().cloned().collect();
         let db = self.db.clone();
-        let prune_cutoff = Some(retention_cutoff);
         let lan_max_dims = self.cfg.lan_client_max_dims_per_node_hour;
         let domain_max_dims = self.cfg.domain_max_dims_per_node_hour;
 
         let commit_res = tokio::task::spawn_blocking(move || {
-            let pruned = db.commit_ingest_batch_with_all_hourly(
+            db.commit_ingest_batch_with_all_hourly(
                 &buckets,
                 &lan_client_deltas,
                 lan_max_dims,
@@ -851,35 +860,17 @@ impl IngestService {
                 domain_max_dims,
                 &gaps,
                 &updates_vec,
-                prune_cutoff,
-            )?;
-            let has_expired_dirty: bool = db
-                .with_read_conn(|conn| {
-                    conn.query_row(
-                        "SELECT EXISTS(
-                            SELECT 1 FROM metrics_10s WHERE bucket_start_ms < ?1
-                         )",
-                        [retention_cutoff],
-                        |r| r.get(0),
-                    )
-                })
-                .unwrap_or(false);
-            if has_expired_dirty {
-                let _ = run_rollup_once(&db, now, 1_000);
-                let _ = run_retention_cleanup_once(&db, now, 5_000);
-            }
-            Ok::<usize, StorageError>(pruned)
+            )
         })
         .await;
 
         let affected_nodes: Vec<String> = affected_nodes_set.into_iter().collect();
 
         match commit_res {
-            Ok(Ok(pruned)) => {
+            Ok(Ok(())) => {
                 debug!(
                     batches = batch_count,
                     gaps = gap_count,
-                    pruned,
                     "committed ingest transaction"
                 );
                 let inflight_taken = if let Ok(mut guard) = self.state.lock() {

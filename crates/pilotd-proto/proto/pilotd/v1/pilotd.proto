@@ -275,7 +275,7 @@ message TelemetryFrame {
     MetricBatchFrame batch = 2;
     SequenceGap gap = 3;
   }
-  // Tag 4 reserved from Phase 0 flat payload field.
+  // Tag 4 reserved from legacy flat payload field.
   reserved 4;
 }
 

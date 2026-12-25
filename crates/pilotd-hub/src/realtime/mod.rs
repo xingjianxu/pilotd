@@ -55,6 +55,7 @@ struct RealtimeInner {
     max_total_points: usize,
     total_points: usize,
     series: HashMap<SeriesKey, VecDeque<RealtimePoint>>,
+    displaced: HashMap<(SeriesKey, i64, u64), RealtimePoint>,
     flows: HashMap<String, FlowSnapshot>,
 }
 
@@ -79,6 +80,7 @@ impl RealtimeStore {
                 max_total_points: max_total_points.max(1),
                 total_points: 0,
                 series: HashMap::new(),
+                displaced: HashMap::new(),
                 flows: HashMap::new(),
             })),
             events,
@@ -96,16 +98,13 @@ impl RealtimeStore {
         });
     }
 
-    /// Stages incoming validated samples into the bounded in-memory ring buffer.
-    /// Deduplicates by `(SeriesKey, collected_at_ms)` and never allows older samples
-    /// to overwrite a newer latest point.
-    pub fn stage_samples(
+    pub fn stage_samples_locked(
         &self,
         node_id: &str,
         samples: &[MetricSample],
         commit_id: u64,
         now_ms: i64,
-    ) {
+    ) -> Option<RealtimeEvent> {
         let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
         let mut latest_ts = 0i64;
         let mut inserted_any = false;
@@ -132,12 +131,26 @@ impl RealtimeStore {
             }
         }
 
-        if inserted_any {
-            let _ = self.events.send(RealtimeEvent::SamplesUpdated {
-                node_id: node_id.to_string(),
-                collected_at_ms: latest_ts,
-                provisional: true,
-            });
+        inserted_any.then(|| RealtimeEvent::SamplesUpdated {
+            node_id: node_id.to_string(),
+            collected_at_ms: latest_ts,
+            provisional: true,
+        })
+    }
+
+    pub fn publish_event(&self, event: RealtimeEvent) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn stage_samples(
+        &self,
+        node_id: &str,
+        samples: &[MetricSample],
+        commit_id: u64,
+        now_ms: i64,
+    ) {
+        if let Some(ev) = self.stage_samples_locked(node_id, samples, commit_id, now_ms) {
+            self.publish_event(ev);
         }
     }
 
@@ -153,6 +166,9 @@ impl RealtimeStore {
                     }
                 }
             }
+            guard
+                .displaced
+                .retain(|(_, _, cid), _| !commit_ids.contains(cid));
         }
         for nid in affected_nodes {
             let _ = self.events.send(RealtimeEvent::SamplesUpdated {
@@ -169,12 +185,34 @@ impl RealtimeStore {
         }
         if let Ok(mut guard) = self.inner.lock() {
             let mut removed = 0usize;
-            for ring in guard.series.values_mut() {
-                let before = ring.len();
-                ring.retain(|pt| !(pt.provisional && commit_ids.contains(&pt.commit_id)));
-                removed += before.saturating_sub(ring.len());
+            let mut to_restore = Vec::new();
+            for (k, ring) in guard.series.iter_mut() {
+                let mut i = 0;
+                while i < ring.len() {
+                    if ring[i].provisional && commit_ids.contains(&ring[i].commit_id) {
+                        let pt = ring.remove(i).unwrap();
+                        to_restore.push((k.clone(), pt.collected_at_ms, pt.commit_id));
+                        removed += 1;
+                    } else {
+                        i += 1;
+                    }
+                }
             }
             guard.total_points = guard.total_points.saturating_sub(removed);
+            for (k, ts, cid) in to_restore {
+                if let Some(prev) = guard.displaced.remove(&(k.clone(), ts, cid)) {
+                    let ring = guard.series.entry(k).or_default();
+                    let insert_idx = ring
+                        .iter()
+                        .position(|p| p.collected_at_ms > prev.collected_at_ms)
+                        .unwrap_or(ring.len());
+                    ring.insert(insert_idx, prev);
+                    guard.total_points = guard.total_points.saturating_add(1);
+                }
+            }
+            guard
+                .displaced
+                .retain(|(_, _, cid), _| !commit_ids.contains(cid));
             guard.series.retain(|_, ring| !ring.is_empty());
         }
         for nid in affected_nodes {
@@ -256,7 +294,7 @@ impl RealtimeInner {
             self.evict_one_oldest();
         }
 
-        let ring = self.series.entry(key).or_default();
+        let ring = self.series.entry(key.clone()).or_default();
 
         // Prune expired prefix.
         while ring
@@ -273,6 +311,11 @@ impl RealtimeInner {
             .iter()
             .position(|existing| existing.collected_at_ms == pt.collected_at_ms)
         {
+            if !ring[pos].provisional && pt.provisional {
+                let prev = ring[pos].clone();
+                self.displaced
+                    .insert((key, pt.collected_at_ms, pt.commit_id), prev);
+            }
             ring[pos] = pt;
             return true;
         }

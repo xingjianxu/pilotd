@@ -29,6 +29,8 @@ pub enum IngestError {
     InvalidFrame(String),
     #[error("resync required: expected seq {expected}, got {got}")]
     ResyncRequired { expected: u64, got: u64 },
+    #[error("connection superseded by newer handshake")]
+    SessionSuperseded,
     #[error("pending write budget exceeded (pending_batches={pending_batches}, pending_bytes={pending_bytes})")]
     PendingBudgetExceeded {
         pending_batches: usize,
@@ -146,10 +148,19 @@ impl PendingItem {
     }
 }
 
+struct InFlightItem {
+    session: SessionKey,
+    first_seq: u64,
+    last_seq: u64,
+    waiters: Vec<oneshot::Sender<Result<u64, IngestError>>>,
+}
+
 struct IngestState {
     next_commit_id: u64,
+    active_conns: HashMap<String, String>,
     sessions: HashMap<SessionKey, SessionProgress>,
     pending: Vec<PendingItem>,
+    in_flight: Vec<InFlightItem>,
     pending_bytes: usize,
     committed_batches: u64,
     committed_gaps: u64,
@@ -169,6 +180,7 @@ pub struct IngestService {
     nodes: NodeRegistry,
     cfg: IngestConfig,
     state: Arc<Mutex<IngestState>>,
+    flush_lock: Arc<tokio::sync::Mutex<()>>,
     notify: Arc<Notify>,
     cancel: CancellationToken,
     _writer_task: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -183,8 +195,10 @@ impl IngestService {
     ) -> Self {
         let state = Arc::new(Mutex::new(IngestState {
             next_commit_id: 1,
+            active_conns: HashMap::new(),
             sessions: HashMap::new(),
             pending: Vec::new(),
+            in_flight: Vec::new(),
             pending_bytes: 0,
             committed_batches: 0,
             committed_gaps: 0,
@@ -196,6 +210,7 @@ impl IngestService {
             last_write_error: None,
             shutting_down: false,
         }));
+        let flush_lock = Arc::new(tokio::sync::Mutex::new(()));
         let notify = Arc::new(Notify::new());
         let cancel = CancellationToken::new();
 
@@ -205,6 +220,7 @@ impl IngestService {
             nodes,
             cfg,
             state,
+            flush_lock,
             notify,
             cancel,
             _writer_task: Arc::new(Mutex::new(None)),
@@ -240,9 +256,65 @@ impl IngestService {
         Ok(persisted)
     }
 
+    /// Atomically fences any previous active connection for `node_id`, waits for any in-flight
+    /// SQLite commit to finish, settles (or rolls back on write error) pending items belonging to
+    /// the prior connection, and then returns the persisted `acked_seq` for `session_id`.
+    pub async fn takeover_node(
+        &self,
+        node_id: &str,
+        new_conn_id: &str,
+        session_id: &[u8],
+    ) -> Result<u64, IngestError> {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| IngestError::StorageFailed("ingest lock poisoned".into()))?;
+            if guard.shutting_down {
+                return Err(IngestError::ShuttingDown);
+            }
+            guard
+                .active_conns
+                .insert(node_id.to_string(), new_conn_id.to_string());
+        }
+
+        let _flush_guard = self.flush_lock.lock().await;
+        let has_pending_for_node = self
+            .state
+            .lock()
+            .map(|g| g.pending.iter().any(|item| item.session.node_id == node_id))
+            .unwrap_or(false);
+        if has_pending_for_node {
+            // Settle or roll back old pending items before returning handshake progress.
+            // Storage failure rolls back cleanly and is reflected in persisted `acked_seq`.
+            let _ = self.flush_pending_once_locked().await;
+        }
+
+        self.session_acked_seq(node_id, session_id)
+            .map_err(|e| IngestError::StorageFailed(e.to_string()))
+    }
+
     pub fn enqueue_frame(
         &self,
         node_id: &str,
+        frame: TelemetryFrame,
+    ) -> Result<EnqueueOutcome, IngestError> {
+        self.enqueue_frame_inner(node_id, None, frame)
+    }
+
+    pub fn enqueue_frame_for_conn(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+        frame: TelemetryFrame,
+    ) -> Result<EnqueueOutcome, IngestError> {
+        self.enqueue_frame_inner(node_id, Some(conn_id), frame)
+    }
+
+    fn enqueue_frame_inner(
+        &self,
+        node_id: &str,
+        conn_id: Option<&str>,
         frame: TelemetryFrame,
     ) -> Result<EnqueueOutcome, IngestError> {
         validate_telemetry_frame(&frame).map_err(|e| IngestError::InvalidFrame(e.to_string()))?;
@@ -253,14 +325,22 @@ impl IngestService {
             session_id: frame.session_id.clone(),
         };
 
-        // Ensure persisted progress is loaded from SQLite before taking the ingest lock.
-        let persisted_acked = self
-            .db
-            .load_session_acked_seq(node_id, &frame.session_id)
-            .map_err(|e| IngestError::StorageFailed(e.to_string()))?;
+        // Check in-memory session cache first so active frames never stall on the SQLite writer lock.
+        let cached_acked = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|g| g.sessions.get(&session_key).map(|p| p.acked_seq));
+        let persisted_acked = match cached_acked {
+            Some(seq) => seq,
+            None => self
+                .db
+                .load_session_acked_seq(node_id, &frame.session_id)
+                .map_err(|e| IngestError::StorageFailed(e.to_string()))?,
+        };
 
         let now = (self.cfg.clock)();
-        let mut stage_realtime: Option<(u64, Vec<MetricSample>)> = None;
+        let mut rt_event = None;
         let should_notify;
         let outcome;
 
@@ -271,6 +351,13 @@ impl IngestService {
                 .map_err(|_| IngestError::StorageFailed("ingest lock poisoned".into()))?;
             if guard.shutting_down {
                 return Err(IngestError::ShuttingDown);
+            }
+            if let Some(cid) = conn_id {
+                if let Some(active) = guard.active_conns.get(node_id) {
+                    if active != cid {
+                        return Err(IngestError::SessionSuperseded);
+                    }
+                }
             }
 
             let progress = guard
@@ -292,7 +379,7 @@ impl IngestService {
                         return Ok(EnqueueOutcome::AlreadyAcked(acked));
                     }
                     if seq <= staged {
-                        // Already in pending queue: attach waiter without re-aggregating or early ACK.
+                        // Already pending or committing: attach waiter without re-aggregating or early ACK.
                         guard.duplicate_frames_skipped =
                             guard.duplicate_frames_skipped.saturating_add(1);
                         let (tx, rx) = oneshot::channel();
@@ -302,6 +389,14 @@ impl IngestService {
                             .find(|item| item.session == session_key && item.covers_seq(seq))
                         {
                             existing.waiters.push(tx);
+                            return Ok(EnqueueOutcome::PendingCommit(rx));
+                        }
+                        if let Some(inflight) = guard.in_flight.iter_mut().find(|item| {
+                            item.session == session_key
+                                && seq >= item.first_seq
+                                && seq <= item.last_seq
+                        }) {
+                            inflight.waiters.push(tx);
                             return Ok(EnqueueOutcome::PendingCommit(rx));
                         }
                         return Ok(EnqueueOutcome::AlreadyAcked(acked));
@@ -340,7 +435,13 @@ impl IngestService {
                         })
                         .cloned()
                         .collect();
-                    stage_realtime = Some((commit_id, valid_rt_samples));
+                    // Stage while holding `guard` so flush/rollback cannot race with this commit_id.
+                    rt_event = self.realtime.stage_samples_locked(
+                        node_id,
+                        &valid_rt_samples,
+                        commit_id,
+                        now,
+                    );
 
                     guard.pending.push(PendingItem {
                         commit_id,
@@ -371,6 +472,14 @@ impl IngestService {
                             item.session == session_key && item.covers_seq(gap.last_seq)
                         }) {
                             existing.waiters.push(tx);
+                            return Ok(EnqueueOutcome::PendingCommit(rx));
+                        }
+                        if let Some(inflight) = guard.in_flight.iter_mut().find(|item| {
+                            item.session == session_key
+                                && gap.last_seq >= item.first_seq
+                                && gap.last_seq <= item.last_seq
+                        }) {
+                            inflight.waiters.push(tx);
                             return Ok(EnqueueOutcome::PendingCommit(rx));
                         }
                         return Ok(EnqueueOutcome::AlreadyAcked(acked));
@@ -431,9 +540,8 @@ impl IngestService {
             }
         }
 
-        if let Some((commit_id, samples)) = stage_realtime {
-            self.realtime
-                .stage_samples(node_id, &samples, commit_id, now);
+        if let Some(ev) = rt_event {
+            self.realtime.publish_event(ev);
         }
         if should_notify {
             self.notify.notify_one();
@@ -512,6 +620,11 @@ impl IngestService {
     }
 
     async fn flush_pending_once(&self) -> Result<(), IngestError> {
+        let _flush_guard = self.flush_lock.lock().await;
+        self.flush_pending_once_locked().await
+    }
+
+    async fn flush_pending_once_locked(&self) -> Result<(), IngestError> {
         let items: Vec<PendingItem> = {
             let Ok(mut guard) = self.state.lock() else {
                 return Err(IngestError::StorageFailed("ingest lock poisoned".into()));
@@ -520,7 +633,27 @@ impl IngestService {
                 return Ok(());
             }
             guard.pending_bytes = 0;
-            std::mem::take(&mut guard.pending)
+            let taken = std::mem::take(&mut guard.pending);
+            guard.in_flight = taken
+                .iter()
+                .map(|item| {
+                    let (first_seq, last_seq) = match &item.payload {
+                        PendingPayload::Batch { seq, .. } => (*seq, *seq),
+                        PendingPayload::Gap {
+                            first_seq,
+                            last_seq,
+                            ..
+                        } => (*first_seq, *last_seq),
+                    };
+                    InFlightItem {
+                        session: item.session.clone(),
+                        first_seq,
+                        last_seq,
+                        waiters: Vec::new(),
+                    }
+                })
+                .collect();
+            taken
         };
 
         let now = (self.cfg.clock)();
@@ -616,7 +749,7 @@ impl IngestService {
                     pruned,
                     "committed ingest transaction"
                 );
-                if let Ok(mut guard) = self.state.lock() {
+                let inflight_taken = if let Ok(mut guard) = self.state.lock() {
                     for (sk, upd) in &sess_updates {
                         if let Some(p) = guard.sessions.get_mut(sk) {
                             p.acked_seq = p.acked_seq.max(upd.acked_seq);
@@ -629,13 +762,20 @@ impl IngestService {
                     guard.dropped_anomaly_samples =
                         guard.dropped_anomaly_samples.saturating_add(total_anomaly);
                     guard.last_write_error = None;
-                }
+                    std::mem::take(&mut guard.in_flight)
+                } else {
+                    Vec::new()
+                };
 
                 self.realtime.mark_committed(&commit_ids, &affected_nodes);
                 for (sk, upd) in &sess_updates {
                     let latest = latest_sample_by_node.get(&sk.node_id).copied();
-                    self.nodes
-                        .on_telemetry_committed(&sk.node_id, upd.acked_seq, latest);
+                    self.nodes.on_telemetry_committed(
+                        &sk.node_id,
+                        &sk.session_id,
+                        upd.acked_seq,
+                        latest,
+                    );
                 }
 
                 // Release cumulative ACKs ONLY after transaction commit succeeded.
@@ -645,6 +785,15 @@ impl IngestService {
                         .map(|u| u.acked_seq)
                         .unwrap_or(item.end_seq());
                     for w in item.waiters {
+                        let _ = w.send(Ok(acked));
+                    }
+                }
+                for inf in inflight_taken {
+                    let acked = sess_updates
+                        .get(&inf.session)
+                        .map(|u| u.acked_seq)
+                        .unwrap_or(inf.last_seq);
+                    for w in inf.waiters {
                         let _ = w.send(Ok(acked));
                     }
                 }
@@ -684,6 +833,9 @@ impl IngestService {
         if let Ok(mut guard) = self.state.lock() {
             guard.write_errors = guard.write_errors.saturating_add(1);
             guard.last_write_error = Some(reason.clone());
+            for inf in std::mem::take(&mut guard.in_flight) {
+                extra_waiters.extend(inf.waiters);
+            }
             for sk in &failed_sessions {
                 if let Some(p) = guard.sessions.get_mut(sk) {
                     p.staged_seq = p.acked_seq;

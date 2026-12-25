@@ -4,7 +4,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use thiserror::Error;
 
 use crate::ingest::aggregate::{BucketDelta, BucketKey};
@@ -101,6 +103,7 @@ impl Metric10sRow {
 pub struct HubDb {
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
+    read_conn: Arc<Mutex<Connection>>,
 }
 
 impl HubDb {
@@ -126,9 +129,19 @@ impl HubDb {
         ))?;
 
         apply_migrations(&conn)?;
+        // Separate read-only WAL connection so auth/status/query reads never block behind commits.
+        let read_conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        read_conn.execute_batch(
+            "PRAGMA query_only=ON;
+             PRAGMA busy_timeout=5000;",
+        )?;
         Ok(Self {
             path: path.to_path_buf(),
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: Arc::new(Mutex::new(read_conn)),
         })
     }
 
@@ -152,12 +165,23 @@ impl HubDb {
         Ok(f(&guard)?)
     }
 
+    pub fn with_read_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
+    ) -> Result<T, StorageError> {
+        let guard = self
+            .read_conn
+            .lock()
+            .map_err(|_| StorageError::LockPoisoned)?;
+        Ok(f(&guard)?)
+    }
+
     pub fn load_session_acked_seq(
         &self,
         node_id: &str,
         session_id: &[u8],
     ) -> Result<u64, StorageError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let seq: Option<i64> = conn
                 .query_row(
                     "SELECT acked_seq FROM ingest_sessions WHERE node_id = ?1 AND session_id = ?2",
@@ -177,7 +201,7 @@ impl HubDb {
         prune_before_ms: Option<i64>,
     ) -> Result<usize, StorageError> {
         self.with_conn(|conn| {
-            let tx = conn.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
             for (key, delta) in buckets {
                 upsert_bucket(&tx, key, delta)?;

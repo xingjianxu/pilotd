@@ -1,0 +1,763 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use http::header::{COOKIE, HOST, ORIGIN, RETRY_AFTER, SET_COOKIE};
+use http::{Request, StatusCode, Version};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use pilotd_agent::transport::AgentGrpcClient;
+use pilotd_hub::config::{AuthConfig, HubConfig, RuntimeConfig, ServerConfig, StorageConfig};
+use pilotd_hub::{load_tls_config, start_server};
+use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
+use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
+use pilotd_proto::v1::{AgentControl, FlowSnapshot, HelloReq, TelemetryFrame};
+use pilotd_proto::PROTOCOL_VERSION;
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyPair, SanType};
+use rusqlite::Connection;
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ProtocolVersion, RootCertStore};
+use serde_json::{json, Value};
+use tokio::net::{TcpStream, UnixStream};
+use tokio::sync::mpsc;
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Uri};
+use tonic::Code;
+use tower::service_fn;
+
+fn generate_test_certs(
+    dir: &Path,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    fs::create_dir_all(dir).unwrap();
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut ca_dn = DistinguishedName::new();
+    ca_dn.push(rcgen::DnType::CommonName, "pilotd-test-ca");
+    ca_params.distinguished_name = ca_dn;
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let mut srv_params =
+        CertificateParams::new(vec!["localhost".into(), "hub.pilotd.test".into()]).unwrap();
+    srv_params
+        .subject_alt_names
+        .push(SanType::IpAddress("127.0.0.1".parse().unwrap()));
+    let mut srv_dn = DistinguishedName::new();
+    srv_dn.push(rcgen::DnType::CommonName, "hub.pilotd.test");
+    srv_params.distinguished_name = srv_dn;
+    let srv_key = KeyPair::generate().unwrap();
+    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+    let mut bad_ca_params = CertificateParams::default();
+    bad_ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let bad_ca_key = KeyPair::generate().unwrap();
+    let bad_ca_cert = bad_ca_params.self_signed(&bad_ca_key).unwrap();
+
+    let ca_pem = dir.join("ca.pem");
+    let srv_pem = dir.join("server.pem");
+    let srv_key_pem = dir.join("server.key");
+    let bad_ca_pem = dir.join("bad-ca.pem");
+    fs::write(&ca_pem, ca_cert.pem()).unwrap();
+    fs::write(&srv_pem, srv_cert.pem()).unwrap();
+    fs::write(&srv_key_pem, srv_key.serialize_pem()).unwrap();
+    fs::write(&bad_ca_pem, bad_ca_cert.pem()).unwrap();
+    (ca_pem, srv_pem, srv_key_pem, bad_ca_pem)
+}
+
+fn tls_client_config(ca_pem: &Path, alpn: Vec<Vec<u8>>) -> Arc<ClientConfig> {
+    let bytes = fs::read(ca_pem).unwrap();
+    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut bytes.as_slice())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    for c in certs {
+        roots.add(c).unwrap();
+    }
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = alpn;
+    Arc::new(cfg)
+}
+
+async fn https_h1_request(
+    port: u16,
+    ca_pem: &Path,
+    method: &str,
+    path: &str,
+    headers: Vec<(&str, String)>,
+    body: Option<Value>,
+) -> (StatusCode, http::HeaderMap, String, Option<ProtocolVersion>) {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let connector = TlsConnector::from(tls_client_config(ca_pem, vec![b"http/1.1".to_vec()]));
+    let sni = ServerName::try_from("localhost").unwrap();
+    let tls = connector.connect(sni, tcp).await.unwrap();
+    let tls_ver = tls.get_ref().1.protocol_version();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(HOST, format!("127.0.0.1:{port}"));
+    for (k, v) in headers {
+        builder = builder.header(k, v);
+    }
+    let payload = if let Some(b) = body {
+        builder = builder.header("content-type", "application/json");
+        Bytes::from(serde_json::to_vec(&b).unwrap())
+    } else {
+        Bytes::new()
+    };
+    let req = builder.body(Full::new(payload)).unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let resp_body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        resp_headers,
+        String::from_utf8_lossy(&resp_body).into_owned(),
+        tls_ver,
+    )
+}
+
+async fn https_h2_get(
+    port: u16,
+    ca_pem: &Path,
+    path: &str,
+) -> (StatusCode, String, Version, Option<ProtocolVersion>) {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let connector = TlsConnector::from(tls_client_config(ca_pem, vec![b"h2".to_vec()]));
+    let sni = ServerName::try_from("localhost").unwrap();
+    let tls = connector.connect(sni, tcp).await.unwrap();
+    let tls_ver = tls.get_ref().1.protocol_version();
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+            .await
+            .unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("https://127.0.0.1:{port}{path}"))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = sender.send_request(req).await.unwrap();
+    let ver = resp.version();
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        String::from_utf8_lossy(&body).into_owned(),
+        ver,
+        tls_ver,
+    )
+}
+
+async fn connect_uds_channel(uds: &Path) -> Channel {
+    let path = uds.to_path_buf();
+    Endpoint::try_from("http://[::]:50051")
+        .unwrap()
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let p = path.clone();
+            async move {
+                let s = UnixStream::connect(p).await?;
+                Ok::<_, std::io::Error>(TokioIo::new(s))
+            }
+        }))
+        .await
+        .unwrap()
+}
+
+async fn connect_tls_channel(
+    port: u16,
+    ca_pem: &Path,
+    domain: &str,
+) -> Result<Channel, tonic::transport::Error> {
+    let pem = fs::read(ca_pem).unwrap();
+    let tls = ClientTlsConfig::new()
+        .ca_certificate(Certificate::from_pem(pem))
+        .domain_name(domain.to_string());
+    Endpoint::from_shared(format!("https://127.0.0.1:{port}"))
+        .unwrap()
+        .tls_config(tls)
+        .unwrap()
+        .connect()
+        .await
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("pilotd-hub-auth-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn missing_or_corrupt_tls_cert_fails_without_plaintext_fallback() {
+    let dir = temp_dir("bad-tls");
+    assert!(load_tls_config(&dir.join("missing.pem"), &dir.join("missing.key")).is_err());
+    let bad_cert = dir.join("bad.pem");
+    let bad_key = dir.join("bad.key");
+    fs::write(&bad_cert, b"not a pem").unwrap();
+    fs::write(&bad_key, b"not a key").unwrap();
+    assert!(load_tls_config(&bad_cert, &bad_key).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
+    let dir = temp_dir("full");
+    let certs = dir.join("certs");
+    let data = dir.join("data");
+    let run = dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    let uds = run.join("hub.sock");
+    let (ca_pem, srv_pem, srv_key, bad_ca_pem) = generate_test_certs(&certs);
+
+    let cfg = HubConfig {
+        server: ServerConfig {
+            listen: "0.0.0.0:0".into(),
+            uds_path: Some(uds.clone()),
+            uds_mode: "0660".into(),
+            tls_cert: srv_pem,
+            tls_key: srv_key,
+            http2_keepalive_secs: 20,
+            http2_keepalive_timeout_secs: 45,
+        },
+        storage: StorageConfig {
+            data_dir: data.clone(),
+            db_path: Some(data.join("pilotd.db")),
+            sqlite_synchronous: "NORMAL".into(),
+        },
+        auth: AuthConfig {
+            session_ttl_secs: 3600,
+            login_rate_limit_per_min: 3,
+            trusted_origins: vec!["https://trusted.pilotd.test".into()],
+        },
+        runtime: RuntimeConfig::default(),
+    };
+
+    let (handles, server_task) = start_server(cfg).await.unwrap();
+    let port = handles.listen_addr.port();
+    assert_eq!(
+        fs::metadata(&uds).unwrap().permissions().mode() & 0o777,
+        0o660
+    );
+
+    // 1. Single-port TLS 1.3 serves HTTP/1.1 & HTTP/2 & rejects unauthenticated session API.
+    let (st1, _, body1, tls1) =
+        https_h1_request(port, &ca_pem, "GET", "/healthz", vec![], None).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(tls1, Some(ProtocolVersion::TLSv1_3));
+    assert!(body1.contains("HTTP/1.1"));
+
+    let (st2, body2, ver2, tls2) = https_h2_get(port, &ca_pem, "/healthz").await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(ver2, Version::HTTP_2);
+    assert_eq!(tls2, Some(ProtocolVersion::TLSv1_3));
+    assert!(body2.contains("HTTP/2"));
+
+    let (st_unauth, _, _, _) =
+        https_h1_request(port, &ca_pem, "GET", "/api/v1/auth/session", vec![], None).await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    // 2. Wrong password hits 401 and rate limiter returns 429 + Retry-After after 3 failures.
+    for _ in 0..3 {
+        let (st, _, _, _) = https_h1_request(
+            port,
+            &ca_pem,
+            "POST",
+            "/api/v1/auth/login",
+            vec![],
+            Some(json!({ "password": "wrong" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let (st_429, hdrs_429, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/auth/login",
+        vec![],
+        Some(json!({ "password": "1" })),
+    )
+    .await;
+    assert_eq!(st_429, StatusCode::TOO_MANY_REQUESTS);
+    assert!(hdrs_429.contains_key(RETRY_AFTER));
+
+    // Clear bucket via isolated test helper? Better: use a second hub instance for login/WS/tokens cleanly.
+    let _ = handles.shutdown_tx.send(true);
+    let _ = server_task.await;
+
+    let cfg2 = HubConfig {
+        server: ServerConfig {
+            listen: "0.0.0.0:0".into(),
+            uds_path: Some(uds.clone()),
+            uds_mode: "0660".into(),
+            tls_cert: certs.join("server.pem"),
+            tls_key: certs.join("server.key"),
+            http2_keepalive_secs: 20,
+            http2_keepalive_timeout_secs: 45,
+        },
+        storage: StorageConfig {
+            data_dir: data.clone(),
+            db_path: Some(data.join("pilotd.db")),
+            sqlite_synchronous: "NORMAL".into(),
+        },
+        auth: AuthConfig {
+            session_ttl_secs: 3600,
+            login_rate_limit_per_min: 10,
+            trusted_origins: vec![],
+        },
+        runtime: RuntimeConfig::default(),
+    };
+    let (handles, server_task) = start_server(cfg2).await.unwrap();
+    let port = handles.listen_addr.port();
+
+    // 3. Login with fixed password "1", verify cookie flags and no password-change reminder.
+    let (st_ok, hdrs, login_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/auth/login",
+        vec![],
+        Some(json!({ "password": "1" })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK);
+    let set_cookie = hdrs.get(SET_COOKIE).unwrap().to_str().unwrap().to_string();
+    assert!(set_cookie.contains("pilotd_session="));
+    assert!(set_cookie.contains("HttpOnly"));
+    assert!(set_cookie.contains("Secure"));
+    assert!(set_cookie.contains("SameSite=Strict"));
+    assert!(set_cookie.contains("Path=/"));
+    assert!(!login_body.to_lowercase().contains("change_password"));
+    assert!(!login_body.to_lowercase().contains("must_change"));
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+    let login_json: Value = serde_json::from_str(&login_body).unwrap();
+    let csrf = login_json["csrf_token"].as_str().unwrap().to_string();
+
+    // 4. CSRF enforced on write ops.
+    let (st_no_csrf, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/tokens",
+        vec![(COOKIE.as_str(), cookie_pair.clone())],
+        Some(json!({ "node_id": "node-a", "label": "main" })),
+    )
+    .await;
+    assert_eq!(st_no_csrf, StatusCode::FORBIDDEN);
+
+    let (st_bad_csrf, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/tokens",
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", "wrong".into()),
+        ],
+        Some(json!({ "node_id": "node-a", "label": "main" })),
+    )
+    .await;
+    assert_eq!(st_bad_csrf, StatusCode::FORBIDDEN);
+
+    // 5. Issue tokens for node-a and node-b; inspect DB proving zero plaintext stored.
+    let (st_tok_a, _, tok_a_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/tokens",
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ],
+        Some(json!({ "node_id": "node-a", "label": "a-initial" })),
+    )
+    .await;
+    assert_eq!(st_tok_a, StatusCode::CREATED);
+    let tok_a_json: Value = serde_json::from_str(&tok_a_body).unwrap();
+    let tok_a_id = tok_a_json["token_id"].as_str().unwrap().to_string();
+    let tok_a_plain = tok_a_json["token"].as_str().unwrap().to_string();
+    assert!(tok_a_plain.starts_with("plt_"));
+
+    let (st_tok_b, _, tok_b_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/tokens",
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ],
+        Some(json!({ "node_id": "node-b", "label": "b-initial" })),
+    )
+    .await;
+    assert_eq!(st_tok_b, StatusCode::CREATED);
+    let tok_b_plain = serde_json::from_str::<Value>(&tok_b_body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st_list, _, list_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        "/api/v1/tokens",
+        vec![(COOKIE.as_str(), cookie_pair.clone())],
+        None,
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK);
+    assert!(!list_body.contains(&tok_a_plain));
+    assert!(!list_body.contains(&tok_b_plain));
+
+    let conn = Connection::open(data.join("pilotd.db")).unwrap();
+    let stored_blobs: Vec<Vec<u8>> = conn
+        .prepare("SELECT token_hash FROM node_tokens")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored_blobs.len(), 2);
+    for b in stored_blobs {
+        assert_eq!(b.len(), 32);
+        assert_ne!(b, tok_a_plain.as_bytes());
+    }
+
+    // 6. Multi-node gRPC over TLS 1.3 and UDS; wrong CA / wrong SNI / cross-node token rejected.
+    assert!(connect_tls_channel(port, &bad_ca_pem, "localhost")
+        .await
+        .is_err());
+    assert!(connect_tls_channel(port, &ca_pem, "wrong.example")
+        .await
+        .is_err());
+
+    let tls_ch = connect_tls_channel(port, &ca_pem, "hub.pilotd.test")
+        .await
+        .unwrap();
+    let uds_ch = connect_uds_channel(&uds).await;
+
+    // Cross-node token rejected on TLS
+    let mut bad_client = AgentGrpcClient::new(tls_ch.clone(), "node-b", Some(tok_a_plain.clone()));
+    let (_tx, rx) = mpsc::channel(2);
+    assert_eq!(
+        bad_client.open_control_stream(rx).await.unwrap_err().code(),
+        Code::Unauthenticated
+    );
+
+    // node-b succeeds on UDS
+    let mut client_b = AgentGrpcClient::new(uds_ch, "node-b", Some(tok_b_plain));
+    let (b_tx, b_rx) = mpsc::channel(4);
+    b_tx.send(AgentControl {
+        body: Some(AgentCtrlBody::Hello(HelloReq {
+            node_id: "node-b".into(),
+            session_id: vec![0xBB; 16],
+            protocol_version: PROTOCOL_VERSION,
+            ..Default::default()
+        })),
+    })
+    .await
+    .unwrap();
+    let mut b_in = client_b.open_control_stream(b_rx).await.unwrap();
+    assert!(matches!(
+        b_in.message().await.unwrap().unwrap().body,
+        Some(HubCtrlBody::HelloAck(_))
+    ));
+    drop(b_tx);
+
+    // node-a establishes ControlStream + TelemetryStream + FlowStream over TLS 1.3
+    let mut client_a = AgentGrpcClient::new(tls_ch.clone(), "node-a", Some(tok_a_plain.clone()));
+    let (a_ctrl_tx, a_ctrl_rx) = mpsc::channel(4);
+    a_ctrl_tx
+        .send(AgentControl {
+            body: Some(AgentCtrlBody::Hello(HelloReq {
+                node_id: "node-a".into(),
+                session_id: vec![0xAA; 16],
+                protocol_version: PROTOCOL_VERSION,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    let mut a_ctrl_in = client_a.open_control_stream(a_ctrl_rx).await.unwrap();
+    let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
+        Some(HubCtrlBody::HelloAck(a)) => a.conn_id,
+        other => panic!("expected HelloAck, got {other:?}"),
+    };
+    let (_a_tel_tx, a_tel_rx) = mpsc::channel::<TelemetryFrame>(4);
+    let mut a_tel_in = client_a
+        .open_telemetry_stream(&conn_id_a, a_tel_rx)
+        .await
+        .unwrap();
+    let (_a_flow_tx, a_flow_rx) = mpsc::channel::<FlowSnapshot>(4);
+    let mut a_flow_client = client_a.clone();
+    let cid_for_flow = conn_id_a.clone();
+    let a_flow_task = tokio::spawn(async move {
+        a_flow_client
+            .send_flow_stream(&cid_for_flow, a_flow_rx)
+            .await
+    });
+
+    // 7. Rotate node-a token: both old and new tokens authenticate during grace window.
+    let (st_rot, _, rot_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("/api/v1/tokens/{tok_a_id}/rotate"),
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ],
+        Some(json!({ "grace_ttl_secs": 120 })),
+    )
+    .await;
+    assert_eq!(st_rot, StatusCode::CREATED);
+    let tok_a_new = serde_json::from_str::<Value>(&rot_body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(handles
+        .tokens
+        .verify_agent_token("node-a", &tok_a_plain)
+        .is_some());
+    assert!(handles
+        .tokens
+        .verify_agent_token("node-a", &tok_a_new)
+        .is_some());
+
+    // 8. Revoke old node-a token -> closes active Control/Telemetry/Flow streams immediately & rejects new RPC.
+    let (st_rev, _, rev_body, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("/api/v1/tokens/{tok_a_id}/revoke"),
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st_rev, StatusCode::OK);
+    let rev_json: Value = serde_json::from_str(&rev_body).unwrap();
+    assert!(rev_json["closed_streams"].as_u64().unwrap() >= 3);
+
+    // Control stream receives ErrorNotice(TOKEN_REVOKED) or Unauthenticated
+    let ctrl_msg = tokio::time::timeout(Duration::from_secs(2), a_ctrl_in.message())
+        .await
+        .unwrap();
+    assert!(
+        ctrl_msg.is_err()
+            || matches!(ctrl_msg.unwrap(), Some(m) if matches!(m.body, Some(HubCtrlBody::Error(_))))
+    );
+    let tel_res = tokio::time::timeout(Duration::from_secs(2), a_tel_in.message())
+        .await
+        .unwrap();
+    assert_eq!(tel_res.unwrap_err().code(), Code::Unauthenticated);
+    let flow_res = tokio::time::timeout(Duration::from_secs(2), a_flow_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(flow_res.unwrap_err().code(), Code::Unauthenticated);
+
+    // New RPC with revoked token fails immediately
+    let (_r_tx, r_rx) = mpsc::channel(2);
+    assert_eq!(
+        client_a.open_control_stream(r_rx).await.unwrap_err().code(),
+        Code::Unauthenticated
+    );
+    drop(a_ctrl_tx);
+
+    // 9. WebSocket Origin enforcement + logout immediately closes WS.
+    let (st_bad_origin, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        "/api/v1/ws",
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            (ORIGIN.as_str(), "https://evil.example".into()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st_bad_origin, StatusCode::FORBIDDEN);
+
+    let ws_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let ws_tls = TlsConnector::from(tls_client_config(&ca_pem, vec![b"http/1.1".to_vec()]))
+        .connect(ServerName::try_from("localhost").unwrap(), ws_tcp)
+        .await
+        .unwrap();
+    let mut ws_req = format!("wss://127.0.0.1:{port}/api/v1/ws")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert(COOKIE, cookie_pair.parse().unwrap());
+    ws_req
+        .headers_mut()
+        .insert(ORIGIN, format!("https://127.0.0.1:{port}").parse().unwrap());
+    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tls)
+        .await
+        .unwrap();
+    ws_stream.send(WsMsg::Text("ping:42".into())).await.unwrap();
+    let reply = ws_stream.next().await.unwrap().unwrap();
+    assert_eq!(reply.into_text().unwrap(), "pong:42");
+
+    let (st_out, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/auth/logout",
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st_out, StatusCode::OK);
+
+    // WS closes immediately after logout
+    let after_logout = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+        .await
+        .unwrap();
+    assert!(matches!(
+        after_logout,
+        None | Some(Ok(WsMsg::Close(_))) | Some(Err(_))
+    ));
+
+    // Session cookie now invalid
+    let (st_gone, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        "/api/v1/auth/session",
+        vec![(COOKIE.as_str(), cookie_pair)],
+        None,
+    )
+    .await;
+    assert_eq!(st_gone, StatusCode::UNAUTHORIZED);
+
+    let _ = handles.shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn session_expiry_closes_active_websocket() {
+    let dir = temp_dir("expiry");
+    let certs = dir.join("certs");
+    let data = dir.join("data");
+    let (ca_pem, srv_pem, srv_key, _) = generate_test_certs(&certs);
+    let cfg = HubConfig {
+        server: ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            uds_path: None,
+            uds_mode: "0660".into(),
+            tls_cert: srv_pem,
+            tls_key: srv_key,
+            http2_keepalive_secs: 20,
+            http2_keepalive_timeout_secs: 45,
+        },
+        storage: StorageConfig {
+            data_dir: data.clone(),
+            db_path: Some(data.join("pilotd.db")),
+            sqlite_synchronous: "NORMAL".into(),
+        },
+        auth: AuthConfig {
+            session_ttl_secs: 1,
+            login_rate_limit_per_min: 10,
+            trusted_origins: vec![],
+        },
+        runtime: RuntimeConfig::default(),
+    };
+    let (handles, server_task) = start_server(cfg).await.unwrap();
+    let port = handles.listen_addr.port();
+
+    let (_, hdrs, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/auth/login",
+        vec![],
+        Some(json!({ "password": "1" })),
+    )
+    .await;
+    let cookie_pair = hdrs
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let ws_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let ws_tls = TlsConnector::from(tls_client_config(&ca_pem, vec![b"http/1.1".to_vec()]))
+        .connect(ServerName::try_from("localhost").unwrap(), ws_tcp)
+        .await
+        .unwrap();
+    let mut ws_req = format!("wss://127.0.0.1:{port}/api/v1/ws")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert(COOKIE, cookie_pair.parse().unwrap());
+    ws_req
+        .headers_mut()
+        .insert(ORIGIN, format!("https://127.0.0.1:{port}").parse().unwrap());
+    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tls)
+        .await
+        .unwrap();
+
+    let msg = tokio::time::timeout(Duration::from_secs(3), ws_stream.next())
+        .await
+        .unwrap();
+    assert!(matches!(
+        msg,
+        None | Some(Ok(WsMsg::Close(_))) | Some(Err(_))
+    ));
+
+    let (st, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        "/api/v1/auth/session",
+        vec![(COOKIE.as_str(), cookie_pair)],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let _ = handles.shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = fs::remove_dir_all(&dir);
+}

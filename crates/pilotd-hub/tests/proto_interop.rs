@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use pilotd_agent::transport::AgentGrpcClient;
+use pilotd_hub::auth::{StreamRegistry, TokenStore};
 use pilotd_hub::grpc::PilotdGrpcService;
+use pilotd_hub::storage::HubDb;
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::telemetry_frame::Body as TelBody;
@@ -16,25 +18,32 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
 use tonic::Code;
 
-async fn spawn_minimal_hub() -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_minimal_hub() -> (String, String, tokio::task::JoinHandle<()>) {
+    let tmp = std::env::temp_dir().join(format!("pilotd-interop-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let db = HubDb::open(&tmp, "NORMAL").unwrap();
+    let tokens = TokenStore::new(db, StreamRegistry::default());
+    let issued = tokens.issue("node-interop-1", "test", None).unwrap();
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let svc = PilotdGrpcService::default().into_server();
+    let svc = PilotdGrpcService::new(tokens).into_server();
     let handle = tokio::spawn(async move {
         let _ = Server::builder()
             .add_service(svc)
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await;
+        let _ = std::fs::remove_file(&tmp);
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    (format!("http://{addr}"), handle)
+    (format!("http://{addr}"), issued.token, handle)
 }
 
 #[tokio::test]
 async fn three_rpcs_binding_version_rejection_and_flow_ack_on_close() {
-    let (url, server) = spawn_minimal_hub().await;
+    let (url, token, server) = spawn_minimal_hub().await;
     let channel = Channel::from_shared(url).unwrap().connect().await.unwrap();
-    let mut client = AgentGrpcClient::new(channel, "node-interop-1", None);
+    let mut client = AgentGrpcClient::new(channel, "node-interop-1", Some(token));
 
     // 1. Reject unsupported protocol version on ControlStream with ErrorNotice.
     let (bad_tx, bad_rx) = mpsc::channel(4);

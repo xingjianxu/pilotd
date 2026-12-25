@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{
@@ -165,6 +166,7 @@ pub struct HubDb {
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
     read_conn: Arc<Mutex<Connection>>,
+    raw_retention_floor_ms: Arc<AtomicI64>,
 }
 
 impl HubDb {
@@ -193,6 +195,11 @@ impl HubDb {
                 conn = Connection::open(path)?;
             }
         }
+        apply_migration(
+            &conn,
+            "0008_metric_retention_progress",
+            include_str!("../../migrations/0008_metric_retention_progress.sql"),
+        )?;
 
         conn.execute_batch(&format!(
             "PRAGMA journal_mode=WAL;
@@ -211,11 +218,29 @@ impl HubDb {
             "PRAGMA query_only=ON;
              PRAGMA busy_timeout=5000;",
         )?;
+        let raw_retention_floor_ms = conn
+            .query_row(
+                "SELECT raw_floor_ms FROM metric_retention_progress WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(i64::MIN);
         Ok(Self {
             path: path.to_path_buf(),
             conn: Arc::new(Mutex::new(conn)),
             read_conn: Arc::new(Mutex::new(read_conn)),
+            raw_retention_floor_ms: Arc::new(AtomicI64::new(raw_retention_floor_ms)),
         })
+    }
+
+    pub(crate) fn raw_retention_floor(&self) -> i64 {
+        self.raw_retention_floor_ms.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn advance_raw_retention_floor(&self, floor_ms: i64) {
+        self.raw_retention_floor_ms
+            .fetch_max(floor_ms, Ordering::Relaxed);
     }
 
     pub fn path(&self) -> &Path {
@@ -882,20 +907,25 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
         ("0006_domain_hourly", MIGRATION_0006_DOMAIN_HOURLY),
     ];
     for (version, sql) in migrations {
-        let applied: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        apply_migration(conn, version, sql)?;
+    }
+    Ok(())
+}
+
+fn apply_migration(conn: &Connection, version: &str, sql: &str) -> Result<(), rusqlite::Error> {
+    let applied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        [version],
+        |row| row.get(0),
+    )?;
+    if !applied {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
             [version],
-            |row| row.get(0),
         )?;
-        if !applied {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version) VALUES (?1)",
-                [version],
-            )?;
-            tx.commit()?;
-        }
+        tx.commit()?;
     }
     Ok(())
 }

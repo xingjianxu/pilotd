@@ -54,6 +54,7 @@ export type { StorageCapacityDto } from "./StorageCapacityDto";
 export type { StorageCheckpointDto } from "./StorageCheckpointDto";
 export type { StorageFileSampleDto } from "./StorageFileSampleDto";
 export type { StorageObjectSizeDto } from "./StorageObjectSizeDto";
+export type { StorageRetentionDto } from "./StorageRetentionDto";
 export type { StorageSummaryDto } from "./StorageSummaryDto";
 export type { StorageTableSampleDto } from "./StorageTableSampleDto";
 export type { TcpStateCountDto } from "./TcpStateCountDto";

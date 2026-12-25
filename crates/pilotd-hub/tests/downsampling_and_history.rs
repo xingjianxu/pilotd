@@ -5,15 +5,16 @@ use std::sync::Arc;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
-use pilotd_hub::config::{AuthConfig, HubConfig, ServerConfig, StorageConfig};
+use pilotd_hub::config::{AuthConfig, HubConfig, ServerConfig, StorageConfig, DAY_MS, HOUR_MS};
 use pilotd_hub::ingest::aggregate::{
     aggregate_sample, BucketDelta, BucketKey, QUALITY_FLAG_COUNTER_RESET,
 };
 use pilotd_hub::start_server;
 use pilotd_hub::storage::rollup::{
     bucket_start_1h, bucket_start_5m, query_metric_history, query_tier_metrics,
-    run_retention_cleanup_once, run_rollup_once, MetricHistoryQuery, BUCKET_1H_MS, BUCKET_5M_MS,
-    RETENTION_10S_MS, RETENTION_1H_MS, RETENTION_5M_MS,
+    run_retention_cleanup_once, run_retention_cleanup_with_policy, run_rollup_once,
+    MetricHistoryQuery, BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_1H_MS,
+    RETENTION_5M_MS,
 };
 use pilotd_hub::storage::{HubDb, SessionCommitUpdate};
 use pilotd_proto::v1::metric_sample::Value;
@@ -409,6 +410,91 @@ fn rollup_mixed_intervals_late_correction_dirty_guard_and_retention() {
     assert!(rep_365d.deleted_1h > 0);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shorter_retention_keeps_complete_rollup_sources_across_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let db = HubDb::open(&path, "NORMAL").unwrap();
+    let now = 400 * DAY_MS + 60_000;
+    let short = StorageConfig {
+        retention_10s_hours: 1,
+        retention_5m_days: 2,
+        retention_1h_days: 3,
+        ..StorageConfig::default()
+    }
+    .history_retention()
+    .unwrap();
+    let old_hour = bucket_start_1h(now - 2 * DAY_MS) - HOUR_MS;
+    let cutoff_parent = bucket_start_5m(now - HOUR_MS);
+    let expiries = [
+        bucket_start_1h(now - 3 * DAY_MS),
+        bucket_start_1h(now - 4 * DAY_MS),
+    ];
+    db.with_conn(|conn| {
+        conn.execute("INSERT INTO metric_series VALUES (1, 'node', 'metric', '{}')", [])?;
+        for ts in [old_hour + BUCKET_5M_MS, cutoff_parent, cutoff_parent - 10_000] {
+            conn.execute(
+                "INSERT INTO metrics_10s (bucket_start_ms, series_id, unit, kind, delta_sum)
+                 VALUES (?1, 1, 1, 2, 10)", [ts],
+            )?;
+        }
+        conn.execute(
+            "INSERT INTO metrics_5m (bucket_start_ms, series_id, unit, kind, delta_sum)
+             VALUES (?1, 1, 1, 2, 20)", [old_hour],
+        )?;
+        for ts in expiries {
+            conn.execute("INSERT INTO metrics_1h (bucket_start_ms, series_id, unit, kind) VALUES (?1, 1, 1, 2)", [ts])?;
+        }
+        conn.execute(
+            "INSERT INTO rollup_dirty_buckets (tier, bucket_start_ms, series_id, marked_at_ms)
+             VALUES ('5m', ?1, 1, ?2)", [old_hour + BUCKET_5M_MS, now],
+        )?;
+        Ok(())
+    }).unwrap();
+
+    let first = run_retention_cleanup_with_policy(&db, now, 1, short).unwrap();
+    assert_eq!(
+        (first.deleted_10s, first.deleted_5m, first.deleted_1h),
+        (1, 0, 1)
+    );
+    let second = run_retention_cleanup_with_policy(&db, now, 1, short).unwrap();
+    assert_eq!(
+        (second.deleted_10s, second.deleted_5m, second.deleted_1h),
+        (0, 0, 1)
+    );
+    let done = run_rollup_once(&db, now, 10).unwrap();
+    assert_eq!((done.processed_5m, done.processed_1h), (1, 1));
+    let hourly = query_tier_metrics(
+        &db,
+        "1h",
+        "node",
+        "metric",
+        None,
+        old_hour,
+        old_hour + HOUR_MS,
+    )
+    .unwrap();
+    assert_eq!(hourly[0].delta_sum, 30);
+    let third = run_retention_cleanup_with_policy(&db, now + BUCKET_5M_MS, 10, short).unwrap();
+    assert_eq!(
+        (third.deleted_10s, third.deleted_5m, third.deleted_1h),
+        (2, 2, 0)
+    );
+    drop(db);
+
+    let reopened = HubDb::open(&path, "NORMAL").unwrap();
+    let persisted_floor = reopened
+        .with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT raw_floor_ms FROM metric_retention_progress",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(persisted_floor, cutoff_parent + BUCKET_5M_MS);
 }
 
 #[tokio::test]

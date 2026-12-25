@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
+pub const HOUR_MS: i64 = 3_600_000;
+pub const DAY_MS: i64 = 24 * HOUR_MS;
+const DEFAULT_RETENTION_10S_HOURS: u64 = 24;
+const DEFAULT_RETENTION_5M_DAYS: u64 = 30;
+const DEFAULT_RETENTION_1H_DAYS: u64 = 365;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config file {path}: {source}")]
@@ -97,16 +103,15 @@ impl Default for ServerConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
-    #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
-    #[serde(default)]
     pub db_path: Option<PathBuf>,
-    #[serde(default = "default_sync_mode")]
     pub sqlite_synchronous: String,
-    #[serde(default = "default_commit_interval_ms")]
     pub commit_interval_ms: u64,
+    pub retention_10s_hours: u64,
+    pub retention_5m_days: u64,
+    pub retention_1h_days: u64,
 }
 
 impl Default for StorageConfig {
@@ -116,7 +121,59 @@ impl Default for StorageConfig {
             db_path: None,
             sqlite_synchronous: default_sync_mode(),
             commit_interval_ms: default_commit_interval_ms(),
+            retention_10s_hours: DEFAULT_RETENTION_10S_HOURS,
+            retention_5m_days: DEFAULT_RETENTION_5M_DAYS,
+            retention_1h_days: DEFAULT_RETENTION_1H_DAYS,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryRetention {
+    pub raw_ms: i64,
+    pub five_min_ms: i64,
+    pub hourly_ms: i64,
+}
+
+impl HistoryRetention {
+    pub(crate) const DEFAULT: Self = Self {
+        raw_ms: DEFAULT_RETENTION_10S_HOURS as i64 * HOUR_MS,
+        five_min_ms: DEFAULT_RETENTION_5M_DAYS as i64 * DAY_MS,
+        hourly_ms: DEFAULT_RETENTION_1H_DAYS as i64 * DAY_MS,
+    };
+
+    pub(crate) fn late_window_ms(self) -> i64 {
+        self.raw_ms.min(DAY_MS)
+    }
+}
+
+impl StorageConfig {
+    pub fn history_retention(&self) -> Result<HistoryRetention, ConfigError> {
+        fn to_millis(field: &str, value: u64, unit_ms: i64) -> Result<i64, ConfigError> {
+            i64::try_from(value)
+                .ok()
+                .filter(|value| *value > 0)
+                .and_then(|value| value.checked_mul(unit_ms))
+                .ok_or_else(|| {
+                    ConfigError::Invalid(format!(
+                        "storage.{field} must be positive and fit in milliseconds"
+                    ))
+                })
+        }
+
+        let raw_ms = to_millis("retention_10s_hours", self.retention_10s_hours, HOUR_MS)?;
+        let five_min_ms = to_millis("retention_5m_days", self.retention_5m_days, DAY_MS)?;
+        let hourly_ms = to_millis("retention_1h_days", self.retention_1h_days, DAY_MS)?;
+        if !(raw_ms < five_min_ms && five_min_ms < hourly_ms) {
+            return Err(ConfigError::Invalid(
+                "storage retention periods must be strictly increasing (10s < 5m < 1h)".into(),
+            ));
+        }
+        Ok(HistoryRetention {
+            raw_ms,
+            five_min_ms,
+            hourly_ms,
+        })
     }
 }
 
@@ -271,6 +328,7 @@ impl HubConfig {
                 "storage.commit_interval_ms must be at most 10000".into(),
             ));
         }
+        self.storage.history_retention()?;
         match self.storage.sqlite_synchronous.as_str() {
             "NORMAL" | "FULL" => {}
             other => {
@@ -328,6 +386,55 @@ impl HubConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_retention_defaults_independently_and_rejects_invalid_windows() {
+        let server = "[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'\n";
+        let legacy: HubConfig = toml::from_str(server).unwrap();
+        legacy.validate(true).unwrap();
+        assert_eq!(
+            legacy.storage.history_retention().unwrap(),
+            HistoryRetention::DEFAULT
+        );
+
+        let partial: HubConfig =
+            toml::from_str(&format!("{server}[storage]\nretention_10s_hours = 48")).unwrap();
+        partial.validate(true).unwrap();
+        assert_eq!(
+            partial.storage.history_retention().unwrap().raw_ms,
+            48 * HOUR_MS
+        );
+        assert_eq!(
+            partial
+                .storage
+                .history_retention()
+                .unwrap()
+                .late_window_ms(),
+            DAY_MS
+        );
+        assert_eq!(partial.storage.retention_5m_days, 30);
+
+        for (setting, message) in [
+            ("retention_10s_hours = 0", "positive"),
+            (
+                "retention_10s_hours = 9223372036854775807",
+                "fit in milliseconds",
+            ),
+            ("retention_10s_hours = 720", "strictly increasing"),
+            ("retention_5m_days = 366", "strictly increasing"),
+        ] {
+            let cfg: HubConfig = toml::from_str(&format!("{server}[storage]\n{setting}")).unwrap();
+            assert!(cfg
+                .validate(true)
+                .unwrap_err()
+                .to_string()
+                .contains(message));
+        }
+        assert!(
+            toml::from_str::<HubConfig>(&format!("{server}[storage]\nretention_1h_days = -1"))
+                .is_err()
+        );
+    }
 
     #[test]
     fn rejects_empty_tls_paths() {

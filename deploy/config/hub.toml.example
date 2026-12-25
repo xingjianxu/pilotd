@@ -21,6 +21,9 @@ http2_keepalive_timeout_secs = 45
 data_dir = "/var/lib/pilotd/hub"
 db_path = "/var/lib/pilotd/hub/pilotd.db"
 sqlite_synchronous = "NORMAL"
+retention_10s_hours = 24
+retention_5m_days = 30
+retention_1h_days = 365
 
 [auth]
 session_ttl_secs = 28800

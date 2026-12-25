@@ -286,7 +286,7 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
     let tmp = TestDir::new("ingest");
     let db = HubDb::open(&tmp.path().join("hub.db"), "NORMAL").unwrap();
     let base_now = bucket_start_1h(1_760_000_000_000_i64) + 1_800_000;
-    let clock_val = Arc::new(AtomicI64::new(base_now));
+    let clock_val = Arc::new(AtomicI64::new(base_now + 2 * BUCKET_1H_MS));
     let clock_ref = clock_val.clone();
 
     let realtime = RealtimeStore::default();
@@ -298,6 +298,12 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
         nodes.clone(),
         IngestConfig {
             flush_interval_ms: 50,
+            retention: pilotd_hub::config::StorageConfig {
+                retention_10s_hours: 1,
+                ..Default::default()
+            }
+            .history_retention()
+            .unwrap(),
             lan_client_max_dims_per_node_hour: 2,
             clock: Arc::new(move || clock_ref.load(Ordering::SeqCst)),
             ..IngestConfig::default()
@@ -460,7 +466,7 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
     ingest.flush_now().await.unwrap();
     assert_eq!(rx3.await.unwrap().unwrap(), 3);
 
-    // Verify expired sample counter & acked_seq in SQLite match.
+    // All seven samples exceed trend retention. Six are still eligible for hourly processing.
     let (acked, expired): (i64, i64) = db
         .with_read_conn(|conn| {
             conn.query_row(
@@ -471,7 +477,7 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
         })
         .unwrap();
     assert_eq!(acked, 3);
-    assert_eq!(expired, 1);
+    assert_eq!(expired, 7);
 
     // Check ranking reconciliation against SQL.
     let rank = query_lan_client_ranking(

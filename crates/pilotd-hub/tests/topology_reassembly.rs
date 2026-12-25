@@ -116,6 +116,7 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
             db_path: Some(dir.join("data/pilotd.db")),
             sqlite_synchronous: "NORMAL".into(),
             commit_interval_ms: 50,
+            ..StorageConfig::default()
         },
         auth: AuthConfig::default(),
         ws: WsConfig::default(),

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
+use crate::config::HistoryRetention;
 use crate::ingest::aggregate::BucketDelta;
 use crate::storage::{
     is_legacy_cpu_series, map_metric_row, HubDb, Metric10sRow, StorageError, METRIC_VALUE_COLUMNS,
@@ -10,16 +11,16 @@ use crate::storage::{
 pub const BUCKET_5M_MS: i64 = 5 * 60 * 1_000;
 pub const BUCKET_1H_MS: i64 = 60 * 60 * 1_000;
 
-pub const RETENTION_10S_MS: i64 = 24 * 60 * 60 * 1_000;
-pub const RETENTION_5M_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
-pub const RETENTION_1H_MS: i64 = 365 * 24 * 60 * 60 * 1_000;
+pub const RETENTION_10S_MS: i64 = HistoryRetention::DEFAULT.raw_ms;
+pub const RETENTION_5M_MS: i64 = HistoryRetention::DEFAULT.five_min_ms;
+pub const RETENTION_1H_MS: i64 = HistoryRetention::DEFAULT.hourly_ms;
 
 pub fn bucket_start_5m(ts_ms: i64) -> i64 {
-    ts_ms.div_euclid(BUCKET_5M_MS) * BUCKET_5M_MS
+    ts_ms.div_euclid(BUCKET_5M_MS).saturating_mul(BUCKET_5M_MS)
 }
 
 pub fn bucket_start_1h(ts_ms: i64) -> i64 {
-    ts_ms.div_euclid(BUCKET_1H_MS) * BUCKET_1H_MS
+    ts_ms.div_euclid(BUCKET_1H_MS).saturating_mul(BUCKET_1H_MS)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -266,10 +267,20 @@ pub fn run_retention_cleanup_once(
     now_ms: i64,
     batch_limit: usize,
 ) -> Result<RetentionReport, StorageError> {
+    run_retention_cleanup_with_policy(db, now_ms, batch_limit, HistoryRetention::DEFAULT)
+}
+
+pub fn run_retention_cleanup_with_policy(
+    db: &HubDb,
+    now_ms: i64,
+    batch_limit: usize,
+    retention: HistoryRetention,
+) -> Result<RetentionReport, StorageError> {
     let limit = batch_limit.max(1) as i64;
-    let cutoff_10s = now_ms.saturating_sub(RETENTION_10S_MS);
-    let cutoff_5m = now_ms.saturating_sub(RETENTION_5M_MS);
-    let cutoff_1h = now_ms.saturating_sub(RETENTION_1H_MS);
+    // Keep the complete source of the parent bucket overlapping each expiry boundary.
+    let cutoff_10s = bucket_start_5m(now_ms.saturating_sub(retention.raw_ms));
+    let cutoff_5m = bucket_start_1h(now_ms.saturating_sub(retention.five_min_ms));
+    let cutoff_1h = now_ms.saturating_sub(retention.hourly_ms);
 
     db.with_conn(|conn| {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -303,7 +314,18 @@ pub fn run_retention_cleanup_once(
             crate::storage::lan_client_hourly::cleanup_lan_client_hourly_tx(&tx, now_ms, limit)?;
         let deleted_domain_hourly =
             crate::storage::domain_hourly::cleanup_domain_hourly_tx(&tx, now_ms, limit)?;
+        if deleted_10s > 0 {
+            tx.execute(
+                "INSERT INTO metric_retention_progress (id, raw_floor_ms) VALUES (1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET raw_floor_ms = excluded.raw_floor_ms
+                 WHERE excluded.raw_floor_ms > raw_floor_ms",
+                [cutoff_10s],
+            )?;
+        }
         tx.commit()?;
+        if deleted_10s > 0 {
+            db.advance_raw_retention_floor(cutoff_10s);
+        }
         Ok(RetentionReport {
             deleted_10s,
             deleted_5m,
@@ -324,8 +346,12 @@ fn cleanup_metric_rows_tx(
     let protect = if dependent_rollup.is_some() {
         "AND NOT EXISTS (
             SELECT 1 FROM rollup_dirty_buckets d
-            WHERE d.tier = ?3 AND d.series_id = m.series_id
-              AND d.bucket_start_ms = m.bucket_start_ms - ((m.bucket_start_ms % ?4 + ?4) % ?4)
+            WHERE d.series_id = m.series_id AND (
+                (d.tier = ?3 AND d.bucket_start_ms = m.bucket_start_ms - ((m.bucket_start_ms % ?4 + ?4) % ?4))
+                OR (?3 = '1h' AND d.tier = '5m'
+                   AND d.bucket_start_ms >= m.bucket_start_ms - ((m.bucket_start_ms % ?4 + ?4) % ?4)
+                   AND d.bucket_start_ms < m.bucket_start_ms - ((m.bucket_start_ms % ?4 + ?4) % ?4) + ?4)
+            )
         )"
     } else {
         ""

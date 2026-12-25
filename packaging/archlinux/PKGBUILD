@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -28,6 +28,13 @@ sha256sums=(
 
 prepare() {
   cd "${pkgbase}-${pkgver}"
+
+  cat deploy/config/agent.toml.example - > "$srcdir/agent.toml" <<'EOF'
+
+[collector]
+# Request every module at startup, subject to local policy and available data sources.
+enable_all_by_default = true
+EOF
 
   local host_triple
   host_triple="$(rustc -vV | sed -n 's/^host: //p')"
@@ -75,7 +82,7 @@ check() {
   "$bin_dir/pilotd-hub" --version-json > /dev/null
   "$bin_dir/pilotd-agent" --version-json > /dev/null
   "$bin_dir/pilotd-hub" --check-config --syntax-only --config deploy/config/hub.toml.example
-  "$bin_dir/pilotd-agent" --check-config --syntax-only --config deploy/config/agent.toml.example
+  "$bin_dir/pilotd-agent" --check-config --syntax-only --config "$srcdir/agent.toml"
 }
 
 package_pilotd-hub() {
@@ -110,11 +117,11 @@ package_pilotd-agent() {
 
   install -Dm0755 "$srcdir/target/release/pilotd-agent" "$pkgdir/usr/bin/pilotd-agent"
   install -dm0755 "$pkgdir/etc/pilotd"
-  install -Dm0644 deploy/config/agent.toml.example "$pkgdir/etc/pilotd/agent.toml"
+  install -Dm0644 "$srcdir/agent.toml" "$pkgdir/etc/pilotd/agent.toml"
   install -Dm0644 deploy/systemd/pilotd-agent.service "$pkgdir/usr/lib/systemd/system/pilotd-agent.service"
   install -Dm0644 "$srcdir/pilotd-agent.sysusers" "$pkgdir/usr/lib/sysusers.d/pilotd-agent.conf"
   install -Dm0644 "$srcdir/pilotd-agent.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/pilotd-agent.conf"
-  install -Dm0644 deploy/config/agent.toml.example "$pkgdir/usr/share/doc/pilotd-agent/agent.toml.example"
+  install -Dm0644 "$srcdir/agent.toml" "$pkgdir/usr/share/doc/pilotd-agent/agent.toml.example"
   install -Dm0644 deploy/systemd/pilotd-agent-router.conf.example \
     "$pkgdir/usr/share/doc/pilotd-agent/systemd/router.conf.example"
   install -Dm0644 deploy/systemd/pilotd-agent-router-ebpf.conf.example \

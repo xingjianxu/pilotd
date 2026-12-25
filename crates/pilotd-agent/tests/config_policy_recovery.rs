@@ -409,3 +409,85 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
     sched_tight.shutdown().await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn all_module_startup_defaults_respect_local_policy_and_saved_settings() {
+    let collectors = || -> Vec<Box<dyn Collector>> {
+        [
+            "sys",
+            "net_if",
+            "conntrack",
+            "probe",
+            "ebpf_net",
+            "lan_clients",
+            "domain_attr",
+        ]
+        .into_iter()
+        .map(|module_id| {
+            Box::new(DummyCollector {
+                module_id,
+                min_interval_ms: 1_000,
+                supports_details: module_id == "conntrack",
+            }) as Box<dyn Collector>
+        })
+        .collect()
+    };
+    let startup = SchedulerConfig {
+        enable_all_by_default: true,
+        ..SchedulerConfig::default()
+    };
+    let (sched, _rx) =
+        CollectorScheduler::start(collectors(), dummy_sources(), startup.clone(), None);
+    let modules = sched.effective_modules();
+    assert_eq!(modules.len(), 7);
+    for module in modules {
+        assert_eq!(
+            module.enabled,
+            matches!(module.module_id.as_str(), "sys" | "net_if" | "conntrack"),
+            "{} must respect local policy",
+            module.module_id
+        );
+        assert!(!module.details_allowed);
+    }
+    sched.shutdown().await;
+
+    let authorized = SchedulerConfig {
+        policy: PolicyConfig {
+            allow_ebpf_tc: true,
+            allow_domain_tracking: true,
+            probe_targets: vec!["tcp://127.0.0.1:8443".into()],
+            ..PolicyConfig::default()
+        },
+        ..startup
+    };
+    let (sched, _rx) =
+        CollectorScheduler::start(collectors(), dummy_sources(), authorized.clone(), None);
+    assert!(sched
+        .effective_modules()
+        .iter()
+        .all(|module| module.enabled));
+    sched.shutdown().await;
+
+    let snapshot = EffectiveConfigSnapshot {
+        version: 1,
+        modules: HashMap::from([(
+            "probe".into(),
+            ModuleSnapshotConfig {
+                enabled: false,
+                interval_ms: 15_000,
+                topology_every_n: 10,
+                details_allowed: false,
+                probe_targets: Vec::new(),
+            },
+        )]),
+        last_ack_status: "applied".into(),
+        last_ack_reason: String::new(),
+    };
+    let (sched, _rx) =
+        CollectorScheduler::start(collectors(), dummy_sources(), authorized, Some(&snapshot));
+    assert_eq!(sched.config_version(), snapshot.version);
+    for module in sched.effective_modules() {
+        assert_eq!(module.enabled, module.module_id != "probe");
+    }
+    sched.shutdown().await;
+}

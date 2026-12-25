@@ -17,7 +17,7 @@ STAGE_DIR="$PILOTD_BUILD_DIR/pacman/stage"
 PACMAN_CACHE_DIR="${PILOTD_PACMAN_CACHE_DIR:-$PILOTD_CACHE_DIR/pacman}"
 REF="HEAD"
 PKGVER=""
-PKGREL="1"
+PKGREL=""
 SOURCE_ONLY=0
 NO_CHECK=0
 SYNCDEPS=0
@@ -85,7 +85,7 @@ Options:
   --stage-dir <dir>      Isolated staging directory for tarball and PKGBUILD
   --ref <git-ref>        Git ref to archive (default: HEAD)
   --pkgver <ver>         Override pkgver (default: Cargo.toml workspace version)
-  --pkgrel <rel>         Override pkgrel (default: 1)
+  --pkgrel <rel>         Override pkgrel (default: packaging/archlinux/PKGBUILD)
   --source-only          Generate staged source archive, PKGBUILD, and real checksums only
   --no-check             Pass --nocheck to makepkg
   --syncdeps             Pass --syncdeps to native makepkg (ignored in container mode)
@@ -114,6 +114,9 @@ fi
 if [[ ! "$PKGVER" =~ ^[A-Za-z0-9._]+$ ]]; then
   echo "error: invalid Arch pkgver: $PKGVER" >&2
   exit 1
+fi
+if [[ -z "$PKGREL" ]]; then
+  PKGREL="$(sed -n 's/^pkgrel=//p' "$PKG_DIR/PKGBUILD")"
 fi
 if [[ ! "$PKGREL" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   echo "error: invalid Arch pkgrel: $PKGREL" >&2

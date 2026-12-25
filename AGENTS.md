@@ -20,13 +20,13 @@
 3. **开发与测试。** 先明确操作主体、实际入口、预期结果及相关失败场景。按任务卡实施，运行仓库已有的构建和检查，从实际入口验证。写数据、并发、故障注入和恢复测试使用独立资源，共享开发环境只做只读核验。记录实测版本、命令、结果和未覆盖项。
 4. **提交、推送与创建 PR。** 按 `git-commit` 仅提交本任务改动，推送任务分支，向核实过的目标分支创建 PR 或更新已有 PR。PR 正文用普通编号关联原 Issue，写明改动、实测 head、base 和验证证据。禁止用 `Closes`、`Fixes` 等关键字提前关单。
 5. **自动合并 PR。** 处理失败的检查，提交并推送修复。head 或 base 变化后，复核差异并重跑受影响的检查。确认远端 head 和目标分支基线与实测版本一致，必需检查通过后，必须按仓库允许的方式自动合并。需要合并队列时入队并等待实际合并。回读 PR，确认状态为 `MERGED` 并记录目标分支上的实际合并提交。
-6. **部署与验收。** 在实际合并版本上重新验证任务卡。影响运行行为的改动必须自动部署到开发环境并验收。纯文档等不影响运行行为的改动跳过部署，仍须核对合并结果。
+6. **部署、打包与验收。** 在实际合并版本上重新验证任务卡。影响运行行为的改动必须自动部署到开发环境并验收。纯文档等不影响运行行为的改动跳过部署，仍须核对合并结果。**每次完成任务后，都必须在已合并的目标分支提交上运行 `./scripts/build-pacman.sh` 本地编译打包 Arch Linux 安装包，产物输出至 `/data/pilotd/dev/packages/archlinux/`，并核对 `SHA256SUMS` 与 `manifest.json` 中的 `git_sha`。**
 
 ## 任务完成与强制清理
 
 整卡验收通过后，必须按以下顺序完成关单和清理。
 
-1. **回写并关闭 Issue。** 将需保留的验收证据脱敏后上传至原 Issue 或关联 PR。在原 Issue 评论中列出 PR 链接、实际合并及运行版本（如适用）、验收结果、证据和未覆盖项。关闭原 Issue，回读确认评论已发布且状态为 `CLOSED`。
+1. **回写并关闭 Issue。** 将需保留的验收证据脱敏后上传至原 Issue 或关联 PR。在原 Issue 评论中列出 PR 链接、实际合并及运行版本（如适用）、Arch 安装包版本与 `manifest.json` 路径/校验信息、验收结果、证据和未覆盖项。关闭原 Issue，回读确认评论已发布且状态为 `CLOSED`。
 2. **核实清理范围。** 确认测试已结束，对照已合并 PR 的最终 head、合并方式和剩余差异，核实本地及远程分支均无未交付改动。检查 Worktree 中未提交、未跟踪和忽略的文件。保留归属不明或仍需交接的资源，禁止删除默认分支、受保护分支或其他任务的资源。
 3. **删除远程任务分支。** 核对远端仓库、分支名及最新提交后删除本任务的远程分支。若 GitHub 已自动删除，核实远端分支已不存在即可。
 4. **清理本地资源。** 先移除本任务的 Worktree，再删除本地任务分支，最后清理本任务的临时数据。不得清空共享缓存或开发环境。
@@ -44,6 +44,7 @@
 | `cache/` | 按工具分开的项目依赖和构建缓存 |
 | `tmp/` | 按需创建隔离的临时子目录，存放构建产物、测试实例及数据、工具中间文件、日志和临时报告 |
 | `runtime/` | 共享开发环境，按 `bin/`、`etc/`、`data/`、`run/`、`logs/` 分开存放程序、配置、持久数据、运行文件和日志 |
+| `packages/archlinux/` | 本地构建产出的最新 Arch Linux `pacman` 安装包（`pilotd-hub`、`pilotd-agent`、`SHA256SUMS`、`manifest.json`），仅保留当前版本 |
 
 运行工具前设置 `TMPDIR`、`CARGO_TARGET_DIR` 和相应的缓存、输出路径，确保过程文件不散落到主检出、系统临时目录或用户主目录。可在隔离临时子目录内使用 `build/` 存放构建产物，其中 `build/web/` 供 Hub 构建内嵌前端资源。测试实例和临时报告可分别放在该隔离目录的 `test/` 和 `reports/` 下。凭据由环境注入或从受限文件读取，不写入仓库、日志、Issue 或 PR。
 
@@ -57,6 +58,7 @@
   - 可选 eBPF 独立构建（需 nightly、`rust-src` 与 `bpf-linker`）：`./scripts/build-ebpf.sh`。
   - 标准检查（元数据锁校验、`rustfmt`、`clippy -D warnings`、单元/集成测试、`deploy/` 模板与配置校验、工作树卫生检查）：`./scripts/check.sh`。
   - 跨组件端到端测试：`./scripts/test-e2e.sh`。
+  - Arch Linux 安装包构建（宿主机无 `makepkg` 时自动回退 `podman`/`docker` 容器构建，默认输出至 `/data/pilotd/dev/packages/archlinux/` 并仅保留当前版本）：`./scripts/build-pacman.sh`（可选 `--out-dir <dir>`、`--ref <git-ref>`、`--source-only`、`--container`、`--keep-old`）。
   - 开发环境串行部署（含 `deploy.lock` 互斥、防回退检查、预检、原子替换、失败自动回滚及清理旧二进制）：`./scripts/deploy-dev.sh`（隔离测试可加 `--runtime-dir <dir>`，确需覆盖非后代提交加 `--allow-replace`）。
   - 独立启停、运行版本与健康查询：`./scripts/dev-ctl.sh {start|stop|restart} [hub|agent|all]`、`./scripts/dev-ctl.sh status`、`./scripts/dev-ctl.sh version`、`./scripts/dev-ctl.sh health`。
   - 部署失败恢复：脚本自动回滚并保留 `etc/`、`data/`、证书与 Token；若进程异常退出，可检查 `/data/pilotd/dev/runtime/logs/{hub,agent}.log`，确认问题后重新执行 `./scripts/dev-ctl.sh restart all` 或重新运行 `./scripts/deploy-dev.sh`。

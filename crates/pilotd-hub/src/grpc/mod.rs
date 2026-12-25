@@ -1,24 +1,23 @@
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer};
-use pilotd_proto::v1::telemetry_frame::Body as TelBody;
 use pilotd_proto::v1::{
     AgentControl, ControlPong, ErrorCode, ErrorNotice, FlowSnapshot, FlowStreamAck, HelloAck,
     HubControl, MetricAck, TelemetryFrame,
 };
 use pilotd_proto::validate::{
-    validate_flow_snapshot, validate_hello_req, validate_stream_binding, validate_telemetry_frame,
-    ProtocolError,
+    validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
 };
 use pilotd_proto::{
     MAX_SUPPORTED_PROTOCOL_VERSION, META_AUTHORIZATION, META_NODE_ID,
     MIN_SUPPORTED_PROTOCOL_VERSION, PROTOCOL_VERSION,
 };
 use prost::Message;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +26,9 @@ use tonic::{Request, Response, Status, Streaming};
 use tracing::info;
 
 use crate::auth::{StreamRegistry, TokenStore, VerifiedToken};
+use crate::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
+use crate::node::NodeRegistry;
+use crate::realtime::RealtimeStore;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -63,8 +65,21 @@ fn authenticate_rpc(tokens: &TokenStore, metadata: &MetadataMap) -> Result<Verif
         .ok_or_else(|| Status::unauthenticated("invalid or revoked node token"))
 }
 
+fn map_ingest_err(err: IngestError) -> Status {
+    match err {
+        IngestError::InvalidFrame(m) => Status::invalid_argument(m),
+        IngestError::ResyncRequired { .. } => Status::failed_precondition(err.to_string()),
+        IngestError::PendingBudgetExceeded { .. } => Status::resource_exhausted(err.to_string()),
+        IngestError::StorageFailed(m) => Status::unavailable(m),
+        IngestError::ShuttingDown => Status::unavailable("hub shutting down"),
+    }
+}
+
 struct ControlStreamGuard {
     streams: StreamRegistry,
+    nodes: NodeRegistry,
+    realtime: RealtimeStore,
+    node_id: String,
     token_id: String,
     conn_id: Option<String>,
     cancel: CancellationToken,
@@ -74,6 +89,8 @@ impl Drop for ControlStreamGuard {
     fn drop(&mut self) {
         if let Some(cid) = self.conn_id.take() {
             self.streams.remove_control(&self.token_id, &cid);
+            self.nodes.on_disconnect(&self.node_id, &cid);
+            self.realtime.notify_node_status(&self.node_id, false);
         } else {
             self.streams
                 .release_stream(&self.token_id, None, &self.cancel);
@@ -109,11 +126,41 @@ fn revoked_notice() -> HubControl {
 #[derive(Clone)]
 pub struct PilotdGrpcService {
     tokens: TokenStore,
+    ingest: IngestService,
+    realtime: RealtimeStore,
+    nodes: NodeRegistry,
 }
 
 impl PilotdGrpcService {
     pub fn new(tokens: TokenStore) -> Self {
-        Self { tokens }
+        let realtime = RealtimeStore::default();
+        let nodes = NodeRegistry::default();
+        let cfg = IngestConfig {
+            flush_interval_ms: 50,
+            ..IngestConfig::default()
+        };
+        let ingest =
+            IngestService::start(tokens.db().clone(), realtime.clone(), nodes.clone(), cfg);
+        Self {
+            tokens,
+            ingest,
+            realtime,
+            nodes,
+        }
+    }
+
+    pub fn with_services(
+        tokens: TokenStore,
+        ingest: IngestService,
+        realtime: RealtimeStore,
+        nodes: NodeRegistry,
+    ) -> Self {
+        Self {
+            tokens,
+            ingest,
+            realtime,
+            nodes,
+        }
     }
 
     pub fn into_server(self) -> PilotdServiceServer<Self> {
@@ -144,12 +191,18 @@ impl PilotdService for PilotdGrpcService {
         }
 
         let tokens = self.tokens.clone();
+        let ingest = self.ingest.clone();
+        let nodes = self.nodes.clone();
+        let realtime = self.realtime.clone();
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(32);
 
         tokio::spawn(async move {
             let mut guard = ControlStreamGuard {
                 streams,
+                nodes: nodes.clone(),
+                realtime: realtime.clone(),
+                node_id: auth_node_id.clone(),
                 token_id,
                 conn_id: None,
                 cancel,
@@ -223,17 +276,37 @@ impl PilotdService for PilotdGrpcService {
                                 break;
                             }
                         }
+                        let acked_seq =
+                            match ingest.session_acked_seq(&auth_node_id, &hello.session_id) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    let _ = tx
+                                        .send(Err(Status::unavailable(format!(
+                                            "failed to load session progress: {e}"
+                                        ))))
+                                        .await;
+                                    break;
+                                }
+                            };
                         let conn_id = guard.streams.bind_control_conn(
                             &guard.token_id,
                             &auth_node_id,
                             guard.cancel.clone(),
                         );
-                        info!(node_id = %auth_node_id, token_id = %guard.token_id, conn_id = %conn_id, "control stream established");
+                        nodes.on_hello(&hello, &conn_id, acked_seq);
+                        realtime.notify_node_status(&auth_node_id, true);
+                        info!(
+                            node_id = %auth_node_id,
+                            token_id = %guard.token_id,
+                            conn_id = %conn_id,
+                            acked_seq,
+                            "control stream established"
+                        );
                         guard.conn_id = Some(conn_id.clone());
                         let ack = HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
                                 conn_id,
-                                acked_seq: 0,
+                                acked_seq,
                                 negotiated_in_flight_batches: hello
                                     .max_in_flight_batches
                                     .clamp(1, 32),
@@ -269,9 +342,18 @@ impl PilotdService for PilotdGrpcService {
                             break;
                         }
                     }
-                    Some(AgentCtrlBody::ConfigAck(_))
-                    | Some(AgentCtrlBody::StatusReport(_))
-                    | Some(AgentCtrlBody::LeaseAck(_)) => {
+                    Some(AgentCtrlBody::StatusReport(report)) => {
+                        if guard.conn_id.is_none() {
+                            let _ = tx
+                                .send(Err(Status::failed_precondition(
+                                    "HelloReq required before control messages",
+                                )))
+                                .await;
+                            break;
+                        }
+                        nodes.on_status_report(&auth_node_id, &report);
+                    }
+                    Some(AgentCtrlBody::ConfigAck(_)) | Some(AgentCtrlBody::LeaseAck(_)) => {
                         if guard.conn_id.is_none() {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(
@@ -310,51 +392,96 @@ impl PilotdService for PilotdGrpcService {
                 Status::unauthenticated("x-conn-id is not active for authenticated node/token")
             })?;
 
+        let ingest = self.ingest.clone();
+        let node_id = verified.node_id;
         let mut inbound = request.into_inner();
-        let (tx, rx) = mpsc::channel(32);
+        let (tx, rx) = mpsc::channel(64);
         let guard = DataStreamGuard {
             streams,
             token_id: verified.token_id,
             conn_id: binding.conn_id,
             cancel,
         };
+
         tokio::spawn(async move {
             let _guard = guard;
-            let mut acked_seq = 0u64;
+            let mut active_wait: Option<(Vec<u8>, oneshot::Receiver<Result<u64, IngestError>>)> =
+                None;
+            let mut queued_waits: VecDeque<(Vec<u8>, oneshot::Receiver<Result<u64, IngestError>>)> =
+                VecDeque::new();
+            let mut inbound_eof = false;
+
             loop {
-                let maybe_item = tokio::select! {
+                if active_wait.is_none() {
+                    active_wait = queued_waits.pop_front();
+                }
+                if inbound_eof && active_wait.is_none() {
+                    break;
+                }
+
+                tokio::select! {
                     biased;
                     _ = _guard.cancel.cancelled() => {
                         let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
                         break;
                     }
-                    item = inbound.next() => item,
-                };
-                let Some(item) = maybe_item else {
-                    break;
-                };
-                let frame = match item {
-                    Ok(f) => f,
-                    Err(_) => break,
-                };
-                if let Err(err) = validate_telemetry_frame(&frame) {
-                    let _ = tx.send(Err(err.into_status())).await;
-                    break;
-                }
-                let next_seq = match frame.body {
-                    Some(TelBody::Batch(b)) => b.seq,
-                    Some(TelBody::Gap(g)) => g.last_seq,
-                    None => break,
-                };
-                if next_seq > acked_seq {
-                    acked_seq = next_seq;
-                }
-                let ack = MetricAck {
-                    session_id: frame.session_id,
-                    acked_seq,
-                };
-                if tx.send(Ok(ack)).await.is_err() {
-                    break;
+                    res = async {
+                        let (_, rx_ack) = active_wait.as_mut().expect("checked is_some");
+                        rx_ack.await
+                    }, if active_wait.is_some() => {
+                        let (session_id, _) = active_wait.take().unwrap();
+                        match res {
+                            Ok(Ok(acked_seq)) => {
+                                let ack = MetricAck {
+                                    session_id,
+                                    acked_seq,
+                                };
+                                if tx.send(Ok(ack)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                let _ = tx.send(Err(map_ingest_err(err))).await;
+                                break;
+                            }
+                            Err(_) => {
+                                let _ = tx.send(Err(Status::unavailable("ingest commit cancelled"))).await;
+                                break;
+                            }
+                        }
+                    }
+                    item = inbound.next(), if !inbound_eof => {
+                        let Some(item) = item else {
+                            inbound_eof = true;
+                            ingest.trigger_flush();
+                            continue;
+                        };
+                        let frame = match item {
+                            Ok(f) => f,
+                            Err(_) => break,
+                        };
+                        let session_id = frame.session_id.clone();
+                        match ingest.enqueue_frame(&node_id, frame) {
+                            Ok(EnqueueOutcome::AlreadyAcked(acked_seq)) => {
+                                if active_wait.is_none() && queued_waits.is_empty() {
+                                    if tx.send(Ok(MetricAck { session_id, acked_seq })).await.is_err() {
+                                        break;
+                                    }
+                                } else {
+                                    let (imm_tx, imm_rx) = oneshot::channel();
+                                    let _ = imm_tx.send(Ok(acked_seq));
+                                    queued_waits.push_back((session_id, imm_rx));
+                                }
+                            }
+                            Ok(EnqueueOutcome::PendingCommit(ack_rx)) => {
+                                queued_waits.push_back((session_id, ack_rx));
+                            }
+                            Err(err) => {
+                                let _ = tx.send(Err(map_ingest_err(err))).await;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -402,6 +529,8 @@ impl PilotdService for PilotdGrpcService {
             validate_flow_snapshot(&snap).map_err(|e| e.into_status())?;
             count += 1;
             bytes += snap.encoded_len() as u64;
+            // Strictly in-memory latest snapshot replacement; never persisted to SQLite.
+            self.realtime.update_flow_snapshot(&verified.node_id, snap);
         }
         Ok(Response::new(FlowStreamAck {
             received_snapshots: count,

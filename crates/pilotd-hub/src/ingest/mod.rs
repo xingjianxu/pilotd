@@ -1,1 +1,721 @@
-// Telemetry ingestion, deduplication, gap handling, and ACK coordination are implemented in Issue #11 and #14.
+pub mod aggregate;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use pilotd_proto::v1::telemetry_frame::Body as TelBody;
+use pilotd_proto::v1::{DataQuality, MetricSample, TelemetryFrame};
+use pilotd_proto::validate::validate_telemetry_frame;
+use prost::Message;
+use serde::Serialize;
+use thiserror::Error;
+use tokio::sync::{oneshot, Notify};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use crate::ingest::aggregate::{aggregate_sample, BucketDelta, BucketKey};
+use crate::node::NodeRegistry;
+use crate::realtime::RealtimeStore;
+use crate::storage::{GapRecord, HubDb, SessionCommitUpdate, StorageError};
+
+pub const DEFAULT_RETENTION_MS: i64 = 24 * 3600 * 1000;
+pub const DEFAULT_MAX_FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Debug, Error, Clone)]
+pub enum IngestError {
+    #[error("invalid telemetry frame: {0}")]
+    InvalidFrame(String),
+    #[error("resync required: expected seq {expected}, got {got}")]
+    ResyncRequired { expected: u64, got: u64 },
+    #[error("pending write budget exceeded (pending_batches={pending_batches}, pending_bytes={pending_bytes})")]
+    PendingBudgetExceeded {
+        pending_batches: usize,
+        pending_bytes: usize,
+    },
+    #[error("storage commit failed: {0}")]
+    StorageFailed(String),
+    #[error("ingest service shutting down")]
+    ShuttingDown,
+}
+
+#[derive(Clone)]
+pub struct IngestConfig {
+    pub flush_interval_ms: u64,
+    pub early_flush_batches: usize,
+    pub early_flush_bytes: usize,
+    pub max_pending_batches: usize,
+    pub max_pending_bytes: usize,
+    pub retention_ms: i64,
+    pub max_future_skew_ms: i64,
+    pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl Default for IngestConfig {
+    fn default() -> Self {
+        Self {
+            flush_interval_ms: 1_000,
+            early_flush_batches: 24,
+            early_flush_bytes: 768 * 1024,
+            max_pending_batches: 256,
+            max_pending_bytes: 8 * 1024 * 1024,
+            retention_ms: DEFAULT_RETENTION_MS,
+            max_future_skew_ms: DEFAULT_MAX_FUTURE_SKEW_MS,
+            clock: Arc::new(system_now_ms),
+        }
+    }
+}
+
+fn system_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IngestHealthSnapshot {
+    pub storage_ok: bool,
+    pub pending_batches: usize,
+    pub pending_bytes: usize,
+    pub committed_batches: u64,
+    pub committed_gaps: u64,
+    pub duplicate_frames_skipped: u64,
+    pub budget_rejections: u64,
+    pub write_errors: u64,
+    pub dropped_expired_samples: u64,
+    pub dropped_anomaly_samples: u64,
+    pub last_write_error: Option<String>,
+}
+
+pub enum EnqueueOutcome {
+    AlreadyAcked(u64),
+    PendingCommit(oneshot::Receiver<Result<u64, IngestError>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SessionKey {
+    node_id: String,
+    session_id: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct SessionProgress {
+    acked_seq: u64,
+    staged_seq: u64,
+}
+
+enum PendingPayload {
+    Batch {
+        seq: u64,
+        samples: Vec<MetricSample>,
+    },
+    Gap {
+        first_seq: u64,
+        last_seq: u64,
+        reason: String,
+    },
+}
+
+struct PendingItem {
+    commit_id: u64,
+    session: SessionKey,
+    encoded_bytes: usize,
+    payload: PendingPayload,
+    waiters: Vec<oneshot::Sender<Result<u64, IngestError>>>,
+}
+
+impl PendingItem {
+    fn covers_seq(&self, seq: u64) -> bool {
+        match &self.payload {
+            PendingPayload::Batch { seq: s, .. } => *s == seq,
+            PendingPayload::Gap {
+                first_seq,
+                last_seq,
+                ..
+            } => seq >= *first_seq && seq <= *last_seq,
+        }
+    }
+
+    fn end_seq(&self) -> u64 {
+        match &self.payload {
+            PendingPayload::Batch { seq, .. } => *seq,
+            PendingPayload::Gap { last_seq, .. } => *last_seq,
+        }
+    }
+}
+
+struct IngestState {
+    next_commit_id: u64,
+    sessions: HashMap<SessionKey, SessionProgress>,
+    pending: Vec<PendingItem>,
+    pending_bytes: usize,
+    committed_batches: u64,
+    committed_gaps: u64,
+    duplicate_frames_skipped: u64,
+    budget_rejections: u64,
+    write_errors: u64,
+    dropped_expired_samples: u64,
+    dropped_anomaly_samples: u64,
+    last_write_error: Option<String>,
+    shutting_down: bool,
+}
+
+#[derive(Clone)]
+pub struct IngestService {
+    db: HubDb,
+    realtime: RealtimeStore,
+    nodes: NodeRegistry,
+    cfg: IngestConfig,
+    state: Arc<Mutex<IngestState>>,
+    notify: Arc<Notify>,
+    cancel: CancellationToken,
+    _writer_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl IngestService {
+    pub fn start(
+        db: HubDb,
+        realtime: RealtimeStore,
+        nodes: NodeRegistry,
+        cfg: IngestConfig,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(IngestState {
+            next_commit_id: 1,
+            sessions: HashMap::new(),
+            pending: Vec::new(),
+            pending_bytes: 0,
+            committed_batches: 0,
+            committed_gaps: 0,
+            duplicate_frames_skipped: 0,
+            budget_rejections: 0,
+            write_errors: 0,
+            dropped_expired_samples: 0,
+            dropped_anomaly_samples: 0,
+            last_write_error: None,
+            shutting_down: false,
+        }));
+        let notify = Arc::new(Notify::new());
+        let cancel = CancellationToken::new();
+
+        let svc = Self {
+            db,
+            realtime,
+            nodes,
+            cfg,
+            state,
+            notify,
+            cancel,
+            _writer_task: Arc::new(Mutex::new(None)),
+        };
+
+        let bg = svc.clone();
+        let handle = tokio::spawn(async move {
+            bg.writer_loop().await;
+        });
+        if let Ok(mut guard) = svc._writer_task.lock() {
+            *guard = Some(handle);
+        }
+        svc
+    }
+
+    pub fn session_acked_seq(&self, node_id: &str, session_id: &[u8]) -> Result<u64, StorageError> {
+        let key = SessionKey {
+            node_id: node_id.to_string(),
+            session_id: session_id.to_vec(),
+        };
+        if let Ok(guard) = self.state.lock() {
+            if let Some(p) = guard.sessions.get(&key) {
+                return Ok(p.acked_seq);
+            }
+        }
+        let persisted = self.db.load_session_acked_seq(node_id, session_id)?;
+        if let Ok(mut guard) = self.state.lock() {
+            guard.sessions.entry(key).or_insert(SessionProgress {
+                acked_seq: persisted,
+                staged_seq: persisted,
+            });
+        }
+        Ok(persisted)
+    }
+
+    pub fn enqueue_frame(
+        &self,
+        node_id: &str,
+        frame: TelemetryFrame,
+    ) -> Result<EnqueueOutcome, IngestError> {
+        validate_telemetry_frame(&frame).map_err(|e| IngestError::InvalidFrame(e.to_string()))?;
+
+        let encoded_bytes = frame.encoded_len();
+        let session_key = SessionKey {
+            node_id: node_id.to_string(),
+            session_id: frame.session_id.clone(),
+        };
+
+        // Ensure persisted progress is loaded from SQLite before taking the ingest lock.
+        let persisted_acked = self
+            .db
+            .load_session_acked_seq(node_id, &frame.session_id)
+            .map_err(|e| IngestError::StorageFailed(e.to_string()))?;
+
+        let now = (self.cfg.clock)();
+        let mut stage_realtime: Option<(u64, Vec<MetricSample>)> = None;
+        let should_notify;
+        let outcome;
+
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| IngestError::StorageFailed("ingest lock poisoned".into()))?;
+            if guard.shutting_down {
+                return Err(IngestError::ShuttingDown);
+            }
+
+            let progress = guard
+                .sessions
+                .entry(session_key.clone())
+                .or_insert(SessionProgress {
+                    acked_seq: persisted_acked,
+                    staged_seq: persisted_acked,
+                });
+            let acked = progress.acked_seq;
+            let staged = progress.staged_seq;
+
+            match frame.body {
+                Some(TelBody::Batch(batch_frame)) => {
+                    let seq = batch_frame.seq;
+                    if seq <= acked {
+                        guard.duplicate_frames_skipped =
+                            guard.duplicate_frames_skipped.saturating_add(1);
+                        return Ok(EnqueueOutcome::AlreadyAcked(acked));
+                    }
+                    if seq <= staged {
+                        // Already in pending queue: attach waiter without re-aggregating or early ACK.
+                        guard.duplicate_frames_skipped =
+                            guard.duplicate_frames_skipped.saturating_add(1);
+                        let (tx, rx) = oneshot::channel();
+                        if let Some(existing) = guard
+                            .pending
+                            .iter_mut()
+                            .find(|item| item.session == session_key && item.covers_seq(seq))
+                        {
+                            existing.waiters.push(tx);
+                            return Ok(EnqueueOutcome::PendingCommit(rx));
+                        }
+                        return Ok(EnqueueOutcome::AlreadyAcked(acked));
+                    }
+                    if seq != staged + 1 {
+                        return Err(IngestError::ResyncRequired {
+                            expected: staged + 1,
+                            got: seq,
+                        });
+                    }
+
+                    if guard.pending.len() >= self.cfg.max_pending_batches
+                        || guard.pending_bytes.saturating_add(encoded_bytes)
+                            > self.cfg.max_pending_bytes
+                    {
+                        guard.budget_rejections = guard.budget_rejections.saturating_add(1);
+                        let pb = guard.pending.len();
+                        let pby = guard.pending_bytes;
+                        drop(guard);
+                        self.notify.notify_one();
+                        return Err(IngestError::PendingBudgetExceeded {
+                            pending_batches: pb,
+                            pending_bytes: pby,
+                        });
+                    }
+
+                    let samples = batch_frame.batch.map(|b| b.samples).unwrap_or_default();
+                    let commit_id = guard.next_commit_id;
+                    guard.next_commit_id = guard.next_commit_id.saturating_add(1);
+
+                    let (tx, rx) = oneshot::channel();
+                    let valid_rt_samples: Vec<MetricSample> = samples
+                        .iter()
+                        .filter(|s| {
+                            s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                        })
+                        .cloned()
+                        .collect();
+                    stage_realtime = Some((commit_id, valid_rt_samples));
+
+                    guard.pending.push(PendingItem {
+                        commit_id,
+                        session: session_key.clone(),
+                        encoded_bytes,
+                        payload: PendingPayload::Batch { seq, samples },
+                        waiters: vec![tx],
+                    });
+                    guard.pending_bytes = guard.pending_bytes.saturating_add(encoded_bytes);
+                    if let Some(p) = guard.sessions.get_mut(&session_key) {
+                        p.staged_seq = seq;
+                    }
+                    should_notify = guard.pending.len() >= self.cfg.early_flush_batches
+                        || guard.pending_bytes >= self.cfg.early_flush_bytes;
+                    outcome = EnqueueOutcome::PendingCommit(rx);
+                }
+                Some(TelBody::Gap(gap)) => {
+                    if gap.last_seq <= acked {
+                        guard.duplicate_frames_skipped =
+                            guard.duplicate_frames_skipped.saturating_add(1);
+                        return Ok(EnqueueOutcome::AlreadyAcked(acked));
+                    }
+                    if gap.last_seq <= staged {
+                        guard.duplicate_frames_skipped =
+                            guard.duplicate_frames_skipped.saturating_add(1);
+                        let (tx, rx) = oneshot::channel();
+                        if let Some(existing) = guard.pending.iter_mut().find(|item| {
+                            item.session == session_key && item.covers_seq(gap.last_seq)
+                        }) {
+                            existing.waiters.push(tx);
+                            return Ok(EnqueueOutcome::PendingCommit(rx));
+                        }
+                        return Ok(EnqueueOutcome::AlreadyAcked(acked));
+                    }
+                    if gap.first_seq > staged + 1 {
+                        return Err(IngestError::ResyncRequired {
+                            expected: staged + 1,
+                            got: gap.first_seq,
+                        });
+                    }
+
+                    if guard.pending.len() >= self.cfg.max_pending_batches
+                        || guard.pending_bytes.saturating_add(encoded_bytes)
+                            > self.cfg.max_pending_bytes
+                    {
+                        guard.budget_rejections = guard.budget_rejections.saturating_add(1);
+                        let pb = guard.pending.len();
+                        let pby = guard.pending_bytes;
+                        drop(guard);
+                        self.notify.notify_one();
+                        return Err(IngestError::PendingBudgetExceeded {
+                            pending_batches: pb,
+                            pending_bytes: pby,
+                        });
+                    }
+
+                    // Trim already-processed prefix from gap range.
+                    let eff_first = gap.first_seq.max(staged + 1);
+                    let eff_last = gap.last_seq;
+                    let commit_id = guard.next_commit_id;
+                    guard.next_commit_id = guard.next_commit_id.saturating_add(1);
+
+                    let (tx, rx) = oneshot::channel();
+                    guard.pending.push(PendingItem {
+                        commit_id,
+                        session: session_key.clone(),
+                        encoded_bytes,
+                        payload: PendingPayload::Gap {
+                            first_seq: eff_first,
+                            last_seq: eff_last,
+                            reason: gap.reason,
+                        },
+                        waiters: vec![tx],
+                    });
+                    guard.pending_bytes = guard.pending_bytes.saturating_add(encoded_bytes);
+                    if let Some(p) = guard.sessions.get_mut(&session_key) {
+                        p.staged_seq = eff_last;
+                    }
+                    should_notify = guard.pending.len() >= self.cfg.early_flush_batches
+                        || guard.pending_bytes >= self.cfg.early_flush_bytes;
+                    outcome = EnqueueOutcome::PendingCommit(rx);
+                }
+                None => {
+                    return Err(IngestError::InvalidFrame(
+                        "empty TelemetryFrame body".into(),
+                    ));
+                }
+            }
+        }
+
+        if let Some((commit_id, samples)) = stage_realtime {
+            self.realtime
+                .stage_samples(node_id, &samples, commit_id, now);
+        }
+        if should_notify {
+            self.notify.notify_one();
+        }
+        Ok(outcome)
+    }
+
+    pub fn trigger_flush(&self) {
+        self.notify.notify_one();
+    }
+
+    pub async fn flush_now(&self) -> Result<(), IngestError> {
+        self.flush_pending_once().await
+    }
+
+    pub fn health(&self) -> IngestHealthSnapshot {
+        if let Ok(guard) = self.state.lock() {
+            IngestHealthSnapshot {
+                storage_ok: guard.last_write_error.is_none(),
+                pending_batches: guard.pending.len(),
+                pending_bytes: guard.pending_bytes,
+                committed_batches: guard.committed_batches,
+                committed_gaps: guard.committed_gaps,
+                duplicate_frames_skipped: guard.duplicate_frames_skipped,
+                budget_rejections: guard.budget_rejections,
+                write_errors: guard.write_errors,
+                dropped_expired_samples: guard.dropped_expired_samples,
+                dropped_anomaly_samples: guard.dropped_anomaly_samples,
+                last_write_error: guard.last_write_error.clone(),
+            }
+        } else {
+            IngestHealthSnapshot {
+                storage_ok: false,
+                pending_batches: 0,
+                pending_bytes: 0,
+                committed_batches: 0,
+                committed_gaps: 0,
+                duplicate_frames_skipped: 0,
+                budget_rejections: 0,
+                write_errors: 1,
+                dropped_expired_samples: 0,
+                dropped_anomaly_samples: 0,
+                last_write_error: Some("ingest lock poisoned".into()),
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.shutting_down = true;
+        }
+        self.cancel.cancel();
+        self.notify.notify_one();
+        let handle = self._writer_task.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = handle {
+            let _ = h.await;
+        }
+    }
+
+    async fn writer_loop(&self) {
+        let interval = Duration::from_millis(self.cfg.flush_interval_ms.max(10));
+        loop {
+            tokio::select! {
+                _ = self.cancel.cancelled() => {
+                    let _ = self.flush_pending_once().await;
+                    break;
+                }
+                _ = self.notify.notified() => {
+                    let _ = self.flush_pending_once().await;
+                }
+                _ = tokio::time::sleep(interval) => {
+                    let _ = self.flush_pending_once().await;
+                }
+            }
+        }
+    }
+
+    async fn flush_pending_once(&self) -> Result<(), IngestError> {
+        let items: Vec<PendingItem> = {
+            let Ok(mut guard) = self.state.lock() else {
+                return Err(IngestError::StorageFailed("ingest lock poisoned".into()));
+            };
+            if guard.pending.is_empty() {
+                return Ok(());
+            }
+            guard.pending_bytes = 0;
+            std::mem::take(&mut guard.pending)
+        };
+
+        let now = (self.cfg.clock)();
+        let retention_cutoff = now.saturating_sub(self.cfg.retention_ms);
+        let future_limit = now.saturating_add(self.cfg.max_future_skew_ms);
+
+        let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
+        let mut gaps: Vec<GapRecord> = Vec::new();
+        let mut sess_updates: HashMap<SessionKey, SessionCommitUpdate> = HashMap::new();
+        let mut latest_sample_by_node: HashMap<String, i64> = HashMap::new();
+        let mut commit_ids: Vec<u64> = Vec::with_capacity(items.len());
+        let mut affected_nodes_set: HashSet<String> = HashSet::new();
+        let mut batch_count = 0u64;
+        let mut gap_count = 0u64;
+        let mut total_expired = 0u64;
+        let mut total_anomaly = 0u64;
+
+        for item in &items {
+            commit_ids.push(item.commit_id);
+            affected_nodes_set.insert(item.session.node_id.clone());
+            let upd =
+                sess_updates
+                    .entry(item.session.clone())
+                    .or_insert_with(|| SessionCommitUpdate {
+                        node_id: item.session.node_id.clone(),
+                        session_id: item.session.session_id.clone(),
+                        acked_seq: 0,
+                        now_ms: now,
+                        dropped_expired_delta: 0,
+                        dropped_anomaly_delta: 0,
+                        gap_count_delta: 0,
+                    });
+            upd.acked_seq = upd.acked_seq.max(item.end_seq());
+
+            match &item.payload {
+                PendingPayload::Batch { samples, .. } => {
+                    batch_count += 1;
+                    for s in samples {
+                        let q =
+                            DataQuality::try_from(s.quality).unwrap_or(DataQuality::Unspecified);
+                        if s.collected_at_ms < retention_cutoff {
+                            upd.dropped_expired_delta += 1;
+                            total_expired += 1;
+                            continue;
+                        }
+                        if s.collected_at_ms > future_limit || q == DataQuality::ClockAnomaly {
+                            upd.dropped_anomaly_delta += 1;
+                            total_anomaly += 1;
+                            continue;
+                        }
+                        aggregate_sample(&mut buckets, &item.session.node_id, s);
+                        latest_sample_by_node
+                            .entry(item.session.node_id.clone())
+                            .and_modify(|ts| *ts = (*ts).max(s.collected_at_ms))
+                            .or_insert(s.collected_at_ms);
+                    }
+                }
+                PendingPayload::Gap {
+                    first_seq,
+                    last_seq,
+                    reason,
+                } => {
+                    gap_count += 1;
+                    upd.gap_count_delta += 1;
+                    gaps.push(GapRecord {
+                        node_id: item.session.node_id.clone(),
+                        session_id: item.session.session_id.clone(),
+                        first_seq: *first_seq,
+                        last_seq: *last_seq,
+                        reason: reason.clone(),
+                        recorded_at_ms: now,
+                    });
+                }
+            }
+        }
+
+        let updates_vec: Vec<SessionCommitUpdate> = sess_updates.values().cloned().collect();
+        let db = self.db.clone();
+        let prune_cutoff = Some(retention_cutoff);
+
+        let commit_res = tokio::task::spawn_blocking(move || {
+            db.commit_ingest_batch(&buckets, &gaps, &updates_vec, prune_cutoff)
+        })
+        .await;
+
+        let affected_nodes: Vec<String> = affected_nodes_set.into_iter().collect();
+
+        match commit_res {
+            Ok(Ok(pruned)) => {
+                debug!(
+                    batches = batch_count,
+                    gaps = gap_count,
+                    pruned,
+                    "committed ingest transaction"
+                );
+                if let Ok(mut guard) = self.state.lock() {
+                    for (sk, upd) in &sess_updates {
+                        if let Some(p) = guard.sessions.get_mut(sk) {
+                            p.acked_seq = p.acked_seq.max(upd.acked_seq);
+                        }
+                    }
+                    guard.committed_batches = guard.committed_batches.saturating_add(batch_count);
+                    guard.committed_gaps = guard.committed_gaps.saturating_add(gap_count);
+                    guard.dropped_expired_samples =
+                        guard.dropped_expired_samples.saturating_add(total_expired);
+                    guard.dropped_anomaly_samples =
+                        guard.dropped_anomaly_samples.saturating_add(total_anomaly);
+                    guard.last_write_error = None;
+                }
+
+                self.realtime.mark_committed(&commit_ids, &affected_nodes);
+                for (sk, upd) in &sess_updates {
+                    let latest = latest_sample_by_node.get(&sk.node_id).copied();
+                    self.nodes
+                        .on_telemetry_committed(&sk.node_id, upd.acked_seq, latest);
+                }
+
+                // Release cumulative ACKs ONLY after transaction commit succeeded.
+                for item in items {
+                    let acked = sess_updates
+                        .get(&item.session)
+                        .map(|u| u.acked_seq)
+                        .unwrap_or(item.end_seq());
+                    for w in item.waiters {
+                        let _ = w.send(Ok(acked));
+                    }
+                }
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                let msg = err.to_string();
+                warn!(error = %msg, "SQLite ingest transaction failed; rolling back staged progress");
+                self.rollback_failed_commit(items, &commit_ids, &affected_nodes, msg.clone());
+                Err(IngestError::StorageFailed(msg))
+            }
+            Err(join_err) => {
+                let msg = format!("writer task join error: {join_err}");
+                warn!(error = %msg, "SQLite writer task failed");
+                self.rollback_failed_commit(items, &commit_ids, &affected_nodes, msg.clone());
+                Err(IngestError::StorageFailed(msg))
+            }
+        }
+    }
+
+    fn rollback_failed_commit(
+        &self,
+        items: Vec<PendingItem>,
+        commit_ids: &[u64],
+        affected_nodes: &[String],
+        reason: String,
+    ) {
+        let mut failed_sessions: HashSet<SessionKey> = HashSet::new();
+        for item in &items {
+            failed_sessions.insert(item.session.clone());
+        }
+
+        // Also fail any newly arrived subsequent frames for the same sessions so
+        // sequence continuity cannot diverge after a rolled-back batch.
+        let mut extra_waiters = Vec::new();
+        let mut extra_commit_ids = Vec::new();
+        if let Ok(mut guard) = self.state.lock() {
+            guard.write_errors = guard.write_errors.saturating_add(1);
+            guard.last_write_error = Some(reason.clone());
+            for sk in &failed_sessions {
+                if let Some(p) = guard.sessions.get_mut(sk) {
+                    p.staged_seq = p.acked_seq;
+                }
+            }
+            let mut kept = Vec::new();
+            let mut kept_bytes = 0usize;
+            for item in std::mem::take(&mut guard.pending) {
+                if failed_sessions.contains(&item.session) {
+                    extra_commit_ids.push(item.commit_id);
+                    extra_waiters.extend(item.waiters);
+                } else {
+                    kept_bytes = kept_bytes.saturating_add(item.encoded_bytes);
+                    kept.push(item);
+                }
+            }
+            guard.pending = kept;
+            guard.pending_bytes = kept_bytes;
+        }
+
+        let mut all_ids = commit_ids.to_vec();
+        all_ids.extend(extra_commit_ids);
+        self.realtime
+            .rollback_staged(&all_ids, affected_nodes, &reason);
+
+        for item in items {
+            for w in item.waiters {
+                let _ = w.send(Err(IngestError::StorageFailed(reason.clone())));
+            }
+        }
+        for w in extra_waiters {
+            let _ = w.send(Err(IngestError::StorageFailed(reason.clone())));
+        }
+    }
+}

@@ -1,12 +1,17 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 use thiserror::Error;
 
+use crate::ingest::aggregate::{BucketDelta, BucketKey};
+
 const MIGRATION_0001_NODE_TOKENS: &str = include_str!("../../migrations/0001_node_tokens.sql");
+const MIGRATION_0002_METRICS_10S_AND_INGEST: &str =
+    include_str!("../../migrations/0002_metrics_10s_and_ingest.sql");
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -18,8 +23,83 @@ pub enum StorageError {
     LockPoisoned,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionCommitUpdate {
+    pub node_id: String,
+    pub session_id: Vec<u8>,
+    pub acked_seq: u64,
+    pub now_ms: i64,
+    pub dropped_expired_delta: u64,
+    pub dropped_anomaly_delta: u64,
+    pub gap_count_delta: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GapRecord {
+    pub node_id: String,
+    pub session_id: Vec<u8>,
+    pub first_seq: u64,
+    pub last_seq: u64,
+    pub reason: String,
+    pub recorded_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Metric10sRow {
+    pub node_id: String,
+    pub metric_id: String,
+    pub labels_json: String,
+    pub bucket_start_ms: i64,
+    pub unit: i32,
+    pub kind: i32,
+    pub sample_count: i64,
+    pub covered_duration_ms: i64,
+    pub min_val: Option<f64>,
+    pub max_val: Option<f64>,
+    pub weighted_sum: f64,
+    pub delta_sum: i64,
+    pub peak_rate: Option<f64>,
+    pub ratio_num: i64,
+    pub ratio_den: i64,
+    pub last_state: Option<String>,
+    pub last_state_ts_ms: Option<i64>,
+    pub last_restart_count: Option<i64>,
+    pub state_durations_json: Option<String>,
+    pub quality_flags: i64,
+}
+
+impl Metric10sRow {
+    pub fn weighted_mean(&self) -> Option<f64> {
+        if self.covered_duration_ms > 0 && self.sample_count > 0 {
+            Some(self.weighted_sum / (self.covered_duration_ms as f64))
+        } else {
+            None
+        }
+    }
+
+    pub fn effective_rate_per_sec(&self) -> Option<f64> {
+        if self.covered_duration_ms > 0 && self.sample_count > 0 {
+            Some((self.delta_sum as f64) / ((self.covered_duration_ms as f64) / 1000.0))
+        } else {
+            None
+        }
+    }
+
+    pub fn loss_ppm(&self) -> Option<u32> {
+        if self.ratio_den > 0 {
+            let num = self.ratio_num.max(0) as u128;
+            let den = self.ratio_den as u128;
+            let ppm = (num * 1_000_000 + den / 2) / den;
+            Some(ppm.min(1_000_000) as u32)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct HubDb {
+    path: PathBuf,
     conn: Arc<Mutex<Connection>>,
 }
 
@@ -47,8 +127,21 @@ impl HubDb {
 
         apply_migrations(&conn)?;
         Ok(Self {
+            path: path.to_path_buf(),
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn db_size_bytes(&self) -> u64 {
+        let main = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        let wal = fs::metadata(format!("{}-wal", self.path.display()))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        main.saturating_add(wal)
     }
 
     pub fn with_conn<T>(
@@ -58,6 +151,393 @@ impl HubDb {
         let guard = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         Ok(f(&guard)?)
     }
+
+    pub fn load_session_acked_seq(
+        &self,
+        node_id: &str,
+        session_id: &[u8],
+    ) -> Result<u64, StorageError> {
+        self.with_conn(|conn| {
+            let seq: Option<i64> = conn
+                .query_row(
+                    "SELECT acked_seq FROM ingest_sessions WHERE node_id = ?1 AND session_id = ?2",
+                    params![node_id, session_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(seq.unwrap_or(0).max(0) as u64)
+        })
+    }
+
+    pub fn commit_ingest_batch(
+        &self,
+        buckets: &BTreeMap<BucketKey, BucketDelta>,
+        gaps: &[GapRecord],
+        sessions: &[SessionCommitUpdate],
+        prune_before_ms: Option<i64>,
+    ) -> Result<usize, StorageError> {
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            for (key, delta) in buckets {
+                upsert_bucket(&tx, key, delta)?;
+            }
+
+            for gap in gaps {
+                tx.execute(
+                    "INSERT OR IGNORE INTO sequence_gaps
+                     (node_id, session_id, first_seq, last_seq, reason, recorded_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        gap.node_id,
+                        gap.session_id.as_slice(),
+                        gap.first_seq as i64,
+                        gap.last_seq as i64,
+                        gap.reason,
+                        gap.recorded_at_ms,
+                    ],
+                )?;
+            }
+
+            for sess in sessions {
+                tx.execute(
+                    "INSERT INTO ingest_sessions
+                     (node_id, session_id, acked_seq, first_seen_at_ms, updated_at_ms,
+                      dropped_expired_samples, dropped_anomaly_samples, gap_count)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(node_id, session_id) DO UPDATE SET
+                       acked_seq = MAX(ingest_sessions.acked_seq, excluded.acked_seq),
+                       updated_at_ms = excluded.updated_at_ms,
+                       dropped_expired_samples = ingest_sessions.dropped_expired_samples + excluded.dropped_expired_samples,
+                       dropped_anomaly_samples = ingest_sessions.dropped_anomaly_samples + excluded.dropped_anomaly_samples,
+                       gap_count = ingest_sessions.gap_count + excluded.gap_count",
+                    params![
+                        sess.node_id,
+                        sess.session_id.as_slice(),
+                        sess.acked_seq as i64,
+                        sess.now_ms,
+                        sess.dropped_expired_delta as i64,
+                        sess.dropped_anomaly_delta as i64,
+                        sess.gap_count_delta as i64,
+                    ],
+                )?;
+            }
+
+            let mut pruned = 0usize;
+            if let Some(cutoff_ms) = prune_before_ms {
+                pruned = tx.execute(
+                    "DELETE FROM metrics_10s WHERE rowid IN (
+                        SELECT rowid FROM metrics_10s WHERE bucket_start_ms < ?1 LIMIT 5000
+                     )",
+                    params![cutoff_ms],
+                )?;
+            }
+
+            tx.commit()?;
+            Ok(pruned)
+        })
+    }
+
+    pub fn query_metrics_10s(
+        &self,
+        node_id: &str,
+        metric_id: &str,
+        labels_json: Option<&str>,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<Metric10sRow>, StorageError> {
+        self.with_conn(|conn| {
+            let mut out = Vec::new();
+            if let Some(lbl) = labels_json {
+                let mut stmt = conn.prepare(
+                    "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
+                            sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
+                            delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
+                            last_restart_count, state_durations_json, quality_flags
+                     FROM metrics_10s
+                     WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3
+                       AND bucket_start_ms >= ?4 AND bucket_start_ms < ?5
+                     ORDER BY bucket_start_ms ASC",
+                )?;
+                let rows = stmt.query_map(params![node_id, metric_id, lbl, start_ms, end_ms], map_metric_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
+                            sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
+                            delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
+                            last_restart_count, state_durations_json, quality_flags
+                     FROM metrics_10s
+                     WHERE node_id = ?1 AND metric_id = ?2
+                       AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4
+                     ORDER BY bucket_start_ms ASC, labels_json ASC",
+                )?;
+                let rows = stmt.query_map(params![node_id, metric_id, start_ms, end_ms], map_metric_row)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn query_sequence_gaps(
+        &self,
+        node_id: Option<&str>,
+    ) -> Result<Vec<GapRecord>, StorageError> {
+        self.with_conn(|conn| {
+            let mut out = Vec::new();
+            if let Some(nid) = node_id {
+                let mut stmt = conn.prepare(
+                    "SELECT node_id, session_id, first_seq, last_seq, reason, recorded_at_ms
+                     FROM sequence_gaps WHERE node_id = ?1 ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([nid], |r| {
+                    Ok(GapRecord {
+                        node_id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        first_seq: r.get::<_, i64>(2)?.max(0) as u64,
+                        last_seq: r.get::<_, i64>(3)?.max(0) as u64,
+                        reason: r.get(4)?,
+                        recorded_at_ms: r.get(5)?,
+                    })
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT node_id, session_id, first_seq, last_seq, reason, recorded_at_ms
+                     FROM sequence_gaps ORDER BY id ASC",
+                )?;
+                let rows = stmt.query_map([], |r| {
+                    Ok(GapRecord {
+                        node_id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        first_seq: r.get::<_, i64>(2)?.max(0) as u64,
+                        last_seq: r.get::<_, i64>(3)?.max(0) as u64,
+                        reason: r.get(4)?,
+                        recorded_at_ms: r.get(5)?,
+                    })
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+fn map_metric_row(r: &rusqlite::Row<'_>) -> Result<Metric10sRow, rusqlite::Error> {
+    Ok(Metric10sRow {
+        node_id: r.get(0)?,
+        metric_id: r.get(1)?,
+        labels_json: r.get(2)?,
+        bucket_start_ms: r.get(3)?,
+        unit: r.get(4)?,
+        kind: r.get(5)?,
+        sample_count: r.get(6)?,
+        covered_duration_ms: r.get(7)?,
+        min_val: r.get(8)?,
+        max_val: r.get(9)?,
+        weighted_sum: r.get(10)?,
+        delta_sum: r.get(11)?,
+        peak_rate: r.get(12)?,
+        ratio_num: r.get(13)?,
+        ratio_den: r.get(14)?,
+        last_state: r.get(15)?,
+        last_state_ts_ms: r.get(16)?,
+        last_restart_count: r.get(17)?,
+        state_durations_json: r.get(18)?,
+        quality_flags: r.get(19)?,
+    })
+}
+
+struct ExistingBucket {
+    sample_count: i64,
+    covered_duration_ms: i64,
+    min_val: Option<f64>,
+    max_val: Option<f64>,
+    weighted_sum: f64,
+    delta_sum: i64,
+    peak_rate: Option<f64>,
+    ratio_num: i64,
+    ratio_den: i64,
+    last_state: Option<String>,
+    last_state_ts_ms: Option<i64>,
+    last_restart_count: Option<i64>,
+    state_durations_json: Option<String>,
+    quality_flags: i64,
+}
+
+fn upsert_bucket(
+    tx: &rusqlite::Transaction<'_>,
+    key: &BucketKey,
+    delta: &BucketDelta,
+) -> Result<(), rusqlite::Error> {
+    let existing: Option<ExistingBucket> = tx
+        .query_row(
+            "SELECT sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
+                    delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
+                    last_restart_count, state_durations_json, quality_flags
+             FROM metrics_10s
+             WHERE node_id = ?1 AND metric_id = ?2 AND labels_json = ?3 AND bucket_start_ms = ?4",
+            params![
+                key.node_id,
+                key.metric_id,
+                key.labels_json,
+                key.bucket_start_ms
+            ],
+            |r| {
+                Ok(ExistingBucket {
+                    sample_count: r.get(0)?,
+                    covered_duration_ms: r.get(1)?,
+                    min_val: r.get(2)?,
+                    max_val: r.get(3)?,
+                    weighted_sum: r.get(4)?,
+                    delta_sum: r.get(5)?,
+                    peak_rate: r.get(6)?,
+                    ratio_num: r.get(7)?,
+                    ratio_den: r.get(8)?,
+                    last_state: r.get(9)?,
+                    last_state_ts_ms: r.get(10)?,
+                    last_restart_count: r.get(11)?,
+                    state_durations_json: r.get(12)?,
+                    quality_flags: r.get(13)?,
+                })
+            },
+        )
+        .optional()?;
+
+    if let Some(ex) = existing {
+        let new_sc = ex.sample_count.saturating_add(delta.sample_count as i64);
+        let new_cov = ex
+            .covered_duration_ms
+            .saturating_add(delta.covered_duration_ms as i64);
+        let new_min = match (ex.min_val, delta.min_val) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let new_max = match (ex.max_val, delta.max_val) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let new_wsum = ex.weighted_sum + delta.weighted_sum;
+        let new_dsum = ex.delta_sum.saturating_add(delta.delta_sum as i64);
+        let new_peak = match (ex.peak_rate, delta.peak_rate) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let new_rnum = ex.ratio_num.saturating_add(delta.ratio_num as i64);
+        let new_rden = ex.ratio_den.saturating_add(delta.ratio_den as i64);
+
+        let (new_state, new_state_ts, new_restarts) = match (
+            &delta.last_state,
+            delta.last_state_ts_ms,
+            ex.last_state_ts_ms,
+        ) {
+            (Some(s), Some(ts), Some(old_ts)) if ts >= old_ts => (
+                Some(s.clone()),
+                Some(ts),
+                delta.last_restart_count.map(|v| v as i64),
+            ),
+            (Some(s), Some(ts), None) => (
+                Some(s.clone()),
+                Some(ts),
+                delta.last_restart_count.map(|v| v as i64),
+            ),
+            _ => (ex.last_state, ex.last_state_ts_ms, ex.last_restart_count),
+        };
+
+        let merged_sd_json =
+            merge_state_durations_json(ex.state_durations_json.as_deref(), &delta.state_durations);
+        let new_qflags = ex.quality_flags | (delta.quality_flags as i64);
+
+        tx.execute(
+            "UPDATE metrics_10s
+             SET sample_count = ?1, covered_duration_ms = ?2, min_val = ?3, max_val = ?4,
+                 weighted_sum = ?5, delta_sum = ?6, peak_rate = ?7, ratio_num = ?8, ratio_den = ?9,
+                 last_state = ?10, last_state_ts_ms = ?11, last_restart_count = ?12,
+                 state_durations_json = ?13, quality_flags = ?14
+             WHERE node_id = ?15 AND metric_id = ?16 AND labels_json = ?17 AND bucket_start_ms = ?18",
+            params![
+                new_sc,
+                new_cov,
+                new_min,
+                new_max,
+                new_wsum,
+                new_dsum,
+                new_peak,
+                new_rnum,
+                new_rden,
+                new_state,
+                new_state_ts,
+                new_restarts,
+                merged_sd_json,
+                new_qflags,
+                key.node_id,
+                key.metric_id,
+                key.labels_json,
+                key.bucket_start_ms,
+            ],
+        )?;
+    } else {
+        let sd_json = if delta.state_durations.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&delta.state_durations).ok()
+        };
+        tx.execute(
+            "INSERT INTO metrics_10s
+             (node_id, metric_id, labels_json, bucket_start_ms, unit, kind,
+              sample_count, covered_duration_ms, min_val, max_val, weighted_sum,
+              delta_sum, peak_rate, ratio_num, ratio_den, last_state, last_state_ts_ms,
+              last_restart_count, state_durations_json, quality_flags)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                key.node_id,
+                key.metric_id,
+                key.labels_json,
+                key.bucket_start_ms,
+                delta.unit,
+                delta.kind,
+                delta.sample_count as i64,
+                delta.covered_duration_ms as i64,
+                delta.min_val,
+                delta.max_val,
+                delta.weighted_sum,
+                delta.delta_sum as i64,
+                delta.peak_rate,
+                delta.ratio_num as i64,
+                delta.ratio_den as i64,
+                delta.last_state,
+                delta.last_state_ts_ms,
+                delta.last_restart_count.map(|v| v as i64),
+                sd_json,
+                delta.quality_flags as i64,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn merge_state_durations_json(
+    existing_json: Option<&str>,
+    added: &BTreeMap<String, u64>,
+) -> Option<String> {
+    if added.is_empty() {
+        return existing_json.map(str::to_string);
+    }
+    let mut map: BTreeMap<String, u64> = existing_json
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    for (k, v) in added {
+        *map.entry(k.clone()).or_insert(0) += *v;
+    }
+    serde_json::to_string(&map).ok()
 }
 
 fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -67,7 +547,13 @@ fn apply_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
              applied_at_ms INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
          );",
     )?;
-    let migrations: &[(&str, &str)] = &[("0001_node_tokens", MIGRATION_0001_NODE_TOKENS)];
+    let migrations: &[(&str, &str)] = &[
+        ("0001_node_tokens", MIGRATION_0001_NODE_TOKENS),
+        (
+            "0002_metrics_10s_and_ingest",
+            MIGRATION_0002_METRICS_10S_AND_INGEST,
+        ),
+    ];
     for (version, sql) in migrations {
         let applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",

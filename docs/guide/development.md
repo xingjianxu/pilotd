@@ -1,0 +1,58 @@
+# 开发、构建与测试指南
+
+## 开发目录隔离约定
+
+所有本地构建缓存、临时测试实例、运行环境与安装包统一置于 `/data/pilotd/dev/` 下，避免污染仓库工作树、系统 `/tmp` 或用户主目录（详见仓库根目录 [AGENTS.md](../../AGENTS.md#开发目录)）：
+
+| 路径（相对于 `/data/pilotd/dev/`） | 用途 |
+| :--- | :--- |
+| `worktrees/<任务>/` | 任务分支的独立 Git Worktree |
+| `cache/` | Cargo、rustup、pnpm、pacman 共享缓存 |
+| `tmp/<任务>/` | 隔离临时目录（`build/target`、`build/web`、`build/docs`、测试 DB 与日志） |
+| `runtime/` | 共享开发环境（按 `bin/`、`etc/`、`data/`、`run/`、`logs/` 分目录） |
+| `packages/archlinux/` | 最新 Arch Linux `pacman` 安装包、`SHA256SUMS` 与 `manifest.json` |
+
+所有 `scripts/*.sh` 均自动 source `scripts/lib/env.sh`，设置 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR`、`PILOTD_BUILD_DIR` 并自动探测 `PROTOC`。
+
+## 脚本入口速查
+
+| 脚本 | 作用 |
+| :--- | :--- |
+| `./scripts/build.sh --release` | 构建默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub` 及内嵌前端（可选 `--debug`、`--skip-web`、`--out-bin-dir <dir>`） |
+| `./scripts/build-web.sh` | 在 `web/` 执行类型检查与 Vite 构建，输出至 `$PILOTD_BUILD_DIR/web`（含 `uPlot` 分块及 `.br`/`.gz` 预压缩） |
+| `./scripts/build-docs.sh` | 在 `docs/` 构建 VitePress 文档站并校验死链，输出至 `$PILOTD_BUILD_DIR/docs`（支持 `--out-dir <dir>`） |
+| `./scripts/build-ebpf.sh` | 独立构建可选 CO-RE eBPF 字节码（需 `nightly`、`rust-src` 与 `bpf-linker`） |
+| `./scripts/check-web-types.sh` | 校验 `ts-rs` 生成的 `web/src/generated/` 与 Hub `api/` DTO 是否一致 |
+| `./scripts/check.sh` | 标准全仓检查：元数据锁、`rustfmt`、`clippy -D warnings`、`ts-rs`、Web/Docs 构建、单测、部署与 `PKGBUILD` 校验、工作树卫生检查 |
+| `./scripts/test-e2e.sh` | 运行 `tests/e2e/phase*.sh` 跨组件端到端测试 |
+| `./scripts/build-pacman.sh` | 本地或容器化构建 Arch Linux `pacman` 拆分包至 `/data/pilotd/dev/packages/archlinux/` |
+| `./scripts/deploy-dev.sh` | 串行部署至 `/data/pilotd/dev/runtime/`（含互斥锁、防回退、原子替换与失败回滚） |
+| `./scripts/dev-ctl.sh` | 独立管理开发实例：`{start|stop|restart} [hub|agent|all]`、`status`、`version`、`health` |
+
+## 前后端 DTO 类型同步（`ts-rs`）
+
+Hub 在 `crates/pilotd-hub/src/api/dto.rs` 中定义 Web REST 与 WebSocket DTO，并通过 `ts-rs` 导出到纳入 Git 管理的 `web/src/generated/` 目录。修改接口字段后：
+
+1. 运行 `cargo run --locked -p pilotd-hub --example export_ts -- web/src/generated` 重新生成类型文件。
+2. 运行 `./scripts/check-web-types.sh` 校验 `web/src/generated/` 与 Rust DTO 零漂移，并运行 `./scripts/build-web.sh` 确保 TypeScript 类型检查与构建通过。
+3. 切勿手工编辑 `web/src/generated/` 中的生成文件。
+
+## 本地调试 VitePress 文档站
+
+文档站工程位于 `docs/`，使用 `pnpm` 管理独立依赖：
+
+```bash
+# 首次安装（复用项目共享 pnpm store）
+pnpm --dir docs install --frozen-lockfile --store-dir /data/pilotd/dev/cache/pnpm
+
+# 启动热更新预览
+pnpm --dir docs run dev
+
+# 执行隔离生产构建与死链检查
+./scripts/build-docs.sh
+```
+
+`docs/.vitepress/config.ts` 中注册了链接重写插件：
+- 越出 `docs/` 的仓库相对路径（例如 `../AGENTS.md#开发目录`）自动重写为 GitHub `blob/master/` 链接。
+- `docs/verification/data/*.json` 自动重写为 GitHub `blob/master/docs/verification/data/*.json`。
+- 所有站内 Markdown 互链保持 `ignoreDeadLinks: false` 严格校验。

@@ -1,0 +1,134 @@
+# `pilotd-agent` 配置与 CLI 参考
+
+本页参数严格对照 `crates/pilotd-agent/src/main.rs` 与 `crates/pilotd-agent/src/config.rs`。所有配置节均启用 `#[serde(deny_unknown_fields)]`，存在未知字段时启动与 `--check-config` 均会拒绝。
+
+## 命令行参数
+
+```text
+pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--syntax-only]]
+```
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--version` | 输出人类可读版本、Git SHA、脏状态与构建时间 |
+| `--version-json` | 以 JSON 格式输出构建版本信息 |
+| `--config <path>` | 指定 TOML 配置文件路径（默认 `/etc/pilotd/agent.toml`） |
+| `--check-config` | 校验配置文件、白名单规则及 `ca_cert` / `token_file` 存在性后退出 |
+| `--syntax-only` | 仅配合 `--check-config` 使用，跳过 `ca_cert` / `token_file` 存在性检查 |
+| `-h`, `--help` | 打印用法说明 |
+
+运行时说明：`pilotd-agent` 默认使用 Tokio `current-thread` 单线程异步运行时（阻塞采集进入有界阻塞池），以压低弱机常驻内存开销。
+
+## `[node]`（必填）
+
+| 字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `node_id` | string | 必填 | 节点唯一标识，不可为空白 |
+| `state_dir` | path | `"/var/lib/pilotd/agent"` | 保存离线配置快照 `effective-config.json`（权限 `0600`） |
+
+## `[hub]`（必填）
+
+| 字段 | 类型 | 默认值 | 校验约束与说明 |
+| :--- | :--- | :--- | :--- |
+| `transport` | string | 必填 | 仅允许 `"uds"` 或 `"tls"` |
+| `uds_path` | path \| none | 无 | `transport = "uds"` 时必填 |
+| `url` | string \| none | 无 | `transport = "tls"` 时必填，必须以 `"https://"` 开头且含主机名 |
+| `ca_cert` | path \| none | 无 | 可选信任根证书路径；非 `--syntax-only` 时须存在 |
+| `server_name` | string \| none | 无 | 可选 TLS 证书校验域名 |
+| `token_file` | path \| none | 无 | 节点 Token 文件路径；非 `--syntax-only` 时须存在 |
+| `http2_keepalive_secs` | u64 | `20` | HTTP/2 保活探测间隔（秒） |
+| `http2_keepalive_timeout_secs` | u64 | `45` | HTTP/2 保活超时（秒） |
+
+## `[policy]`（本地最小权限策略）
+
+Hub 无法扩大 `[policy]` 定义的任何授权范围：
+
+| 字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `allow_ebpf_tc` | bool | `false` | 允许 eBPF TC 流量计量与 `lan_clients` 归属 |
+| `allow_ebpf_cgroup` | bool | `false` | 允许 `cgroup_skb` 本机服务流量计量 |
+| `allow_conntrack_details` | bool | `false` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
+| `allow_domain_tracking` | bool | `false` | 允许单独授权的 DNS/TLS SNI 域名归属估算 |
+| `allow_dhcp_leases` | bool | `false` | 允许读取本地 DHCP 租约文件关联终端主机名 |
+| `dhcp_lease_file` | path \| none | 无 | 可选 DHCP 租约文件路径 |
+| `probe_targets` | string[] | `[]` | 主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
+
+### 档位自动推导（`profile_name()`）
+
+- `router-ebpf`：`allow_ebpf_tc`、`allow_ebpf_cgroup` 或 `allow_domain_tracking` 任一为 `true`。
+- `router`：未启用 eBPF，但 `allow_conntrack_details = true` 或 `probe_targets` 非空。
+- `basic`：其余全部默认场景。
+
+### Hub 下发配置策略校验矩阵（`validate_module_policy()`）
+
+| 模块 ID | 拒绝条件 |
+| :--- | :--- |
+| `sys`、`net_if` | 请求 `details_allowed = true` 时拒绝 |
+| `conntrack` | `details_allowed = true` 且 `allow_conntrack_details = false` 时拒绝 |
+| `ebpf_net` | `enabled = true` 且 `allow_ebpf_tc` 与 `allow_ebpf_cgroup` 均为 `false` 时拒绝；不支持明细 |
+| `lan_clients` | `enabled = true` 且 `allow_ebpf_tc = false` 时拒绝；不支持明细 |
+| `domain_attr` | `enabled = true` 且 `allow_domain_tracking = false` 时拒绝；不支持明细 |
+| `probe` | `enabled = true` 且 `probe_targets` 为空时拒绝；不支持明细 |
+| 其他未知模块 | 请求启用或请求明细一律拒绝 |
+
+## `[limits]`
+
+| 字段 | 类型 | 默认值 | 约束 |
+| :--- | :--- | :--- | :--- |
+| `min_interval_ms` | u64 | `1000` | 必须 `> 0`，钳制静态配置与提频租约最小周期 |
+| `max_boost_ttl_secs` | u64 | `60` | 必须 `> 0`，钳制单条提频租约最大有效期 |
+| `max_flow_entries` | u32 | `2000` | 必须 `> 0`，单次连接快照最大展示条数 |
+
+## `[probe]`
+
+| 字段 | 类型 | 默认值 | 约束 |
+| :--- | :--- | :--- | :--- |
+| `max_concurrency` | usize | `4` | `1..=32` |
+| `timeout_ms` | u64 | `1000` | `50..=10000` |
+| `count_per_cycle` | u32 | `3` | `1..=20` |
+| `max_targets` | usize | `16` | `1..=64` |
+
+## `[ebpf]`
+
+| 字段 | 类型 | 默认值 | 约束与说明 |
+| :--- | :--- | :--- | :--- |
+| `obj_path` | path \| none | 无 | 可选 eBPF ELF 对象文件路径 |
+| `tc_lan_ifaces` | string[] | `[]` | LAN 侧 TC 挂载接口列表 |
+| `tc_wan_ifaces` | string[] | `[]` | WAN 侧 TC 挂载接口列表 |
+| `cgroup_paths` | string[] | `[]` | 需计量的 cgroup v2 路径列表 |
+| `max_map_entries` | u32 | `4096` | 必须 `> 0`（来自 `pilotd_ebpf_common::MAX_FLOW_KEYS`） |
+| `max_map_bytes` | u64 | `16777216`（16 MiB） | 必须 `>= 65536`，按 `possible_cpus` 核算 Map 上限 |
+| `software_offload_active` | bool \| none | 无 | 显式标注是否存在软件卸载影响策略标记可见性 |
+
+## `[collector]`
+
+| 字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `default_interval_ms` | u32 \| none | 按档位推导（`basic` `15000` / 其他 `5000`） | 实际生效不低于 `max(limits.min_interval_ms, 1000)` |
+| `systemd_units` | string[] | `[]` | 需观测状态与重启次数的 systemd 服务单元列表 |
+| `dbus_socket` | path \| none | `"/run/dbus/system_bus_socket"` | 可选 D-Bus 套接字路径 |
+| `proc_root` | path \| none | `"/proc"` | 可选 procfs 根路径（测试隔离用） |
+| `sys_root` | path \| none | `"/sys"` | 可选 sysfs 根路径（测试隔离用） |
+| `use_netlink` | bool \| none | `true` | 是否使用原生 Netlink 采集 |
+
+## `[transport]`
+
+| 字段 | 类型 | 默认值 | 约束 |
+| :--- | :--- | :--- | :--- |
+| `flush_window_ms` | u64 | `300` | `>= 10` |
+| `max_samples_per_batch` | usize | `16` | `>= 1` |
+| `max_batch_bytes` | usize | `32768`（32 KiB） | `>= 1024` |
+| `ring_buffer_bytes` | usize | `4194304`（4 MiB） | `>= 65536` |
+| `max_buffered_batches` | usize | `4096` | `>= 1` |
+| `max_in_flight_batches` | u32 | `32` | `>= 1` |
+| `max_in_flight_bytes` | u64 | `1048576`（1 MiB） | `>= max_batch_bytes` |
+| `backfill_max_batches_per_sec` | u32 | `20` | `>= 1` |
+| `reconnect_backoff_min_ms` | u64 | `1000` | `>= 50` |
+| `reconnect_backoff_max_ms` | u64 | `30000` | `>= reconnect_backoff_min_ms` |
+
+## `[runtime]`
+
+| 字段 | 类型 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `status_file` | path \| none | 无 | 可选运行状态 JSON 文件路径 |
+| `pid_file` | path \| none | 无 | 可选 PID 文件路径 |

@@ -23,10 +23,11 @@ cargo clippy --locked --all-targets -- -D warnings
 echo "[check] 4/7 clippy (pilotd-ebpf-common, -D warnings)"
 cargo clippy --locked -p pilotd-ebpf-common --all-targets -- -D warnings
 
-echo "[check] 5/7 ts-rs DTO drift & web frontend build"
+echo "[check] 5/7 ts-rs DTO drift, web frontend & docs build"
 "$PILOTD_REPO_ROOT/scripts/check-web-types.sh"
 export PILOTD_WEB_DIST="$PILOTD_BUILD_DIR/web"
 "$PILOTD_REPO_ROOT/scripts/build-web.sh"
+"$PILOTD_REPO_ROOT/scripts/build-docs.sh"
 
 echo "[check] 6/7 unit & integration tests (default members + pilotd-ebpf-common)"
 cargo test --locked
@@ -86,7 +87,8 @@ for pkg_file in \
   test -f "$pkg_file"
 done
 
-bash -n scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
+bash -n scripts/build-docs.sh scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
+./scripts/build-docs.sh --help >/dev/null
 ./scripts/build-pacman.sh --help >/dev/null
 
 ws_ver="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' Cargo.toml | head -n 1)"
@@ -121,6 +123,14 @@ if [[ -e "$PILOTD_REPO_ROOT/target" ]]; then
 fi
 if [[ -e "$PILOTD_REPO_ROOT/web/dist" ]]; then
   echo "error: web build artifacts leaked into $PILOTD_REPO_ROOT/web/dist" >&2
+  exit 1
+fi
+if [[ -e "$PILOTD_REPO_ROOT/docs/.vitepress/dist" ]]; then
+  echo "error: docs build artifacts leaked into $PILOTD_REPO_ROOT/docs/.vitepress/dist" >&2
+  exit 1
+fi
+if [[ -e "$PILOTD_REPO_ROOT/docs/.vitepress/cache" ]]; then
+  echo "error: docs cache leaked into $PILOTD_REPO_ROOT/docs/.vitepress/cache" >&2
   exit 1
 fi
 if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' ! -name 'validate.rs' | grep -q .; then

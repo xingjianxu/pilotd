@@ -79,7 +79,7 @@ features:
         <tr>
           <td>阶段 3</td>
           <td>软路由观测与 eBPF 基础</td>
-          <td><code>nf_conntrack_acct=0</code> 兼容、连接明细零落盘（<code>db_hits=0</code>）、汉明守恒小时归档与撤权隔离通过</td>
+          <td><code>nf_conntrack_acct=0</code> 兼容、连接明细零落盘（<code>db_hits=0</code>）、Hamilton 守恒小时归档与撤权隔离通过</td>
           <td><a href="/pilotd/verification/phase3-issue-29-acceptance">phase3 (#29)</a></td>
         </tr>
         <tr>

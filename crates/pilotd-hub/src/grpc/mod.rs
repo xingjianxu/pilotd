@@ -21,11 +21,12 @@ use prost::Message;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
+use tokio_util::sync::CancellationToken;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::info;
 
-use crate::auth::{TokenStore, VerifiedToken};
+use crate::auth::{StreamRegistry, TokenStore, VerifiedToken};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -62,6 +63,49 @@ fn authenticate_rpc(tokens: &TokenStore, metadata: &MetadataMap) -> Result<Verif
         .ok_or_else(|| Status::unauthenticated("invalid or revoked node token"))
 }
 
+struct ControlStreamGuard {
+    streams: StreamRegistry,
+    token_id: String,
+    conn_id: Option<String>,
+    cancel: CancellationToken,
+}
+
+impl Drop for ControlStreamGuard {
+    fn drop(&mut self) {
+        if let Some(cid) = self.conn_id.take() {
+            self.streams.remove_control(&self.token_id, &cid);
+        } else {
+            self.streams
+                .release_stream(&self.token_id, None, &self.cancel);
+        }
+    }
+}
+
+struct DataStreamGuard {
+    streams: StreamRegistry,
+    token_id: String,
+    conn_id: String,
+    cancel: CancellationToken,
+}
+
+impl Drop for DataStreamGuard {
+    fn drop(&mut self) {
+        self.streams
+            .release_stream(&self.token_id, Some(&self.conn_id), &self.cancel);
+    }
+}
+
+fn revoked_notice() -> HubControl {
+    HubControl {
+        body: Some(HubCtrlBody::Error(ErrorNotice {
+            code: ErrorCode::TokenRevoked as i32,
+            message: "node token revoked".into(),
+            min_supported_protocol_version: MIN_SUPPORTED_PROTOCOL_VERSION,
+            max_supported_protocol_version: MAX_SUPPORTED_PROTOCOL_VERSION,
+        })),
+    }
+}
+
 #[derive(Clone)]
 pub struct PilotdGrpcService {
     tokens: TokenStore,
@@ -89,34 +133,37 @@ impl PilotdService for PilotdGrpcService {
         request: Request<Streaming<AgentControl>>,
     ) -> Result<Response<Self::ControlStreamStream>, Status> {
         let verified = authenticate_rpc(&self.tokens, request.metadata())?;
-        let mut inbound = request.into_inner();
-        let (tx, rx) = mpsc::channel(32);
         let streams = self.tokens.streams().clone();
         let token_id = verified.token_id;
         let auth_node_id = verified.node_id;
 
+        let cancel = streams.register_pending_control(&token_id);
+        if !self.tokens.is_token_active(&token_id) {
+            streams.release_stream(&token_id, None, &cancel);
+            return Err(Status::unauthenticated("token revoked or expired"));
+        }
+
+        let tokens = self.tokens.clone();
+        let mut inbound = request.into_inner();
+        let (tx, rx) = mpsc::channel(32);
+
         tokio::spawn(async move {
-            let mut active: Option<(String, tokio_util::sync::CancellationToken)> = None;
+            let mut guard = ControlStreamGuard {
+                streams,
+                token_id,
+                conn_id: None,
+                cancel,
+            };
+
             loop {
-                let maybe_item = if let Some((_, ref cancel)) = active {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            let _ = tx.send(Ok(HubControl {
-                                body: Some(HubCtrlBody::Error(ErrorNotice {
-                                    code: ErrorCode::TokenRevoked as i32,
-                                    message: "node token revoked".into(),
-                                    min_supported_protocol_version: MIN_SUPPORTED_PROTOCOL_VERSION,
-                                    max_supported_protocol_version: MAX_SUPPORTED_PROTOCOL_VERSION,
-                                })),
-                            })).await;
-                            let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
-                            break;
-                        }
-                        item = inbound.next() => item,
+                let maybe_item = tokio::select! {
+                    biased;
+                    _ = guard.cancel.cancelled() => {
+                        let _ = tx.send(Ok(revoked_notice())).await;
+                        let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
+                        break;
                     }
-                } else {
-                    inbound.next().await
+                    item = inbound.next() => item,
                 };
 
                 let Some(item) = maybe_item else {
@@ -158,13 +205,31 @@ impl PilotdService for PilotdGrpcService {
                             let _ = tx.send(Err(err.into_status())).await;
                             break;
                         }
-                        if let Some((prev, _)) = active.take() {
-                            streams.remove_control(&prev);
+                        if guard.cancel.is_cancelled() || !tokens.is_token_active(&guard.token_id) {
+                            let _ = tx.send(Ok(revoked_notice())).await;
+                            let _ = tx
+                                .send(Err(Status::unauthenticated("token revoked or expired")))
+                                .await;
+                            break;
                         }
-                        let entry = streams.register_control(&token_id, &auth_node_id);
-                        let conn_id = entry.conn_id.clone();
-                        info!(node_id = %auth_node_id, token_id = %token_id, conn_id = %conn_id, "control stream established");
-                        active = Some((conn_id.clone(), entry.cancel));
+                        if let Some(prev) = guard.conn_id.take() {
+                            guard.streams.remove_control(&guard.token_id, &prev);
+                            guard.cancel = guard.streams.register_pending_control(&guard.token_id);
+                            if !tokens.is_token_active(&guard.token_id) {
+                                let _ = tx.send(Ok(revoked_notice())).await;
+                                let _ = tx
+                                    .send(Err(Status::unauthenticated("token revoked or expired")))
+                                    .await;
+                                break;
+                            }
+                        }
+                        let conn_id = guard.streams.bind_control_conn(
+                            &guard.token_id,
+                            &auth_node_id,
+                            guard.cancel.clone(),
+                        );
+                        info!(node_id = %auth_node_id, token_id = %guard.token_id, conn_id = %conn_id, "control stream established");
+                        guard.conn_id = Some(conn_id.clone());
                         let ack = HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
                                 conn_id,
@@ -185,7 +250,7 @@ impl PilotdService for PilotdGrpcService {
                         }
                     }
                     Some(AgentCtrlBody::Ping(ping)) => {
-                        if active.is_none() {
+                        if guard.conn_id.is_none() {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(
                                     "HelloReq required before ControlPing",
@@ -207,7 +272,7 @@ impl PilotdService for PilotdGrpcService {
                     Some(AgentCtrlBody::ConfigAck(_))
                     | Some(AgentCtrlBody::StatusReport(_))
                     | Some(AgentCtrlBody::LeaseAck(_)) => {
-                        if active.is_none() {
+                        if guard.conn_id.is_none() {
                             let _ = tx
                                 .send(Err(Status::failed_precondition(
                                     "HelloReq required before control messages",
@@ -224,9 +289,6 @@ impl PilotdService for PilotdGrpcService {
                     }
                 }
             }
-            if let Some((conn_id, _)) = active {
-                streams.remove_control(&conn_id);
-            }
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
@@ -241,9 +303,8 @@ impl PilotdService for PilotdGrpcService {
         if binding.node_id != verified.node_id {
             return Err(Status::unauthenticated("x-node-id mismatch"));
         }
-        let cancel = self
-            .tokens
-            .streams()
+        let streams = self.tokens.streams().clone();
+        let cancel = streams
             .attach_data_stream(&verified.token_id, &verified.node_id, &binding.conn_id)
             .ok_or_else(|| {
                 Status::unauthenticated("x-conn-id is not active for authenticated node/token")
@@ -251,12 +312,19 @@ impl PilotdService for PilotdGrpcService {
 
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(32);
+        let guard = DataStreamGuard {
+            streams,
+            token_id: verified.token_id,
+            conn_id: binding.conn_id,
+            cancel,
+        };
         tokio::spawn(async move {
+            let _guard = guard;
             let mut acked_seq = 0u64;
             loop {
                 let maybe_item = tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => {
+                    _ = _guard.cancel.cancelled() => {
                         let _ = tx.send(Err(Status::unauthenticated("token revoked"))).await;
                         break;
                     }
@@ -303,13 +371,18 @@ impl PilotdService for PilotdGrpcService {
         if binding.node_id != verified.node_id {
             return Err(Status::unauthenticated("x-node-id mismatch"));
         }
-        let cancel = self
-            .tokens
-            .streams()
+        let streams = self.tokens.streams().clone();
+        let cancel = streams
             .attach_data_stream(&verified.token_id, &verified.node_id, &binding.conn_id)
             .ok_or_else(|| {
                 Status::unauthenticated("x-conn-id is not active for authenticated node/token")
             })?;
+        let _guard = DataStreamGuard {
+            streams,
+            token_id: verified.token_id,
+            conn_id: binding.conn_id,
+            cancel,
+        };
 
         let mut inbound = request.into_inner();
         let mut count = 0u64;
@@ -317,7 +390,7 @@ impl PilotdService for PilotdGrpcService {
         loop {
             let maybe_item = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => {
+                _ = _guard.cancel.cancelled() => {
                     return Err(Status::unauthenticated("token revoked"));
                 }
                 item = inbound.next() => item,

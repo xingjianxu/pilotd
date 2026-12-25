@@ -437,6 +437,14 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert!(!list_body.contains(&tok_b_plain));
 
     let conn = Connection::open(data.join("pilotd.db")).unwrap();
+    let jmode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jmode.to_lowercase(), "wal");
+    let autockpt: i64 = conn
+        .query_row("PRAGMA wal_autocheckpoint;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(autockpt, 1000);
     let stored_blobs: Vec<Vec<u8>> = conn
         .prepare("SELECT token_hash FROM node_tokens")
         .unwrap()
@@ -471,7 +479,28 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         Code::Unauthenticated
     );
 
-    // node-b succeeds on UDS
+    // node-b succeeds on UDS, and rejects cross-node token / unbound conn-id on UDS & FlowStream
+    let mut bad_uds_client =
+        AgentGrpcClient::new(uds_ch.clone(), "node-a", Some(tok_b_plain.clone()));
+    let (_bx, brx) = mpsc::channel(2);
+    assert_eq!(
+        bad_uds_client
+            .open_control_stream(brx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (_fx_bad, frx_bad) = mpsc::channel::<FlowSnapshot>(2);
+    assert_eq!(
+        bad_client
+            .send_flow_stream("bogus-conn", frx_bad)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+
     let mut client_b = AgentGrpcClient::new(uds_ch, "node-b", Some(tok_b_plain));
     let (b_tx, b_rx) = mpsc::channel(4);
     b_tx.send(AgentControl {
@@ -630,6 +659,38 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let reply = ws_stream.next().await.unwrap().unwrap();
     assert_eq!(reply.into_text().unwrap(), "pong:42");
 
+    // Missing/wrong CSRF rejected on rotate, revoke, and logout
+    let (st_rot_nocsrf, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("/api/v1/tokens/{tok_a_id}/rotate"),
+        vec![(COOKIE.as_str(), cookie_pair.clone())],
+        Some(json!({ "grace_ttl_secs": 60 })),
+    )
+    .await;
+    assert_eq!(st_rot_nocsrf, StatusCode::FORBIDDEN);
+    let (st_rev_nocsrf, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("/api/v1/tokens/{tok_a_id}/revoke"),
+        vec![(COOKIE.as_str(), cookie_pair.clone())],
+        None,
+    )
+    .await;
+    assert_eq!(st_rev_nocsrf, StatusCode::FORBIDDEN);
+    let (st_out_nocsrf, _, _, _) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/auth/logout",
+        vec![(COOKIE.as_str(), cookie_pair.clone())],
+        None,
+    )
+    .await;
+    assert_eq!(st_out_nocsrf, StatusCode::FORBIDDEN);
+
     let (st_out, _, _, _) = https_h1_request(
         port,
         &ca_pem,
@@ -664,6 +725,99 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     )
     .await;
     assert_eq!(st_gone, StatusCode::UNAUTHORIZED);
+
+    let _ = handles.shutdown_tx.send(true);
+    let _ = server_task.await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn pre_hello_revocation_and_expired_token_rotation_rules() {
+    let dir = temp_dir("prehello-expiry");
+    let certs = dir.join("certs");
+    let data = dir.join("data");
+    let (ca_pem, srv_pem, srv_key, _) = generate_test_certs(&certs);
+    let cfg = HubConfig {
+        server: ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            uds_path: None,
+            uds_mode: "0660".into(),
+            tls_cert: srv_pem,
+            tls_key: srv_key,
+            http2_keepalive_secs: 20,
+            http2_keepalive_timeout_secs: 45,
+        },
+        storage: StorageConfig {
+            data_dir: data.clone(),
+            db_path: Some(data.join("pilotd.db")),
+            sqlite_synchronous: "NORMAL".into(),
+        },
+        auth: AuthConfig {
+            session_ttl_secs: 3600,
+            login_rate_limit_per_min: 10,
+            trusted_origins: vec![],
+        },
+        runtime: RuntimeConfig::default(),
+    };
+    let (handles, server_task) = start_server(cfg).await.unwrap();
+    let port = handles.listen_addr.port();
+
+    // 1. Pre-HelloReq revocation immediately closes pending ControlStream and rejects delayed HelloReq.
+    let pre = handles.tokens.issue("node-pre", "prehello", None).unwrap();
+    let ch = connect_tls_channel(port, &ca_pem, "localhost")
+        .await
+        .unwrap();
+    let mut client = AgentGrpcClient::new(ch.clone(), "node-pre", Some(pre.token.clone()));
+    let (ctrl_tx, ctrl_rx) = mpsc::channel(4);
+    let mut ctrl_in = client.open_control_stream(ctrl_rx).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let rev = handles.tokens.revoke(&pre.metadata.token_id).unwrap();
+    assert_eq!(rev.closed_streams, 1);
+
+    let msg = tokio::time::timeout(Duration::from_secs(2), ctrl_in.message())
+        .await
+        .unwrap();
+    assert!(
+        msg.is_err()
+            || matches!(
+                msg.unwrap(),
+                Some(m) if matches!(m.body, Some(HubCtrlBody::Error(_)))
+            )
+    );
+    drop(ctrl_tx);
+
+    // 2. Rotating a short-TTL token caps expiration rather than extending it; expired token cannot be rotated or used.
+    let short = handles
+        .tokens
+        .issue("node-short", "short-ttl", Some(2))
+        .unwrap();
+    let orig_exp = short.metadata.expires_at_ms.unwrap();
+    let (_new_tok, capped_exp) = handles
+        .tokens
+        .rotate(&short.metadata.token_id, 600, Some("rotated"))
+        .unwrap();
+    assert_eq!(capped_exp, orig_exp);
+
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(handles
+        .tokens
+        .verify_agent_token("node-short", &short.token)
+        .is_none());
+    assert!(handles
+        .tokens
+        .rotate(&short.metadata.token_id, 60, None)
+        .is_err());
+
+    let mut expired_client = AgentGrpcClient::new(ch, "node-short", Some(short.token));
+    let (_tx, rx) = mpsc::channel(2);
+    assert_eq!(
+        expired_client
+            .open_control_stream(rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
 
     let _ = handles.shutdown_tx.send(true);
     let _ = server_task.await;

@@ -18,10 +18,17 @@ use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
 use tonic::Code;
 
-async fn spawn_minimal_hub() -> (String, String, tokio::task::JoinHandle<()>) {
-    let tmp = std::env::temp_dir().join(format!("pilotd-interop-{}.db", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let db = HubDb::open(&tmp, "NORMAL").unwrap();
+async fn spawn_minimal_hub() -> (
+    String,
+    String,
+    std::path::PathBuf,
+    tokio::task::JoinHandle<()>,
+) {
+    let dir = std::env::temp_dir().join(format!("pilotd-interop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("interop.db");
+    let db = HubDb::open(&db_path, "NORMAL").unwrap();
     let tokens = TokenStore::new(db, StreamRegistry::default());
     let issued = tokens.issue("node-interop-1", "test", None).unwrap();
 
@@ -33,15 +40,14 @@ async fn spawn_minimal_hub() -> (String, String, tokio::task::JoinHandle<()>) {
             .add_service(svc)
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await;
-        let _ = std::fs::remove_file(&tmp);
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    (format!("http://{addr}"), issued.token, handle)
+    (format!("http://{addr}"), issued.token, dir, handle)
 }
 
 #[tokio::test]
 async fn three_rpcs_binding_version_rejection_and_flow_ack_on_close() {
-    let (url, token, server) = spawn_minimal_hub().await;
+    let (url, token, tmp_dir, server) = spawn_minimal_hub().await;
     let channel = Channel::from_shared(url).unwrap().connect().await.unwrap();
     let mut client = AgentGrpcClient::new(channel, "node-interop-1", Some(token));
 
@@ -183,4 +189,5 @@ async fn three_rpcs_binding_version_rejection_and_flow_ack_on_close() {
 
     drop(ctrl_tx);
     server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

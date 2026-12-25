@@ -276,9 +276,14 @@ pub async fn start_server(
                     let acceptor = acceptor.clone();
                     let mux = ConnMuxService::new(http_router.clone(), grpc_router.clone(), peer);
                     tokio::spawn(async move {
-                        let tls_stream = match acceptor.accept(stream).await {
-                            Ok(s) => s,
-                            Err(_) => return,
+                        let tls_stream = match tokio::time::timeout(
+                            Duration::from_secs(10),
+                            acceptor.accept(stream),
+                        )
+                        .await
+                        {
+                            Ok(Ok(s)) => s,
+                            _ => return,
                         };
                         let io = TokioIo::new(tls_stream);
                         let mut builder = AutoBuilder::new(TokioExecutor::new());

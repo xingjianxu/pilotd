@@ -86,12 +86,20 @@ node "$REPO_ROOT/tests/e2e/phase1_issue9_browser.mjs" \
   "$CHROME_BIN" "https://127.0.0.1:$PORT" "$SPKI" "$ISO_DIR/chrome-profile" "$SECRETS_JSON"
 
 echo "[2/3] UDS 0660/0750 permission boundary check"
+chmod 0755 "$ISO_DIR" "$RT_DIR"
 test "$(stat -c '%a' "$RT_DIR/run/hub.sock")" = "660"
 test "$(stat -c '%a' "$RT_DIR/run")" = "750"
-if sudo -n -u nobody python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.connect('$RT_DIR/run/hub.sock')" 2>/dev/null; then
-  echo "error: unauthorized user 'nobody' was able to connect to hub.sock" >&2
-  exit 1
-fi
+NOBODY_ERR="$(sudo -n -u nobody python3 -c "
+import socket, sys
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.connect('$RT_DIR/run/hub.sock')
+    s.close()
+    print('ALLOWED')
+except PermissionError:
+    print('PERMISSION_DENIED')
+" 2>&1)"
+test "$NOBODY_ERR" = "PERMISSION_DENIED"
 python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.connect('$RT_DIR/run/hub.sock'); s.close()"
 
 echo "[3/3] Sanitized log audit"

@@ -428,11 +428,34 @@ async fn ws_upgrade(
     let Some(cancel) = state.sessions.register_ws(&sid) else {
         return json_error(StatusCode::UNAUTHORIZED, "session expired");
     };
-    ws.on_upgrade(move |socket| handle_ws(socket, cancel))
+    let sessions = state.sessions.clone();
+    ws.on_upgrade(move |socket| handle_ws(socket, sessions, sid, cancel))
         .into_response()
 }
 
-async fn handle_ws(mut socket: WebSocket, cancel: CancellationToken) {
+struct WsCleanupGuard {
+    sessions: SessionStore,
+    session_id: String,
+    cancel: CancellationToken,
+}
+
+impl Drop for WsCleanupGuard {
+    fn drop(&mut self) {
+        self.sessions.release_ws(&self.session_id, &self.cancel);
+    }
+}
+
+async fn handle_ws(
+    mut socket: WebSocket,
+    sessions: SessionStore,
+    session_id: String,
+    cancel: CancellationToken,
+) {
+    let _guard = WsCleanupGuard {
+        sessions,
+        session_id,
+        cancel: cancel.clone(),
+    };
     loop {
         tokio::select! {
             biased;

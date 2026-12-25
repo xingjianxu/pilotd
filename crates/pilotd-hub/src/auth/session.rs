@@ -112,7 +112,8 @@ impl SessionStore {
         let csrf_token = self.random_token()?;
         let now = Instant::now();
         let expires_at = now + self.ttl;
-        let expires_at_ms = now_ms().saturating_add(self.ttl.as_millis() as i64);
+        let expires_at_ms =
+            now_ms().saturating_add(i64::try_from(self.ttl.as_millis()).unwrap_or(i64::MAX));
 
         if let Ok(mut guard) = self.sessions.lock() {
             Self::sweep_locked(&mut guard, now);
@@ -182,6 +183,15 @@ impl SessionStore {
         let cancel = CancellationToken::new();
         rec.ws_tokens.push(cancel.clone());
         Some(cancel)
+    }
+
+    pub fn release_ws(&self, session_id: &str, cancel: &CancellationToken) {
+        cancel.cancel();
+        if let Ok(mut guard) = self.sessions.lock() {
+            if let Some(rec) = guard.get_mut(session_id) {
+                rec.ws_tokens.retain(|t| !t.is_cancelled());
+            }
+        }
     }
 
     pub fn logout(&self, session_id: &str) -> bool {

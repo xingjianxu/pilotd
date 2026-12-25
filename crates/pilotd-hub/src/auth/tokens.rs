@@ -94,27 +94,41 @@ pub struct StreamRegistry {
 }
 
 impl StreamRegistry {
-    pub fn register_control(&self, token_id: &str, node_id: &str) -> StreamEntry {
+    pub fn register_pending_control(&self, token_id: &str) -> CancellationToken {
+        let cancel = CancellationToken::new();
+        if let Ok(mut by_tok) = self.token_streams.lock() {
+            let list = by_tok.entry(token_id.to_string()).or_default();
+            list.retain(|t| !t.is_cancelled());
+            list.push(cancel.clone());
+        }
+        cancel
+    }
+
+    pub fn bind_control_conn(
+        &self,
+        token_id: &str,
+        node_id: &str,
+        cancel: CancellationToken,
+    ) -> String {
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let conn_id = format!("{node_id}-{id}");
-        let cancel = CancellationToken::new();
-
         if let Ok(mut conns) = self.conns.lock() {
             conns.insert(
                 conn_id.clone(),
                 ActiveConn {
                     token_id: token_id.to_string(),
                     node_id: node_id.to_string(),
-                    control_cancel: cancel.clone(),
+                    control_cancel: cancel,
                     stream_cancels: Vec::new(),
                 },
             );
         }
-        if let Ok(mut by_tok) = self.token_streams.lock() {
-            let list = by_tok.entry(token_id.to_string()).or_default();
-            list.retain(|t| !t.is_cancelled());
-            list.push(cancel.clone());
-        }
+        conn_id
+    }
+
+    pub fn register_control(&self, token_id: &str, node_id: &str) -> StreamEntry {
+        let cancel = self.register_pending_control(token_id);
+        let conn_id = self.bind_control_conn(token_id, node_id, cancel.clone());
         StreamEntry {
             token_id: token_id.to_string(),
             node_id: node_id.to_string(),
@@ -148,12 +162,44 @@ impl StreamRegistry {
         Some(cancel)
     }
 
-    pub fn remove_control(&self, conn_id: &str) {
+    pub fn release_stream(
+        &self,
+        token_id: &str,
+        conn_id: Option<&str>,
+        cancel: &CancellationToken,
+    ) {
+        cancel.cancel();
+        if let Some(cid) = conn_id {
+            if let Ok(mut conns) = self.conns.lock() {
+                if let Some(conn) = conns.get_mut(cid) {
+                    conn.stream_cancels.retain(|t| !t.is_cancelled());
+                }
+            }
+        }
+        if let Ok(mut by_tok) = self.token_streams.lock() {
+            if let Some(list) = by_tok.get_mut(token_id) {
+                list.retain(|t| !t.is_cancelled());
+                if list.is_empty() {
+                    by_tok.remove(token_id);
+                }
+            }
+        }
+    }
+
+    pub fn remove_control(&self, token_id: &str, conn_id: &str) {
         if let Ok(mut conns) = self.conns.lock() {
             if let Some(conn) = conns.remove(conn_id) {
                 conn.control_cancel.cancel();
                 for sc in conn.stream_cancels {
                     sc.cancel();
+                }
+            }
+        }
+        if let Ok(mut by_tok) = self.token_streams.lock() {
+            if let Some(list) = by_tok.get_mut(token_id) {
+                list.retain(|t| !t.is_cancelled());
+                if list.is_empty() {
+                    by_tok.remove(token_id);
                 }
             }
         }
@@ -376,23 +422,32 @@ impl TokenStore {
 
         let result = self.db.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let old_row: Option<(String, String, Option<i64>)> = tx
+            let old_row: Option<(String, String, Option<i64>, Option<i64>)> = tx
                 .query_row(
-                    "SELECT node_id, label, revoked_at_ms FROM node_tokens WHERE token_id = ?1",
+                    "SELECT node_id, label, expires_at_ms, revoked_at_ms FROM node_tokens WHERE token_id = ?1",
                     [token_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((node_id, old_label, revoked_at)) = old_row else {
+            let Some((node_id, old_label, existing_exp, revoked_at)) = old_row else {
                 return Ok(None);
             };
             if revoked_at.is_some() {
                 return Ok(Some(Err("cannot rotate a revoked token")));
             }
+            if existing_exp.map(|e| now >= e).unwrap_or(false) {
+                return Ok(Some(Err("cannot rotate an expired token")));
+            }
             let effective_label = label.map(str::trim).unwrap_or(&old_label).to_string();
+            if effective_label.len() > 128 {
+                return Ok(Some(Err("label exceeds 128 chars")));
+            }
+            let capped_exp = existing_exp
+                .map(|e| e.min(old_expires_at_ms))
+                .unwrap_or(old_expires_at_ms);
             tx.execute(
                 "UPDATE node_tokens SET expires_at_ms = ?1 WHERE token_id = ?2",
-                params![old_expires_at_ms, token_id],
+                params![capped_exp, token_id],
             )?;
             tx.execute(
                 "INSERT INTO node_tokens
@@ -408,13 +463,13 @@ impl TokenStore {
                 ],
             )?;
             tx.commit()?;
-            Ok(Some(Ok((node_id, effective_label))))
+            Ok(Some(Ok((node_id, effective_label, capped_exp))))
         })?;
 
         match result {
             None => Err(TokenError::NotFound),
             Some(Err(msg)) => Err(TokenError::Invalid(msg.into())),
-            Some(Ok((node_id, effective_label))) => Ok((
+            Some(Ok((node_id, effective_label, capped_exp))) => Ok((
                 IssuedToken {
                     token: new_raw,
                     metadata: TokenMetadata {
@@ -428,7 +483,7 @@ impl TokenStore {
                         status: "active",
                     },
                 },
-                old_expires_at_ms,
+                capped_exp,
             )),
         }
     }
@@ -461,6 +516,31 @@ impl TokenStore {
             revoked_at_ms,
             closed_streams,
         })
+    }
+
+    pub fn is_token_active(&self, token_id: &str) -> bool {
+        let now = now_ms();
+        let row: Option<(Option<i64>, Option<i64>)> = match self
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT expires_at_ms, revoked_at_ms FROM node_tokens WHERE token_id = ?1",
+                    [token_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
+        {
+            Some(r) => Some(r),
+            None => return false,
+        };
+        if let Some((expires_at_ms, revoked_at_ms)) = row {
+            revoked_at_ms.is_none() && !expires_at_ms.map(|e| now >= e).unwrap_or(false)
+        } else {
+            false
+        }
     }
 
     pub fn verify_agent_token(&self, node_id: &str, raw_token: &str) -> Option<VerifiedToken> {

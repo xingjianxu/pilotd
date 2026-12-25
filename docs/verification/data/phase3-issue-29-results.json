@@ -1,0 +1,73 @@
+{
+  "issue": 29,
+  "candidate_commit": "d76e9c3925e739cfa9c6c0afa9fc8ef575193deb",
+  "recorded_at_utc": "2026-12-25T12:01:35Z",
+  "host": {
+    "kernel": "Linux 7.3.0 x86_64 GNU/Linux",
+    "logical_cpus": 128,
+    "btf_present": true,
+    "nf_conntrack_acct": 0,
+    "nf_conntrack_count": 967,
+    "nf_conntrack_max": 262144,
+    "bpf_linker_available": false,
+    "iperf3_available": false,
+    "pppoe_interface_present": false
+  },
+  "release_binaries": {
+    "pilotd_hub": {
+      "bytes": 8766000,
+      "sha256": "14b431704fa611bf4ee69075ea4ca5cc0a2bc6da065b381e31d030d7e38fb15a"
+    },
+    "pilotd_agent": {
+      "bytes": 4977080,
+      "sha256": "04ba8457758b68bd44338da1a8fb219faef6eedcf66598ef44ef943132263abb"
+    }
+  },
+  "phase3_deliveries": [
+    { "issue": 20, "pr": 53, "merge_commit": "f3c64954c22ae576c3f3111bc67594ce2be53be8", "state": "CLOSED" },
+    { "issue": 21, "pr": 54, "merge_commit": "4263a34f5c9828c429b8b8e34cca5b0a3a67730a", "state": "CLOSED" },
+    { "issue": 22, "pr": 55, "merge_commit": "824fe073dd76b8b8b5d8f0de6cd84b2ab4b7496a", "state": "CLOSED" },
+    { "issue": 23, "pr": 56, "merge_commit": "12b64170ee41db78b4294a0ca3b39307480d645b", "state": "CLOSED" },
+    { "issue": 24, "pr": 57, "merge_commit": "6c32164c4541cca2ce2593bd51f5782681026b49", "state": "CLOSED" },
+    { "issue": 25, "pr": 58, "merge_commit": "0a99503700c664a7a6c3a10ba78bfa87d6817a19", "state": "CLOSED" },
+    { "issue": 26, "pr": 59, "merge_commit": "4133cc7be7c9acf2a958cadd4c082ee9bf3aef52", "state": "CLOSED" },
+    { "issue": 27, "pr": 60, "merge_commit": "d47c8b88826acde0fb647bc305ccfef780a99e7d", "state": "CLOSED" },
+    { "issue": 28, "pr": 61, "merge_commit": "d76e9c3925e739cfa9c6c0afa9fc8ef575193deb", "state": "CLOSED" }
+  ],
+  "integration_tests": {
+    "pilotd_agent": {
+      "conntrack_stats": { "passed": 2, "failed": 0 },
+      "ebpf_cgroup_collector": { "passed": 2, "failed": 0 },
+      "ebpf_tc_collector": { "passed": 2, "failed": 0 },
+      "lan_clients_collector": { "passed": 2, "failed": 0 },
+      "net_if_topology": { "passed": 3, "failed": 0 },
+      "probe_collector": { "passed": 3, "failed": 0 }
+    },
+    "pilotd_hub": {
+      "lan_client_hourly": { "passed": 3, "failed": 0 },
+      "leases_and_slow_client": { "passed": 2, "failed": 0 },
+      "router_detail_overview": { "passed": 1, "failed": 0 },
+      "topology_reassembly": { "passed": 1, "failed": 0 }
+    }
+  },
+  "e2e_scripts": {
+    "phase3_issue20": { "status": "PASS", "browser": "PASS" },
+    "phase3_issue21": { "status": "PASS", "tcp_rtt_ms_sample": 0.27737 },
+    "phase3_issue22": { "status": "PASS", "nf_conntrack_acct": 0 },
+    "phase3_issue23": { "status": "PASS", "browser": "PASS", "db_hits": 0, "log_hits": 0 }
+  },
+  "phase0_baseline_comparison": {
+    "phase0_hub_proto_reference": "N/A (stage 0 had no full hub binary)",
+    "phase0_agent_proto_bytes": 3250585,
+    "phase3_agent_release_bytes": 4977080,
+    "phase3_hub_release_bytes": 8766000,
+    "dev_unprivileged_cap_eff": "0000000000000000",
+    "dev_listening_sockets": 0
+  },
+  "uncovered_platforms": [
+    "Physical router hardware flow offload NIC bypass test",
+    "Real PPPoE WAN link on wks-lab (no PPPoE interface present)",
+    "Line-rate iperf3 forwarding throughput/tail-latency comparison (iperf3 missing on host)",
+    "100k-entry production conntrack stress test and < 6.6 clsact TC fallback"
+  ]
+}

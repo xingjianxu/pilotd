@@ -10,12 +10,18 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Duration;
 
+use pilotd_proto::v1::{ModuleState, ModuleStatus};
 use serde::Serialize;
 use thiserror::Error;
-use tracing::info;
+use tokio::sync::watch;
+use tracing::{debug, info};
 
-use crate::config::AgentConfig;
+use crate::collector::{Collector, NetIfCollector, SysCollector};
+use crate::config::{AgentConfig, EffectiveConfigSnapshot};
+use crate::scheduler::{CollectorScheduler, SchedulerConfig};
+use crate::source::SystemSources;
 use crate::version::BuildInfo;
 
 #[derive(Debug, Error)]
@@ -26,6 +32,41 @@ pub enum AgentError {
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+#[derive(Serialize)]
+struct ModuleStatusSummary {
+    module_id: String,
+    state: &'static str,
+    active_interval_ms: u32,
+    samples_emitted: u64,
+    errors: u64,
+    drops: u64,
+    reason: String,
+}
+
+impl From<&ModuleStatus> for ModuleStatusSummary {
+    fn from(s: &ModuleStatus) -> Self {
+        let state = match ModuleState::try_from(s.state).unwrap_or(ModuleState::Unspecified) {
+            ModuleState::Ok => "ok",
+            ModuleState::Disabled => "disabled",
+            ModuleState::Unauthorized => "unauthorized",
+            ModuleState::Unsupported => "unsupported",
+            ModuleState::PermissionDenied => "permission_denied",
+            ModuleState::Degraded => "degraded",
+            ModuleState::Error => "error",
+            ModuleState::Unspecified => "unspecified",
+        };
+        Self {
+            module_id: s.module_id.clone(),
+            state,
+            active_interval_ms: s.active_interval_ms,
+            samples_emitted: s.samples_emitted,
+            errors: s.errors,
+            drops: s.drops,
+            reason: s.reason.clone(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -43,6 +84,7 @@ struct StatusSnapshot<'a> {
     profile: &'static str,
     cap_eff: String,
     listening_sockets: usize,
+    modules: Vec<ModuleStatusSummary>,
 }
 
 fn ensure_dir_0750(dir: &Path) -> Result<(), AgentError> {
@@ -118,20 +160,21 @@ pub fn count_listening_sockets() -> usize {
     listening
 }
 
-pub async fn run(cfg: AgentConfig) -> Result<(), AgentError> {
-    let build = BuildInfo::current();
-    ensure_dir_0750(&cfg.node.state_dir)?;
+pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
+    let interval = cfg.effective_default_interval_ms();
+    vec![
+        Box::new(SysCollector::new(interval)),
+        Box::new(NetIfCollector::new(interval)),
+    ]
+}
 
-    let cap_eff = read_cap_eff();
-    let listening_sockets = count_listening_sockets();
-
-    if let Some(pid_file) = cfg.runtime.pid_file.as_deref() {
-        write_atomic(
-            pid_file,
-            format!("{}\n", std::process::id()).as_bytes(),
-            0o640,
-        )?;
-    }
+fn write_status(
+    cfg: &AgentConfig,
+    build: &BuildInfo,
+    cap_eff: &str,
+    listening_sockets: usize,
+    statuses: &[ModuleStatus],
+) -> Result<(), AgentError> {
     if let Some(status_file) = cfg.runtime.status_file.as_deref() {
         let snap = StatusSnapshot {
             pid: std::process::id(),
@@ -145,34 +188,113 @@ pub async fn run(cfg: AgentConfig) -> Result<(), AgentError> {
             node_id: &cfg.node.node_id,
             state_dir: &cfg.node.state_dir,
             profile: cfg.profile_name(),
-            cap_eff: cap_eff.clone(),
+            cap_eff: cap_eff.to_string(),
             listening_sockets,
+            modules: statuses.iter().map(ModuleStatusSummary::from).collect(),
         };
         write_atomic(status_file, serde_json::to_string(&snap)?.as_bytes(), 0o640)?;
     }
+    Ok(())
+}
+
+pub async fn run_with_shutdown(
+    cfg: AgentConfig,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), AgentError> {
+    let build = BuildInfo::current();
+    ensure_dir_0750(&cfg.node.state_dir)?;
+
+    let cap_eff = read_cap_eff();
+    let listening_sockets = count_listening_sockets();
+
+    let sources = SystemSources::from_paths(
+        cfg.proc_root(),
+        cfg.sys_root(),
+        cfg.dbus_socket(),
+        cfg.use_netlink(),
+    );
+    let offline_snapshot = EffectiveConfigSnapshot::load_from_state_dir(&cfg.node.state_dir);
+    let default_interval_ms = cfg.effective_default_interval_ms();
+    let sched_cfg = SchedulerConfig {
+        limits: cfg.limits.clone(),
+        default_interval_ms,
+        systemd_units: cfg.collector.systemd_units.clone(),
+        ..SchedulerConfig::default()
+    };
+
+    let (scheduler, mut sample_rx) = CollectorScheduler::start(
+        build_default_collectors(&cfg),
+        sources,
+        sched_cfg,
+        offline_snapshot.as_ref(),
+    );
+
+    if let Some(pid_file) = cfg.runtime.pid_file.as_deref() {
+        write_atomic(
+            pid_file,
+            format!("{}\n", std::process::id()).as_bytes(),
+            0o640,
+        )?;
+    }
+    write_status(
+        &cfg,
+        &build,
+        &cap_eff,
+        listening_sockets,
+        &scheduler.module_statuses(),
+    )?;
 
     info!(
         version = build.version,
         git_sha = build.git_sha,
         node_id = %cfg.node.node_id,
         profile = cfg.profile_name(),
+        default_interval_ms,
         listening_sockets,
         state_dir = %cfg.node.state_dir.display(),
         "pilotd-agent ready"
     );
 
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = async {
-            if let Some(ref mut s) = sigterm {
-                s.recv().await;
-            } else {
-                std::future::pending::<()>().await;
+    let mut status_tick = tokio::time::interval(Duration::from_secs(2));
+    status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
             }
-        } => {}
+            maybe_batch = sample_rx.recv() => {
+                if let Some(batch) = maybe_batch {
+                    debug!(
+                        module = %batch.module_id,
+                        samples = batch.samples.len(),
+                        collected_at_ms = batch.collected_at_ms,
+                        "collected metric batch"
+                    );
+                    let _ = write_status(
+                        &cfg,
+                        &build,
+                        &cap_eff,
+                        count_listening_sockets(),
+                        &scheduler.module_statuses(),
+                    );
+                }
+            }
+            _ = status_tick.tick() => {
+                let _ = write_status(
+                    &cfg,
+                    &build,
+                    &cap_eff,
+                    count_listening_sockets(),
+                    &scheduler.module_statuses(),
+                );
+            }
+        }
     }
+
+    scheduler.shutdown().await;
 
     if let Some(status_file) = cfg.runtime.status_file.as_deref() {
         remove_if_exists(status_file);
@@ -182,4 +304,25 @@ pub async fn run(cfg: AgentConfig) -> Result<(), AgentError> {
     }
     info!("pilotd-agent stopped cleanly");
     Ok(())
+}
+
+pub async fn run(cfg: AgentConfig) -> Result<(), AgentError> {
+    let (tx, rx) = watch::channel(false);
+    let sig_tx = tx.clone();
+    tokio::spawn(async move {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+        let _ = sig_tx.send(true);
+    });
+    run_with_shutdown(cfg, rx).await
 }

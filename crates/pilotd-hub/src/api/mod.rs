@@ -30,9 +30,9 @@ use crate::api::dto::{
     UpdateNodeConfigRequestDto, WsClientMessage, WsServerMessage,
 };
 use crate::api::overview::{
-    active_lease_dtos, build_conntrack_summary_dto, build_node_probes_dto, build_node_view,
-    build_overview_snapshot, build_storage_summary, empty_topology_dto, flow_snapshot_to_dto,
-    topology_to_dto,
+    active_lease_dtos, build_conntrack_summary_dto, build_node_detail_series,
+    build_node_probes_dto, build_node_view, build_overview_snapshot, build_storage_summary,
+    empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
 };
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
@@ -100,6 +100,12 @@ struct NodeHistoryQuery {
     max_points: Option<usize>,
 }
 
+#[derive(Deserialize)]
+struct NodeDetailSeriesQuery {
+    cpu: Option<String>,
+    iface: Option<String>,
+}
+
 const MAX_HISTORY_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 const MAX_HISTORY_METRICS: usize = 16;
 const DEFAULT_HISTORY_MAX_POINTS: usize = 300;
@@ -143,6 +149,10 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/nodes/{node_id}/topology", get(get_node_topology))
         .route("/api/v1/nodes/{node_id}/probes", get(get_node_probes))
         .route("/api/v1/nodes/{node_id}/conntrack", get(get_node_conntrack))
+        .route(
+            "/api/v1/nodes/{node_id}/series",
+            get(get_node_detail_series),
+        )
         .route("/api/v1/tokens", get(list_tokens).post(issue_token))
         .route("/api/v1/tokens/{token_id}/rotate", post(rotate_token))
         .route("/api/v1/tokens/{token_id}/revoke", post(revoke_token))
@@ -417,6 +427,16 @@ fn build_node_config_detail(state: &WebState, node_id: &str) -> NodeConfigDetail
             .map(|m| ModuleHealthDto {
                 module_id: m.module_id,
                 state: map_module_state(m.state),
+                coverage: match pilotd_proto::v1::CoverageState::try_from(m.coverage)
+                    .unwrap_or(pilotd_proto::v1::CoverageState::Unspecified)
+                {
+                    pilotd_proto::v1::CoverageState::Full => "full",
+                    pilotd_proto::v1::CoverageState::Partial => "partial",
+                    pilotd_proto::v1::CoverageState::Unknown => "unknown",
+                    pilotd_proto::v1::CoverageState::Unavailable => "unavailable",
+                    pilotd_proto::v1::CoverageState::Unspecified => "unspecified",
+                }
+                .to_string(),
                 active_interval_ms: m.active_interval_ms,
                 samples_emitted: m.samples_emitted,
                 errors: m.errors,
@@ -848,6 +868,24 @@ async fn get_node_conntrack(
         return resp;
     }
     let dto = build_conntrack_summary_dto(&node_id, &state.nodes, &state.realtime);
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
+async fn get_node_detail_series(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    AxumPath(node_id): AxumPath<String>,
+    Query(query): Query<NodeDetailSeriesQuery>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let dto = build_node_detail_series(
+        &node_id,
+        query.cpu.as_deref(),
+        query.iface.as_deref(),
+        &state.realtime,
+    );
     (StatusCode::OK, Json(dto)).into_response()
 }
 

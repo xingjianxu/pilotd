@@ -1,24 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type uPlot from "uplot";
 import { Alert, Button, Card, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
-import { fetchNodeHistory } from "../api/client";
+import {
+  fetchNodeConntrack,
+  fetchNodeDetailSeries,
+  fetchNodeHistory,
+  fetchNodeProbes,
+} from "../api/client";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import type {
   ActiveLeaseDto,
+  ConntrackSummaryDto,
   FlowEntryDto,
   FlowSnapshotDto,
   HistoryPointDto,
   HistoryQueryResponseDto,
   InterfaceInfoDto,
+  ModuleHealthDto,
   NeighborEntryDto,
+  NodeDetailSeriesDto,
   NodeTopologyDto,
+  ProbeTargetSummaryDto,
   RouteEntryDto,
   WireGuardPeerDto,
 } from "../generated";
 import {
   buildAlignedPair,
   formatBytes,
+  formatCountDatum,
+  formatCoverageLabel,
   formatDataAge,
+  formatDurationSecs,
+  formatLossPpmDatum,
+  formatModuleStateLabel,
+  formatMsDatum,
   formatPercentDatum,
   type OverviewState,
 } from "../stores/overviewStore";
@@ -61,6 +76,7 @@ type Props = {
   flowPaused: boolean;
   subTab: DetailSubTab;
   onBack: () => void;
+  onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
   onSubTabChange: (tab: DetailSubTab) => void;
   onFlowPausedChange: (paused: boolean) => void;
@@ -109,6 +125,22 @@ function buildHistoryPair(
   return [xs, y1, y2];
 }
 
+function findHistorySeriesByLabel(
+  historyData: HistoryQueryResponseDto,
+  metricId: string,
+  labelKey: string,
+  labelValue: string | null | undefined,
+): HistoryPointDto[] {
+  const candidates = historyData.series.filter((s) => s.metric_id === metricId);
+  if (candidates.length === 0) return [];
+  if (labelValue) {
+    const needle = `"${labelKey}":"${labelValue}"`;
+    const exact = candidates.find((s) => s.labels_json.includes(needle));
+    if (exact) return exact.points;
+  }
+  return candidates[0].points;
+}
+
 export function NodeDetailPage({
   nodeId,
   overview,
@@ -120,13 +152,21 @@ export function NodeDetailPage({
   flowPaused,
   subTab,
   onBack,
+  onSelectNode,
   onHistoryModeChange,
   onSubTabChange,
   onFlowPausedChange,
 }: Props) {
   const [clockTick, setClockTick] = useState(() => Date.now());
+  const [selectedCpu, setSelectedCpu] = useState<string>("total");
+  const [selectedIface, setSelectedIface] = useState<string>("");
+  const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
+  const [probesFallback, setProbesFallback] = useState<ProbeTargetSummaryDto[]>([]);
+  const [conntrackFallback, setConntrackFallback] = useState<ConntrackSummaryDto | null>(null);
   const [cpuReadout, setCpuReadout] = useState("游标：—");
+  const [softirqRateReadout, setSoftirqRateReadout] = useState("游标：—");
   const [netReadout, setNetReadout] = useState("游标：—");
+  const [ppsReadout, setPpsReadout] = useState("游标：—");
   const [flowFilter, setFlowFilter] = useState("");
   const [routeFilter, setRouteFilter] = useState("");
   const [frozenFlow, setFrozenFlow] = useState<FlowSnapshotDto | null>(null);
@@ -136,7 +176,21 @@ export function NodeDetailPage({
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const cpuChartRef = useRef<ChartHandle | null>(null);
+  const softirqRateChartRef = useRef<ChartHandle | null>(null);
   const netChartRef = useRef<ChartHandle | null>(null);
+  const ppsChartRef = useRef<ChartHandle | null>(null);
+
+  useEffect(() => {
+    setSelectedCpu("total");
+    setSelectedIface("");
+    setDetailSeries(null);
+    setProbesFallback([]);
+    setConntrackFallback(null);
+    setFrozenFlow(null);
+    setHistoryData(null);
+    setHistoryError(null);
+    setCustomRange(null);
+  }, [nodeId]);
 
   useEffect(() => {
     const id = window.setInterval(() => setClockTick(Date.now()), 1000);
@@ -152,6 +206,74 @@ export function NodeDetailPage({
     }
   }, [historyMode, rangePreset]);
 
+  const node = useMemo(
+    () => overview.nodes.find((n) => n.node_id === nodeId) ?? null,
+    [overview.nodes, nodeId],
+  );
+  const selectedOverviewSeries = overview.seriesByNode[nodeId];
+  const estimatedServerNowMs = overview.serverTimeMs + Math.max(0, clockTick - overview.receivedAtMs);
+
+  const availableCpus = useMemo(() => {
+    const list = detailSeries?.available_cpus?.length
+      ? detailSeries.available_cpus
+      : (node?.available_cpus ?? []);
+    return list.length > 0 ? list : ["total"];
+  }, [detailSeries?.available_cpus, node?.available_cpus]);
+
+  const availableIfaces = useMemo(() => {
+    const list = detailSeries?.available_ifaces?.length
+      ? detailSeries.available_ifaces
+      : (node?.available_ifaces ?? []);
+    if (list.length > 0) return list;
+    return selectedOverviewSeries?.primary_iface ? [selectedOverviewSeries.primary_iface] : [];
+  }, [detailSeries?.available_ifaces, node?.available_ifaces, selectedOverviewSeries?.primary_iface]);
+
+  const activeIface = useMemo(() => {
+    if (selectedIface && availableIfaces.includes(selectedIface)) return selectedIface;
+    if (node?.primary_net_if?.iface && availableIfaces.includes(node.primary_net_if.iface)) {
+      return node.primary_net_if.iface;
+    }
+    return availableIfaces[0] ?? "";
+  }, [selectedIface, availableIfaces, node?.primary_net_if?.iface]);
+
+  const activeCpu = useMemo(() => {
+    if (availableCpus.includes(selectedCpu)) return selectedCpu;
+    return availableCpus[0] ?? "total";
+  }, [availableCpus, selectedCpu]);
+
+  useEffect(() => {
+    if (historyMode) return;
+    let alive = true;
+    fetchNodeDetailSeries(nodeId, {
+      cpu: activeCpu,
+      iface: activeIface || undefined,
+    })
+      .then((res) => {
+        if (alive) setDetailSeries(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [nodeId, activeCpu, activeIface, historyMode, overview.deltaCount, overview.snapshotCount]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchNodeProbes(nodeId)
+      .then((res) => {
+        if (alive) setProbesFallback(res.targets);
+      })
+      .catch(() => {});
+    fetchNodeConntrack(nodeId)
+      .then((res) => {
+        if (alive) setConntrackFallback(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [nodeId, overview.snapshotCount]);
+
   const loadHistory = useCallback(
     async (startMs: number, endMs: number) => {
       setHistoryError(null);
@@ -160,8 +282,12 @@ export function NodeDetailPage({
           metricIds: [
             "sys.cpu.utilization",
             "sys.cpu.softirq_pct",
+            "sys.softirq.net_rx_rate",
+            "sys.softirq.net_tx_rate",
             "net_if.rx_bytes_rate",
             "net_if.tx_bytes_rate",
+            "net_if.rx_packets_rate",
+            "net_if.tx_packets_rate",
           ],
           startMs,
           endMs,
@@ -187,59 +313,76 @@ export function NodeDetailPage({
     void loadHistory(endMs - span, endMs);
   }, [historyMode, rangePreset, customRange, loadHistory]);
 
-  const node = useMemo(
-    () => overview.nodes.find((n) => n.node_id === nodeId) ?? null,
-    [overview.nodes, nodeId],
-  );
-  const selectedSeries = overview.seriesByNode[nodeId];
-  const estimatedServerNowMs = overview.serverTimeMs + Math.max(0, clockTick - overview.receivedAtMs);
-
   const cpuChartData = useMemo(() => {
     if (historyMode) {
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
-      const s1 =
-        historyData.series.find((s) => s.metric_id === "sys.cpu.utilization")?.points ?? [];
-      const s2 =
-        historyData.series.find((s) => s.metric_id === "sys.cpu.softirq_pct")?.points ?? [];
+      const s1 = findHistorySeriesByLabel(historyData, "sys.cpu.utilization", "cpu", activeCpu);
+      const s2 = findHistorySeriesByLabel(historyData, "sys.cpu.softirq_pct", "cpu", activeCpu);
       return buildHistoryPair(s1, s2, "weighted_mean", 1, historyData.granularity_ms);
     }
-    if (!selectedSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedSeries.cpu, selectedSeries.softirq, 1);
-  }, [historyMode, historyData, selectedSeries]);
+    if (detailSeries && detailSeries.node_id === nodeId && detailSeries.cpu === activeCpu) {
+      return buildAlignedPair(detailSeries.cpu_util, detailSeries.cpu_softirq_pct, 1);
+    }
+    if (!selectedOverviewSeries) return [[], [], []] as [number[], number[], number[]];
+    return buildAlignedPair(selectedOverviewSeries.cpu, selectedOverviewSeries.softirq, 1);
+  }, [historyMode, historyData, detailSeries, nodeId, activeCpu, selectedOverviewSeries]);
+
+  const softirqRateChartData = useMemo(() => {
+    if (historyMode) {
+      if (!historyData) return [[], [], []] as [number[], number[], number[]];
+      const s1 = findHistorySeriesByLabel(historyData, "sys.softirq.net_rx_rate", "cpu", activeCpu);
+      const s2 = findHistorySeriesByLabel(historyData, "sys.softirq.net_tx_rate", "cpu", activeCpu);
+      return buildHistoryPair(s1, s2, "effective_rate_per_sec", 1, historyData.granularity_ms);
+    }
+    if (detailSeries && detailSeries.node_id === nodeId && detailSeries.cpu === activeCpu) {
+      return buildAlignedPair(
+        detailSeries.softirq_net_rx_rate,
+        detailSeries.softirq_net_tx_rate,
+        1,
+      );
+    }
+    return [[], [], []] as [number[], number[], number[]];
+  }, [historyMode, historyData, detailSeries, nodeId, activeCpu]);
 
   const netChartData = useMemo(() => {
     if (historyMode) {
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
-      const rxList = historyData.series.filter((s) => s.metric_id === "net_if.rx_bytes_rate");
-      const txList = historyData.series.filter((s) => s.metric_id === "net_if.tx_bytes_rate");
-      const iface = selectedSeries?.primary_iface;
-      const rx =
-        (iface
-          ? rxList.find((s) => s.labels_json.includes(`"${iface}"`))
-          : rxList.find((s) => !s.labels_json.includes('"lo"'))) ?? rxList[0];
-      const tx =
-        (iface
-          ? txList.find((s) => s.labels_json.includes(`"${iface}"`))
-          : txList.find((s) => !s.labels_json.includes('"lo"'))) ?? txList[0];
-      return buildHistoryPair(
-        rx?.points ?? [],
-        tx?.points ?? [],
-        "effective_rate_per_sec",
-        1 / 1024,
-        historyData.granularity_ms,
-      );
+      const rx = findHistorySeriesByLabel(historyData, "net_if.rx_bytes_rate", "iface", activeIface);
+      const tx = findHistorySeriesByLabel(historyData, "net_if.tx_bytes_rate", "iface", activeIface);
+      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1 / 1024, historyData.granularity_ms);
     }
-    if (!selectedSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedSeries.net_rx, selectedSeries.net_tx, 1 / 1024);
-  }, [historyMode, historyData, selectedSeries]);
+    if (detailSeries && detailSeries.node_id === nodeId && detailSeries.iface === activeIface) {
+      return buildAlignedPair(detailSeries.if_rx_bytes_rate, detailSeries.if_tx_bytes_rate, 1 / 1024);
+    }
+    if (!selectedOverviewSeries) return [[], [], []] as [number[], number[], number[]];
+    return buildAlignedPair(selectedOverviewSeries.net_rx, selectedOverviewSeries.net_tx, 1 / 1024);
+  }, [historyMode, historyData, detailSeries, nodeId, activeIface, selectedOverviewSeries]);
+
+  const ppsChartData = useMemo(() => {
+    if (historyMode) {
+      if (!historyData) return [[], [], []] as [number[], number[], number[]];
+      const rx = findHistorySeriesByLabel(historyData, "net_if.rx_packets_rate", "iface", activeIface);
+      const tx = findHistorySeriesByLabel(historyData, "net_if.tx_packets_rate", "iface", activeIface);
+      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1, historyData.granularity_ms);
+    }
+    if (detailSeries && detailSeries.node_id === nodeId && detailSeries.iface === activeIface) {
+      return buildAlignedPair(detailSeries.if_rx_pps, detailSeries.if_tx_pps, 1);
+    }
+    return [[], [], []] as [number[], number[], number[]];
+  }, [historyMode, historyData, detailSeries, nodeId, activeIface]);
 
   useEffect(() => {
     cpuChartRef.current?.setData(cpuChartData);
   }, [cpuChartData]);
-
+  useEffect(() => {
+    softirqRateChartRef.current?.setData(softirqRateChartData);
+  }, [softirqRateChartData]);
   useEffect(() => {
     netChartRef.current?.setData(netChartData);
   }, [netChartData]);
+  useEffect(() => {
+    ppsChartRef.current?.setData(ppsChartData);
+  }, [ppsChartData]);
 
   const handleSelectRange = (preset: RangePreset) => {
     setCustomRange(null);
@@ -263,7 +406,18 @@ export function NodeDetailPage({
     }
     const label = new Date(ts * 1000).toLocaleTimeString();
     setCpuReadout(
-      `${label} · CPU ${v1 !== null ? `${v1.toFixed(1)}%` : "无数据"} · SoftIRQ ${v2 !== null ? `${v2.toFixed(1)}%` : "无数据"}`,
+      `${label} · CPU ${v1 !== null ? `${v1.toFixed(1)}%` : "无数据"} · SoftIRQ 时间占比 ${v2 !== null ? `${v2.toFixed(1)}%` : "无数据"}`,
+    );
+  }, []);
+
+  const onSoftirqRateCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
+    if (ts == null) {
+      setSoftirqRateReadout("游标：—");
+      return;
+    }
+    const label = new Date(ts * 1000).toLocaleTimeString();
+    setSoftirqRateReadout(
+      `${label} · NET_RX ${v1 !== null ? `${v1.toFixed(1)} 次/s` : "无数据"} · NET_TX ${v2 !== null ? `${v2.toFixed(1)} 次/s` : "无数据"}`,
     );
   }, []);
 
@@ -275,6 +429,17 @@ export function NodeDetailPage({
     const label = new Date(ts * 1000).toLocaleTimeString();
     setNetReadout(
       `${label} · RX ${v1 !== null ? `${v1.toFixed(1)} KiB/s` : "无数据"} · TX ${v2 !== null ? `${v2.toFixed(1)} KiB/s` : "无数据"}`,
+    );
+  }, []);
+
+  const onPpsCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
+    if (ts == null) {
+      setPpsReadout("游标：—");
+      return;
+    }
+    const label = new Date(ts * 1000).toLocaleTimeString();
+    setPpsReadout(
+      `${label} · RX ${v1 !== null ? `${v1.toFixed(1)} pkt/s` : "无数据"} · TX ${v2 !== null ? `${v2.toFixed(1)} pkt/s` : "无数据"}`,
     );
   }, []);
 
@@ -377,6 +542,106 @@ export function NodeDetailPage({
     [],
   );
 
+  const probeColumns: DataTableColumn<ProbeTargetSummaryDto>[] = useMemo(
+    () => [
+      { key: "target", title: "目标", dataIndex: "target", width: 200 },
+      {
+        key: "protocol",
+        title: "协议",
+        dataIndex: "protocol",
+        width: 90,
+        render: (_v, r) => <Tag>{r.protocol.toUpperCase()}</Tag>,
+      },
+      {
+        key: "rtt",
+        title: "RTT",
+        dataIndex: "rtt_ms",
+        width: 100,
+        render: (_v, r) => <span className="tabular">{formatMsDatum(r.rtt_ms)}</span>,
+      },
+      {
+        key: "jitter",
+        title: "Jitter",
+        dataIndex: "jitter_ms",
+        width: 100,
+        render: (_v, r) => <span className="tabular">{formatMsDatum(r.jitter_ms)}</span>,
+      },
+      {
+        key: "loss",
+        title: "丢包率",
+        dataIndex: "loss_ppm",
+        width: 100,
+        render: (_v, r) => <span className="tabular">{formatLossPpmDatum(r.loss_ppm)}</span>,
+      },
+      {
+        key: "counts",
+        title: "发送 / 丢失",
+        dataIndex: "sent",
+        width: 120,
+        render: (_v, r) => (
+          <span className="tabular">{`${formatCountDatum(r.sent)} / ${formatCountDatum(r.lost)}`}</span>
+        ),
+      },
+      {
+        key: "dns",
+        title: "DNS 耗时",
+        dataIndex: "dns_duration_ms",
+        width: 110,
+        render: (_v, r) => <span className="tabular">{formatMsDatum(r.dns_duration_ms)}</span>,
+      },
+    ],
+    [],
+  );
+
+  const moduleColumns: DataTableColumn<ModuleHealthDto>[] = useMemo(
+    () => [
+      { key: "module_id", title: "模块", dataIndex: "module_id", width: 130 },
+      {
+        key: "state",
+        title: "状态",
+        dataIndex: "state",
+        width: 120,
+        render: (_v, m) => <Tag>{formatModuleStateLabel(m.state)}</Tag>,
+      },
+      {
+        key: "coverage",
+        title: "覆盖",
+        dataIndex: "coverage",
+        width: 110,
+        render: (_v, m) => <Tag>{formatCoverageLabel(m.coverage)}</Tag>,
+      },
+      {
+        key: "interval",
+        title: "生效周期",
+        dataIndex: "active_interval_ms",
+        width: 100,
+        render: (_v, m) => <span className="tabular">{`${m.active_interval_ms}ms`}</span>,
+      },
+      {
+        key: "samples",
+        title: "样本数",
+        dataIndex: "samples_emitted",
+        width: 100,
+        render: (_v, m) => <span className="tabular">{String(m.samples_emitted)}</span>,
+      },
+      {
+        key: "errors",
+        title: "错误 / 丢弃",
+        dataIndex: "errors",
+        width: 115,
+        render: (_v, m) => <span className="tabular">{`${m.errors} / ${m.drops}`}</span>,
+      },
+      {
+        key: "reason",
+        title: "说明",
+        dataIndex: "reason",
+        width: 260,
+        render: (_v, m) => <span className="muted">{m.reason || "—"}</span>,
+      },
+    ],
+    [],
+  );
+
   const filteredRoutes = useMemo(() => {
     const routes = topology?.routes ?? [];
     const q = routeFilter.trim().toLowerCase();
@@ -432,8 +697,8 @@ export function NodeDetailPage({
         key: "pppoe",
         title: "PPPoE 在线",
         dataIndex: "pppoe_uptime_secs",
-        width: 100,
-        render: (_v, r) => (r.pppoe_uptime_secs !== null ? `${r.pppoe_uptime_secs}s` : "-"),
+        width: 110,
+        render: (_v, r) => formatDurationSecs(r.pppoe_uptime_secs),
       },
       {
         key: "mac",
@@ -553,6 +818,20 @@ export function NodeDetailPage({
 
   const effectiveLeases = leases.length > 0 ? leases : (node?.active_leases ?? []);
   const memStats = overview.storage;
+  const conntrack = node?.conntrack ?? conntrackFallback;
+  const probes = (node?.probes && node.probes.length > 0) ? node.probes : probesFallback;
+  const pppoeUptime =
+    node?.pppoe_uptime_secs ??
+    topology?.interfaces.find((i) => i.pppoe_uptime_secs !== null)?.pppoe_uptime_secs ??
+    null;
+  const sampleTimestampText = node?.last_sample_at_ms
+    ? new Date(node.last_sample_at_ms).toLocaleString()
+    : "无样本";
+  const isStale =
+    !node?.online ||
+    node.backfilling ||
+    (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > 30_000);
+  const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
   return (
     <div style={{ display: "grid", gap: 12 }}>
@@ -562,12 +841,24 @@ export function NodeDetailPage({
             <Button size="small" onClick={onBack}>
               返回总览
             </Button>
-            <h2 className="section-title">{`节点详情 · ${nodeId}`}</h2>
+            <h2 className="section-title">{`软路由详情 · ${nodeId}`}</h2>
+            {onSelectNode && overview.nodes.length > 1 && (
+              <select
+                aria-label="切换节点"
+                className="detail-select"
+                value={nodeId}
+                onChange={(e) => onSelectNode(e.target.value)}
+              >
+                {overview.nodes.map((n) => (
+                  <option key={n.node_id} value={n.node_id}>
+                    {`${n.node_id} (${n.online ? "在线" : "离线"})`}
+                  </option>
+                ))}
+              </select>
+            )}
             <Tag>{node?.online ? "在线" : "离线"}</Tag>
-            {node && (
-              <span className="muted tabular">
-                {`${node.hostname || "-"} · ${node.arch || "-"} · 数据年龄 ${formatDataAge(node.last_sample_at_ms, estimatedServerNowMs)} · CPU ${formatPercentDatum(node.cpu_utilization)}`}
-              </span>
+            {isStale && node?.last_sample_at_ms !== null && (
+              <Tag>{`历史快照 · ${sampleTimestampText}`}</Tag>
             )}
           </div>
           <div className="topbar-group">
@@ -588,6 +879,56 @@ export function NodeDetailPage({
           </div>
         </div>
 
+        <div className="summary-kv-grid tabular" style={{ marginBottom: 10 }}>
+          <div className="summary-kv">
+            <span className="muted">主机 / 架构</span>
+            <span>{`${node?.hostname || "-"} · ${node?.arch || "-"}`}</span>
+          </div>
+          <div className="summary-kv">
+            <span className="muted">内核 / Agent 版本</span>
+            <span>{`${node?.kernel_release || "-"} · v${node?.agent_version || "-"}`}</span>
+          </div>
+          <div className="summary-kv">
+            <span className="muted">PPPoE 在线时长</span>
+            <span>{pppoeUptime !== null ? formatDurationSecs(pppoeUptime) : "无 PPPoE 接口"}</span>
+          </div>
+          <div className="summary-kv">
+            <span className="muted">数据年龄 / 采集时间</span>
+            <span>{`${formatDataAge(node?.last_sample_at_ms ?? null, estimatedServerNowMs)} · ${sampleTimestampText}`}</span>
+          </div>
+          <div className="summary-kv">
+            <span className="muted">CPU / SoftIRQ 时间占比</span>
+            <span>
+              {node
+                ? `${formatPercentDatum(node.cpu_utilization)} / ${formatPercentDatum(node.softirq_pct)}`
+                : "无数据"}
+            </span>
+          </div>
+          <div className="summary-kv">
+            <span className="muted">Conntrack 使用率</span>
+            <span>
+              {conntrack?.capacity_available
+                ? `${formatPercentDatum(conntrack.utilization_pct)} (${formatCountDatum(conntrack.count)}/${formatCountDatum(conntrack.max)})`
+                : conntrack
+                  ? formatModuleStateLabel(conntrack.module_state)
+                  : "无数据"}
+            </span>
+          </div>
+        </div>
+
+        <div className="module-badges tabular" style={{ marginBottom: 8 }}>
+          <span className="muted">内核能力：</span>
+          {(node?.capabilities ?? []).length === 0 ? (
+            <span className="muted">无上报</span>
+          ) : (
+            (node?.capabilities ?? []).map((c) => (
+              <Tag key={`cap-${c.module_id}`} title={c.reason || undefined}>
+                {`${c.module_id}:${formatModuleStateLabel(c.state)}${c.supports_details ? "·明细" : ""}`}
+              </Tag>
+            ))
+          )}
+        </div>
+
         <div className="module-badges tabular">
           {RANGE_OPTIONS.map((opt) => (
             <Button
@@ -604,6 +945,34 @@ export function NodeDetailPage({
               重置缩放
             </Button>
           )}
+          <select
+            aria-label="选择 CPU 核心"
+            className="detail-select"
+            value={activeCpu}
+            onChange={(e) => setSelectedCpu(e.target.value)}
+          >
+            {availableCpus.map((c) => (
+              <option key={c} value={c}>
+                {c === "total" ? "CPU: 总计" : `CPU: ${c}`}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="选择网络接口"
+            className="detail-select"
+            value={activeIface}
+            onChange={(e) => setSelectedIface(e.target.value)}
+          >
+            {availableIfaces.length === 0 ? (
+              <option value="">无接口</option>
+            ) : (
+              availableIfaces.map((name) => (
+                <option key={name} value={name}>
+                  {`接口: ${name}`}
+                </option>
+              ))
+            )}
+          </select>
           {effectiveLeases.length === 0 ? (
             <span className="muted">当前无活跃提频租约</span>
           ) : (
@@ -640,15 +1009,15 @@ export function NodeDetailPage({
           <div className="cursor-bar tabular">
             <span>
               {historyMode && historyData
-                ? `历史趋势（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s · 未申请租约）`
-                : "实时提频模式"}
+                ? `历史趋势 · ${activeCpu}（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s）`
+                : `实时 · ${activeCpu}`}
             </span>
             <span>{cpuReadout}</span>
           </div>
           <UPlotBridge
             ref={cpuChartRef}
             title="CPU 与 SoftIRQ 时间占比 (%)"
-            labels={["CPU", "SoftIRQ"]}
+            labels={["CPU", "SoftIRQ%"]}
             unit="%"
             themeKey={theme}
             syncKey={SYNC_KEY}
@@ -660,12 +1029,30 @@ export function NodeDetailPage({
 
         <Card>
           <div className="cursor-bar tabular">
-            <span>{`主网卡: ${selectedSeries?.primary_iface ?? "无"}`}</span>
+            <span>{`SoftIRQ 触发频次（非 CPU 占比） · ${activeCpu}`}</span>
+            <span>{softirqRateReadout}</span>
+          </div>
+          <UPlotBridge
+            ref={softirqRateChartRef}
+            title="NET_RX / NET_TX 次数/秒"
+            labels={["NET_RX", "NET_TX"]}
+            unit="/s"
+            themeKey={theme}
+            syncKey={SYNC_KEY}
+            initialData={softirqRateChartData}
+            onCursorReadout={onSoftirqRateCursor}
+            onZoomRange={handleZoomRange}
+          />
+        </Card>
+
+        <Card>
+          <div className="cursor-bar tabular">
+            <span>{`接口吞吐 · ${activeIface || "无"}`}</span>
             <span>{netReadout}</span>
           </div>
           <UPlotBridge
             ref={netChartRef}
-            title="主网卡吞吐 (KiB/s)"
+            title="接口吞吐 (KiB/s)"
             labels={["RX", "TX"]}
             unit=" KiB/s"
             themeKey={theme}
@@ -674,6 +1061,90 @@ export function NodeDetailPage({
             onCursorReadout={onNetCursor}
             onZoomRange={handleZoomRange}
           />
+        </Card>
+
+        <Card>
+          <div className="cursor-bar tabular">
+            <span>{`接口包速率 · ${activeIface || "无"}`}</span>
+            <span>{ppsReadout}</span>
+          </div>
+          <UPlotBridge
+            ref={ppsChartRef}
+            title="接口 PPS (pkt/s)"
+            labels={["RX PPS", "TX PPS"]}
+            unit=" pps"
+            themeKey={theme}
+            syncKey={SYNC_KEY}
+            initialData={ppsChartData}
+            onCursorReadout={onPpsCursor}
+            onZoomRange={handleZoomRange}
+          />
+        </Card>
+      </div>
+
+      <div className="charts-grid">
+        <Card>
+          <div className="section-header">
+            <h3 className="section-title">Conntrack 容量与异常统计</h3>
+            {conntrack && <Tag>{formatModuleStateLabel(conntrack.module_state)}</Tag>}
+          </div>
+          {!conntrack ? (
+            <span className="muted">暂无 Conntrack 上报</span>
+          ) : (
+            <div style={{ display: "grid", gap: 8 }}>
+              {conntrack.reason && <Alert tone="info" title={conntrack.reason} />}
+              <div className="summary-kv-grid tabular">
+                <div className="summary-kv">
+                  <span className="muted">当前 / 上限</span>
+                  <span>
+                    {`${formatCountDatum(conntrack.count)} / ${formatCountDatum(conntrack.max)}`}
+                  </span>
+                </div>
+                <div className="summary-kv">
+                  <span className="muted">使用率</span>
+                  <span>{formatPercentDatum(conntrack.utilization_pct)}</span>
+                </div>
+                <div className="summary-kv">
+                  <span className="muted">insert_failed</span>
+                  <span>{formatCountDatum(conntrack.insert_failed)}</span>
+                </div>
+                <div className="summary-kv">
+                  <span className="muted">drop</span>
+                  <span>{formatCountDatum(conntrack.drop)}</span>
+                </div>
+                <div className="summary-kv">
+                  <span className="muted">early_drop</span>
+                  <span>{formatCountDatum(conntrack.early_drop)}</span>
+                </div>
+              </div>
+              {!conntrack.stats_available && (
+                <span className="muted">每 CPU 异常统计不可用或受权限限制，容量统计独立展示。</span>
+              )}
+            </div>
+          )}
+        </Card>
+
+        <Card>
+          <div className="section-header">
+            <h3 className="section-title">主动探测结果</h3>
+            {probeModule && <Tag>{formatModuleStateLabel(probeModule.state)}</Tag>}
+          </div>
+          {probes.length === 0 ? (
+            <span className="muted">
+              {probeModule
+                ? `探测模块状态：${formatModuleStateLabel(probeModule.state)}${probeModule.reason ? `（${probeModule.reason}）` : ""}`
+                : "未配置或暂无探测结果"}
+            </span>
+          ) : (
+            <DataTable<ProbeTargetSummaryDto>
+              rowKey={(r) => `${r.protocol}-${r.target}`}
+              size="small"
+              pagination={false}
+              columns={probeColumns}
+              dataSource={probes}
+              scroll={{ x: 760 }}
+            />
+          )}
         </Card>
       </div>
 
@@ -728,17 +1199,14 @@ export function NodeDetailPage({
         </div>
 
         {subTab === "metrics" ? (
-          <div className="module-badges tabular">
-            {(node?.modules ?? []).length === 0 ? (
-              <span className="muted">暂无模块上报</span>
-            ) : (
-              (node?.modules ?? []).map((m) => (
-                <Tag key={m.module_id}>
-                  {`${m.module_id}:${m.state} · ${m.active_interval_ms}ms · ${m.samples_emitted} 样本`}
-                </Tag>
-              ))
-            )}
-          </div>
+          <DataTable<ModuleHealthDto>
+            rowKey="module_id"
+            size="small"
+            pagination={false}
+            columns={moduleColumns}
+            dataSource={node?.modules ?? []}
+            scroll={{ x: 860 }}
+          />
         ) : subTab === "flows" ? (
           <div style={{ display: "grid", gap: 10 }}>
             {flowPaused && (

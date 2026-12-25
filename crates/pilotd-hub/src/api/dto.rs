@@ -153,6 +153,8 @@ pub struct PrimaryInterfaceDto {
 pub struct ModuleHealthDto {
     pub module_id: String,
     pub state: String,
+    #[serde(default)]
+    pub coverage: String,
     pub active_interval_ms: u32,
     #[ts(type = "number")]
     pub samples_emitted: u64,
@@ -383,7 +385,37 @@ pub struct NodeOverviewDto {
     pub primary_net_if: Option<PrimaryInterfaceDto>,
     pub modules: Vec<ModuleHealthDto>,
     #[serde(default)]
+    pub capabilities: Vec<ModuleCapabilityDto>,
+    #[serde(default)]
     pub active_leases: Vec<ActiveLeaseDto>,
+    #[serde(default)]
+    pub conntrack: Option<ConntrackSummaryDto>,
+    #[serde(default)]
+    pub probes: Vec<ProbeTargetSummaryDto>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub pppoe_uptime_secs: Option<u64>,
+    #[serde(default)]
+    pub available_cpus: Vec<String>,
+    #[serde(default)]
+    pub available_ifaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct NodeDetailSeriesDto {
+    pub node_id: String,
+    pub cpu: String,
+    pub iface: Option<String>,
+    pub available_cpus: Vec<String>,
+    pub available_ifaces: Vec<String>,
+    pub cpu_util: Vec<SeriesPointDto>,
+    pub cpu_softirq_pct: Vec<SeriesPointDto>,
+    pub softirq_net_rx_rate: Vec<SeriesPointDto>,
+    pub softirq_net_tx_rate: Vec<SeriesPointDto>,
+    pub if_rx_bytes_rate: Vec<SeriesPointDto>,
+    pub if_tx_bytes_rate: Vec<SeriesPointDto>,
+    pub if_rx_pps: Vec<SeriesPointDto>,
+    pub if_tx_pps: Vec<SeriesPointDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -668,6 +700,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;
+    NodeDetailSeriesDto::export_all_to(out_dir)?;
     SeriesPointDto::export_all_to(out_dir)?;
     NodeSeriesDto::export_all_to(out_dir)?;
     StorageSummaryDto::export_all_to(out_dir)?;

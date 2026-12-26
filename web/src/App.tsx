@@ -9,7 +9,8 @@ import type {
   SessionResponseDto,
   WsServerMessage,
 } from "./generated";
-import { ConsoleLayout, type ActiveTab, type DetailSubTab } from "./components/ConsoleLayout";
+import { ConsoleLayout } from "./components/ConsoleLayout";
+import { readRoute, routePath, type DetailSubTab, type Route } from "./navigation";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
@@ -42,12 +43,10 @@ export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [session, setSession] = useState<SessionResponseDto | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
-  const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
+  const [route, setRoute] = useState(readRoute);
   const [detailHistoryMode, setDetailHistoryMode] = useState(false);
   const [detailCpuMode, setDetailCpuMode] = useState<"total" | "cores">("total");
   const [memoryLive, setMemoryLive] = useState(false);
-  const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
   const [flowPaused, setFlowPaused] = useState(false);
@@ -151,6 +150,13 @@ export default function App() {
       return next;
     });
   }, [overview.nodes]);
+
+  // Resolve pasted node IDs against the initial overview before requesting details.
+  const pendingNode = route.page === "detail" && !knownNodes.has(route.nodeId)
+    && !overview.nodes.some((node) => node.node_id === route.nodeId);
+  const activeTab = pendingNode ? "overview" : route.page;
+  const detailNodeId = route.page === "detail" && !pendingNode ? route.nodeId : null;
+  const detailSubTab = route.page === "detail" ? route.section : "metrics";
 
   const nodeOptions = useMemo(() => Array.from(knownNodes, ([id, online]) => ({
     id, online, cached: activeTab === "detail" && id !== detailNodeId,
@@ -272,10 +278,6 @@ export default function App() {
       return;
     }
 
-    fetchOverview()
-      .then((snap) => setOverview((prev) => applySnapshot(prev, snap)))
-      .catch(() => {});
-
     const client = new PilotdWsClient({
       onState: setWsState,
       onMessage: handleWsMessage,
@@ -283,6 +285,12 @@ export default function App() {
     wsRef.current = client;
     client.setSubscription(computeSubscription());
     client.connect();
+
+    fetchOverview()
+      .then((snap) => {
+        if (wsRef.current === client) setOverview((prev) => applySnapshot(prev, snap));
+      })
+      .catch(() => {});
 
     return () => {
       client.close();
@@ -324,20 +332,46 @@ export default function App() {
     };
   }, []);
 
-  const handleOpenNodeDetail = useCallback((nodeId: string) => {
-    setDetailNodeId(nodeId);
-    setDetailHistoryMode(false);
-    setDetailCpuMode("total");
-    setDetailSubTab("metrics");
-    setMemoryLive(false);
-    setFlowPaused(false);
-    setActiveTab("detail");
+  const navigate = useCallback((next: Route, replace = false) => {
+    const path = routePath(next);
+    if (window.location.pathname !== path) {
+      if (replace) window.history.replaceState(null, "", path);
+      else window.history.pushState(null, "", path);
+    }
+    const changingNode = next.page !== "detail" || next.nodeId !== detailNodeId;
+    if (changingNode) {
+      setDetailHistoryMode(false);
+      setDetailCpuMode("total");
+      setClientsHistoryMode(false);
+      setDomainsHistoryMode(false);
+    }
+    if (changingNode || next.section !== "memory") setMemoryLive(false);
+    if (changingNode || next.section !== "flows") setFlowPaused(false);
+    setRoute(next);
+  }, [detailNodeId]);
+
+  useEffect(() => {
+    const restore = () => navigate(readRoute(), true);
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [navigate]);
+
+  useEffect(() => {
+    if (pendingNode && overview.snapshotCount > 0) navigate({ page: "overview" }, true);
+  }, [pendingNode, overview.snapshotCount, navigate]);
+
+  useEffect(() => {
+    // Canonicalize a pasted URL without adding an invalid entry to history.
+    const path = routePath(readRoute());
+    if (window.location.pathname !== path) window.history.replaceState(null, "", path);
   }, []);
 
+  const handleOpenNodeDetail = (nodeId: string) => {
+    navigate({ page: "detail", nodeId, section: "metrics" });
+  };
+
   const handleSectionChange = (section: DetailSubTab) => {
-    setDetailSubTab(section);
-    if (section !== "memory") setMemoryLive(false);
-    if (section !== "flows") setFlowPaused(false);
+    if (detailNodeId) navigate({ page: "detail", nodeId: detailNodeId, section });
   };
 
   const handleLogout = async () => {
@@ -355,14 +389,14 @@ export default function App() {
     setFlowsByNode({});
     setTopologyByNode({});
     setLeasesByNode({});
-    setActiveTab("overview");
+    navigate({ page: "overview" }, true);
   };
 
-  if (checkingAuth) {
+  if (checkingAuth || (session && pendingNode && wsState !== "reconnecting")) {
     return (
       <MtoneProvider theme={theme}>
         <div className="login-shell">
-          <span className="muted">正在检查会话...</span>
+          <span className="muted">{checkingAuth ? "正在检查会话..." : "正在加载节点..."}</span>
         </div>
       </MtoneProvider>
     );
@@ -393,7 +427,7 @@ export default function App() {
         nodes={nodeOptions}
         onSelectNode={handleOpenNodeDetail}
         section={detailSubTab}
-        onNavigate={setActiveTab}
+        onNavigate={(page) => navigate({ page })}
         onSection={handleSectionChange}
         theme={theme}
         onTheme={() => setTheme((t) => t === "light" ? "dark" : "light")}
@@ -417,6 +451,7 @@ export default function App() {
           />
         ) : activeTab === "detail" && detailNodeId ? (
           <NodeDetailPage
+            key={detailNodeId}
             nodeId={detailNodeId}
             overview={overview}
             liveFlow={flowsByNode[detailNodeId] ?? null}

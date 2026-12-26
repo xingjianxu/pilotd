@@ -112,8 +112,12 @@ pub fn serve_embedded_path(raw_path: &str, headers: &HeaderMap) -> Response {
         return resp;
     }
 
-    // SPA client-side route fallback (no extension -> serve index.html)
-    if !candidate.contains('.') {
+    // A node ID can contain dots. Only the final segment names the page.
+    let page = candidate
+        .strip_prefix("nodes/")
+        .and_then(|path| path.split_once('/'))
+        .map_or(candidate, |(_, section)| section);
+    if !page.contains('.') {
         if let Some(resp) = build_asset_response("index.html", headers) {
             return resp;
         }

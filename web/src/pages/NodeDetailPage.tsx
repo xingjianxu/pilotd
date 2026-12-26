@@ -60,7 +60,7 @@ import {
 import { Users } from "./Users";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
-import { detailLocation, type DetailSubTab } from "../components/ConsoleLayout";
+import { detailLocation, type DetailSubTab } from "../navigation";
 import { monitors } from "./monitors";
 import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";

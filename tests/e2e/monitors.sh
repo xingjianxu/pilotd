@@ -99,7 +99,7 @@ wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val ==
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
   # Exercise node switching with independent credentials and local state.
-  second_id="second-router-with-a-long-node-id-for-layout-checks"
+  second_id="second.router+with-a-long-node-id-for-layout-checks"
   api -H "X-CSRF-Token: $csrf" -d "$(jq -nc --arg id "$second_id" '{node_id:$id,label:"isolated"}')" "$url/tokens" |
     jq -er .token >"$root/etc/second.token"
   sed -e "s/dev-local/$second_id/" -e 's|/data/agent"|/data/second"|' \

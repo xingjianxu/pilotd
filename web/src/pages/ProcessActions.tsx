@@ -11,7 +11,7 @@ const ACTIONS = {
 } as const;
 
 type Signal = keyof typeof ACTIONS;
-type Props = { nodeId: string; session: string; row: ProcessRow; active: boolean; csrfToken: string };
+type Props = { nodeId: string; session: string; row: ProcessRow; present: boolean; active: boolean; csrfToken: string };
 type Prepared = {
   ticket: string;
   expires_in_ms: number;
@@ -61,7 +61,7 @@ export function ProcessActions(props: Props) {
   return <ActiveProcessActions key={JSON.stringify([nodeId, session, row.pid, row.start_ticks])} {...props} />;
 }
 
-function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
+function ActiveProcessActions({ nodeId, session, row, csrfToken, present }: Props) {
   const { pid, start_ticks } = row;
   const [available, setAvailable] = useState<Signal[]>([]);
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
@@ -122,7 +122,7 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
   }
 
   async function prepare(signal: Signal) {
-    if (ticket.current || !available.includes(signal)) return;
+    if (!present || ticket.current || !available.includes(signal)) return;
     const controller = beginRequest();
     if (!controller) return;
     setTypedPid("");
@@ -162,9 +162,15 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
     if (current) void release(current);
   }
 
+  // A disappearing target cancels uncommitted tickets. An operation already
+  // sent keeps observing its original pidfd even after the row disappears.
+  useEffect(() => {
+    if (!present && confirmation) dismiss();
+  }, [present, confirmation]);
+
   async function commit() {
     const current = ticket.current;
-    if (!current || performance.now() >= current.expiresAt
+    if (!present || !current || performance.now() >= current.expiresAt
       || (current.signal === "KILL" && typedPid.trim() !== String(current.pid))) return;
     const controller = beginRequest();
     if (!controller) return;
@@ -223,9 +229,9 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
 
   return (
     <section aria-label="进程操作">
-      {permissionNotice && <p className="muted">{permissionNotice}</p>}
+      {present && permissionNotice && <p className="muted">{permissionNotice}</p>}
       <div className="form-row">
-        {available.map(signal => (
+        {present && available.map(signal => (
           <Button key={signal} disabled={running || confirmation !== null}
             tone={signal === "TERM" || signal === "KILL" ? "danger" : "neutral"}
             onClick={() => void prepare(signal)}>
@@ -235,7 +241,7 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
       </div>
       {notice && <Alert tone={notice.tone} title={notice.title} />}
       <Dialog
-        open={confirmation !== null}
+        open={present && confirmation !== null}
         onOpenChange={open => { if (!open) dismiss(); }}
         title={confirmation ? `确认${ACTIONS[confirmation.signal].label}进程` : "确认进程操作"}
         description={confirmation && (
@@ -250,7 +256,7 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken }: Props) {
             <Button onClick={dismiss}>取消</Button>
             <Button
               tone={confirmation.signal === "TERM" || confirmation.signal === "KILL" ? "danger" : "accent"}
-              disabled={running || remainingMs <= 0 ||
+              disabled={!present || running || remainingMs <= 0 ||
                 (confirmation.signal === "KILL" && typedPid.trim() !== String(confirmation.pid))}
               onClick={() => void commit()}
             >

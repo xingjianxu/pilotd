@@ -268,3 +268,14 @@ fn recognizes_the_running_agent_process_on_live_procfs() {
         .iter()
         .all(|row| { row["read_bps"].is_null() && row["write_bps"].is_null() }));
 }
+
+#[test]
+fn namespace_root_disallows_direct_signals() {
+    let cfg = SystemdConfig::default();
+    assert!(parse_placement(b"0::/\n", &cfg).unwrap().managed);
+    assert!(
+        !parse_placement(b"0::/user.slice/session-2.scope\n", &cfg)
+            .unwrap()
+            .managed
+    );
+}

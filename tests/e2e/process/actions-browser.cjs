@@ -23,6 +23,8 @@ runBrowser(url, async (page, { click }) => {
   const result = await responseFor(page, "commit", () => confirm.click());
   assert.equal(result.status, "sent");
   await target.waitFor({ state: "hidden" });
+  await panel.getByText("已观察到目标退出。", { exact: true }).waitFor();
+  assert.equal(await panel.getByRole("button").count(), 0);
   console.log("Authorized process operations browser E2E PASS");
 }).catch((error) => {
   console.error(error);

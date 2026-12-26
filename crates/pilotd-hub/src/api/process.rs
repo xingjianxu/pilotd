@@ -44,9 +44,6 @@ pub(super) struct Query {
     pid: Option<u32>,
     start_ticks: Option<String>,
     session: Option<String>,
-    pid: Option<u32>,
-    start_ticks: Option<String>,
-    session: Option<String>,
     signal: Option<Signal>,
     ticket: Option<String>,
 }

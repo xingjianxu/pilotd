@@ -789,9 +789,10 @@ export function ProcessManagement({
                 setSelection({ target: { session: snapshot.session, pid: parent.pid, start_ticks: parent.start_ticks },
                   row: parent, seenAt: snapshot.sampled_at_ms, samples: [processSample(parent, snapshot.sampled_at_ms)], following: true });
               } : undefined}
-              actions={selectedCurrent && (
+              actions={(
                 <ProcessActions
                   nodeId={nodeId}
+                  present={!!selectedCurrent}
                   row={selected.row}
                   session={selected.target.session}
                   active={available && !paused && !error}

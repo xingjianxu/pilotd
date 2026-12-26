@@ -51,17 +51,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+agent_status() {
+  local role="$1" report
+  report="$(ssh "${ssh_args[@]}" "pilotd-$role" '
+    set -e
+    systemctl is-active --quiet pilotd-agent.service
+    pid="$(systemctl show -p MainPID --value pilotd-agent.service)"
+    sudo -n test "/proc/$pid/exe" -ef /usr/bin/pilotd-agent
+    printf "%s\n" "$pid"
+    sudo -n cat /var/lib/pilotd/agent/status.json' </dev/null)" || return
+  jq -ce --arg sha "$sha" --arg node "dev-arch-$role" --arg pid "${report%%$'\n'*}" \
+    'select(.git_sha == $sha and .node_id == $node and .pid == ($pid | tonumber))' \
+    <<<"${report#*$'\n'}"
+}
+
 wait_for_agent() {
-  local role="$1" status attempt
+  local role="$1" attempt
   for ((attempt = 0; attempt < 30; attempt++)); do
-    if status="$(ssh "${ssh_args[@]}" "pilotd-$role" '
-      systemctl is-active --quiet pilotd-agent.service &&
-      systemctl show -p MainPID --value pilotd-agent.service &&
-      sudo -n cat /var/lib/pilotd/agent/status.json' </dev/null)" &&
-      jq -e --arg sha "$sha" --arg node "dev-arch-$role" --arg pid "${status%%$'\n'*}" \
-        '.git_sha == $sha and .node_id == $node and .pid == ($pid | tonumber)
-         and .state == "ready" and .connected and .acked_seq > 0 and .listening_sockets == 0' \
-        <<<"${status#*$'\n'}" >/dev/null; then
+    if agent_status "$role" |
+      jq -e '.state == "ready" and .connected and .acked_seq > 0 and .listening_sockets == 0' >/dev/null; then
       return 0
     fi
     sleep 2
@@ -108,7 +116,10 @@ for role in "${roles[@]}"; do
     ssh "${ssh_args[@]}" "pilotd-$role" \
       "sudo -n pacman -U --noconfirm '${staging[$role]}/$package'" </dev/null
   fi
-  ssh "${ssh_args[@]}" "pilotd-$role" 'sudo -n systemctl enable --now pilotd-agent.service' </dev/null
+  if [[ -n "${install[$role]:-}" ]] || ! agent_status "$role" >/dev/null; then
+    ssh "${ssh_args[@]}" "pilotd-$role" \
+      'sudo -n systemctl enable pilotd-agent.service && sudo -n systemctl restart pilotd-agent.service' </dev/null
+  fi
   wait_for_agent "$role"
   echo "[deploy-dev-agents] pilotd-$role running $sha ($version)"
 done

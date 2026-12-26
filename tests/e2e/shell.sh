@@ -35,10 +35,15 @@ login
 api -f -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$url/api/v1/tokens" >"$root/token.json"
 jq -er .token "$root/token.json" >"$root/etc/agent.token"
 endpoint="$url/api/v1/nodes/dev-local/shell"
-test "$(api -o /dev/null -w '%{http_code}' "$endpoint")" = 403
-sed -i '/^\[auth\]/a shell_nodes = ["dev-local"]' "$root/etc/hub.toml"
+# An explicit empty list denies all nodes. Removing it restores the default.
+sed -i '/^\[auth\]/a shell_nodes = []' "$root/etc/hub.toml"
 ./scripts/dev-ctl.sh --runtime-dir "$root" restart hub
 login
+test "$(api -o /dev/null -w '%{http_code}' "$endpoint")" = 403
+sed -i '/^shell_nodes = /d' "$root/etc/hub.toml"
+./scripts/dev-ctl.sh --runtime-dir "$root" restart hub
+login
+sed -i "/^\[policy\]/a shell_socket = \"$root/sock\"" "$root/etc/agent.toml"
 printf '\n[collector]\ndefault_interval_ms = 1000\n' >>"$root/etc/agent.toml"
 start_agent() {
   "$root/bin/pilotd-agent" --config "$root/etc/agent.toml" >>"$root/logs/agent.log" 2>&1 &
@@ -49,31 +54,37 @@ start_agent() {
   done
   return 1
 }
-start_agent
-test "$(api -o /dev/null -w '%{http_code}' "$endpoint")" = 503
-kill "$agent"
-wait "$agent" || true
-agent=""
-sed -i "/^\[policy\]/a allow_shell = true\nshell_socket = \"$root/sock\"" "$root/etc/agent.toml"
-start_agent
-api -f "$endpoint" | jq -e '.session=="pilotd"' >/dev/null
-test "$(api -o /dev/null -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-    -H 'Origin: https://invalid.example' "$endpoint/ws")" = 403
+stop_agent() {
+  kill "$agent"
+  wait "$agent" || true
+  agent=""
+}
 activate() {
   systemd-run --user -u "$unit" --collect --socket-property="ListenStream=$root/sock" \
     -p StandardInput=socket -p StandardOutput=null -p NoNewPrivileges=yes \
     --setenv="PATH=$1" --setenv="HOME=$root/home" --setenv="RUNTIME_DIRECTORY=$root/r" \
     --setenv="CACHE_DIRECTORY=$root/cache" "$bin/pilotd-shell" "$PWD/deploy/config/shell.kdl"
 }
+# No local socket, then an explicit opt-out even with an active socket.
+start_agent
+test "$(api -o /dev/null -w '%{http_code}' "$endpoint")" = 503
+stop_agent
 activate "$root/empty"
+sed -i '/^\[policy\]/a allow_shell = false' "$root/etc/agent.toml"
+start_agent
+test "$(api -o /dev/null -w '%{http_code}' "$endpoint")" = 503
+stop_agent
+sed -i '/^allow_shell = /d' "$root/etc/agent.toml"
+start_agent
+api -f "$endpoint" | jq -e '.session=="pilotd"' >/dev/null
+test "$(api -o /dev/null -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    -H 'Origin: https://invalid.example' "$endpoint/ws")" = 403
 node tests/e2e/shell-browser.cjs "$url" "$root" missing
 systemctl --user stop "$unit.socket" "$unit.service"
 activate "$PATH"
 node tests/e2e/shell-browser.cjs "$url" "$root" attach
-kill "$agent"
-wait "$agent" || true
-agent=""
+stop_agent
 ./scripts/dev-ctl.sh --runtime-dir "$root" restart hub
 start_agent
 node tests/e2e/shell-browser.cjs "$url" "$root" recover

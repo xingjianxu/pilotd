@@ -16,14 +16,7 @@ Web 密码固定为 `1`。**所有能登录 Hub 的人均可使用已授权节�
    User=operator
    ```
 
-3. 在 `agent.toml` 已有的策略节中启用 Shell。
-
-   ```toml
-   [policy]
-   allow_shell = true
-   ```
-
-4. 检查配置并启用按需启动的本地套接字。
+3. 检查配置并启用按需启动的本地套接字。Agent 的 `[policy]` 下 `allow_shell` 默认为 `true`。从旧版升级时，若配置中仍有 `allow_shell = false`，需要删除该行或改为 `true`。Agent 连接 Hub 时检查套接字，变更套接字后请重启 Agent。
 
    ```sh
    pilotd-agent --check-config
@@ -34,7 +27,7 @@ Web 密码固定为 `1`。**所有能登录 Hub 的人均可使用已授权节�
 
 ## Hub 配置
 
-在 `hub.toml` 的现有认证节中列出获准节点的完整 ID。运行 `pilotd-hub --check-config` 并重启 Hub。两端默认均关闭。无需配置 SSH 端口、账号、密钥或额外网络监听端口。
+省略 `auth.shell_nodes` 时，所有在本机启用 Shell 的节点默认可用。无需配置 SSH 端口、账号、密钥或额外网络监听端口。若只允许部分节点，在 `hub.toml` 的现有认证节中列出完整 ID。**显式设置 `shell_nodes = []` 会禁用全部节点**，旧版配置中的空列表继续生效。修改后运行 `pilotd-hub --check-config` 并重启 Hub。
 
 ```toml
 [auth]
@@ -47,7 +40,7 @@ shell_nodes = ["router-main", "lan-server"]
 - 点击「断开连接」保留会话。点击「重新连接」恢复访问。每节点只允许一个 Web 客户端，每分钟最多五次连接。连接失败后不会自动重试或重放输入。
 - 「结束会话」需要二次确认，将关闭 `pilotd` 的全部窗格并删除对应的恢复记录。下次进入时创建新会话。用户自行退出或重命名 Zellij 会话后，页面仍只按固定名称附加。
 - 节点重启或本机 Shell 服务停止后，原进程已结束。分离时服务会尝试使用 Zellij 的 `save-session` 保存布局（已验证 0.46.1）。有可用布局时可恢复窗格和工作目录，没有可用布局时从主目录重新开始，命令由用户确认后再执行。具体行为见 [Zellij 会话恢复](https://zellij.dev/documentation/session-resurrection.html)。专用配置关闭了屏幕内容序列化和内置 Web 服务。
-- 停用时移除 Hub 授权、关闭 Agent 本地策略并重启对应服务。需要同时终止本机程序时，先确认工作已保存，再停止 `pilotd-shell.service` 并禁用、停止 `pilotd-shell.socket`。更换预设用户前结束原会话，妥善处理专用缓存目录 `/var/cache/pilotd-shell`，避免转交原用户的布局和命令。
+- 停用单个节点时，设置 `policy.allow_shell = false` 并重启 Agent。也可在 Hub 明确列出仍允许的节点并重启 Hub。需要同时终止本机程序时，先确认工作已保存，再停止 `pilotd-shell.service` 并禁用、停止 `pilotd-shell.socket`。更换预设用户前结束原会话，妥善处理专用缓存目录 `/var/cache/pilotd-shell`，避免转交原用户的布局和命令。
 
 ## 故障排查
 

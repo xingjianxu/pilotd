@@ -80,7 +80,7 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
       const disabled = error instanceof ApiError && error.status === 403;
       if (shell) {
         setNotice(disabled ? "Hub 未授权此节点使用 Shell，请检查 auth.shell_nodes。"
-          : "节点暂不支持 Shell，请检查 Agent 版本和本机 allow_shell 策略。");
+          : "节点暂不支持 Shell，请检查本机 pilotd-shell.socket、Agent 版本和 allow_shell 策略。");
       } else {
         setNotice(disabled ? "Hub 未为此节点配置远程终端。请先配置 SSH 账号和主机指纹。"
           : "节点未启用远程终端或暂不支持。请检查 Agent 版本和本机 SSH 配置。");

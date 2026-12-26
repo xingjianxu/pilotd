@@ -213,7 +213,7 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             allow_users_query: false,
-            allow_shell: false,
+            allow_shell: true,
             shell_socket: "/run/pilotd-shell.sock".into(),
             terminal_ssh_port: None,
             allow_disk_query: true,
@@ -818,7 +818,9 @@ uds_path = "/run/pilotd/hub.sock"
         let policy: PolicyConfig = toml::from_str("allow_dhcp_query = false").unwrap();
         assert!(policy.allow_disk_query);
         assert!(policy.terminal_ssh_port.is_none());
-        assert!(!policy.allow_shell);
+        assert!(cfg.policy.allow_shell && policy.allow_shell);
+        let denied: PolicyConfig = toml::from_str("allow_shell = false").unwrap();
+        assert!(!denied.allow_shell);
         assert!(toml::from_str::<PolicyConfig>("terminal_ssh_port = 0").is_err());
         let denied: PolicyConfig = toml::from_str("allow_disk_query = false").unwrap();
         assert!(!denied.allow_disk_query);

@@ -188,7 +188,7 @@ pub struct TerminalTarget {
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default)]
-    pub shell_nodes: Vec<String>,
+    pub shell_nodes: Option<Vec<String>>,
     #[serde(default)]
     pub terminals: std::collections::HashMap<String, TerminalTarget>,
     #[serde(default = "default_session_ttl_secs")]
@@ -202,7 +202,7 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
-            shell_nodes: Vec::new(),
+            shell_nodes: None,
             terminals: Default::default(),
             session_ttl_secs: default_session_ttl_secs(),
             login_rate_limit_per_min: default_login_rate_limit(),
@@ -308,6 +308,7 @@ impl HubConfig {
             .auth
             .shell_nodes
             .iter()
+            .flatten()
             .any(|node| node.trim().is_empty())
         {
             return Err(ConfigError::Invalid("empty shell node ID".into()));
@@ -436,7 +437,9 @@ mod tests {
         let mut cfg: HubConfig =
             toml::from_str("[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'").unwrap();
         assert!(cfg.auth.terminals.is_empty());
-        assert!(cfg.auth.shell_nodes.is_empty());
+        assert!(cfg.auth.shell_nodes.is_none());
+        let denied: AuthConfig = toml::from_str("shell_nodes = []").unwrap();
+        assert_eq!(denied.shell_nodes, Some(vec![]));
         for (user, valid) in [
             ("root", false),
             ("pilotd-agent", false),

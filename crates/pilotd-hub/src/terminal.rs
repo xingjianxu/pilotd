@@ -27,6 +27,12 @@ pub(crate) struct Target<C = TerminalTarget> {
     pub handshakes: Arc<tokio::sync::Semaphore>,
 }
 
+impl<C> std::fmt::Debug for Target<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Target").finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 struct State {
     pending: Option<(String, Option<oneshot::Sender<Transport>>)>,
@@ -49,17 +55,7 @@ impl<C> Terminals<C> {
         Self(Arc::new(
             config
                 .into_iter()
-                .map(|(node, config)| {
-                    (
-                        node,
-                        Arc::new(Target {
-                            config,
-                            state: Mutex::default(),
-                            published: tokio::sync::Notify::new(),
-                            handshakes: Arc::new(tokio::sync::Semaphore::new(4)),
-                        }),
-                    )
-                })
+                .map(|(node, config)| (node, Arc::new(Target::new(config))))
                 .collect(),
         ))
     }
@@ -70,6 +66,15 @@ impl<C> Terminals<C> {
 }
 
 impl<C> Target<C> {
+    pub(crate) fn new(config: C) -> Self {
+        Self {
+            config,
+            state: Mutex::default(),
+            published: tokio::sync::Notify::new(),
+            handshakes: Arc::new(tokio::sync::Semaphore::new(4)),
+        }
+    }
+
     pub fn attach(self: Arc<Self>, conn: &str) -> Option<Listener<C>> {
         let (tx, incoming) = oneshot::channel();
         let mut state = self.state.lock().ok()?;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card, DataTable, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Button, Card, DataTable, PageLayout, Tag, type DataTableColumn } from "@bixlab/mtone";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import type { ActiveLeaseDto, NodeOverviewDto } from "../generated";
 import {
@@ -96,13 +96,15 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
         dataIndex: "node_id",
         width: 190,
         render: (_v, row) => (
-          <div
-            className={row.node_id === effectiveNodeId ? "cell-stack row-selected" : "cell-stack"}
-            style={{ cursor: "pointer" }}
-            onClick={() => setSelectedNodeId(row.node_id)}
-          >
-            <span>{row.node_id}</span>
-            <span className="muted">{`${row.hostname || "-"} · ${row.arch || "-"}`}</span>
+          <div className="overview-node">
+            <button type="button" className="node-select cell-stack"
+              aria-pressed={row.node_id === effectiveNodeId} onClick={() => setSelectedNodeId(row.node_id)}>
+              <span>{row.node_id}</span>
+              <span className="muted">{`${row.hostname || "-"} · ${row.arch || "-"}`}</span>
+            </button>
+            {onOpenNodeDetail && (
+              <Button size="small" onClick={() => onOpenNodeDetail(row.node_id)}>详情</Button>
+            )}
           </div>
         ),
       },
@@ -112,7 +114,7 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
         dataIndex: "online",
         width: 96,
         render: (_v, row) => (
-          <Tag>{row.online ? "在线" : "离线"}</Tag>
+          <Tag tone={row.online ? "success" : "warning"}>{row.online ? "在线" : "离线"}</Tag>
         ),
       },
       {
@@ -275,11 +277,6 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
                     : `租约拒绝 ${l.module_id}`}
                 </Tag>
               ))}
-              {onOpenNodeDetail && (
-                <Button size="small" onClick={() => onOpenNodeDetail(row.node_id)}>
-                  详情
-                </Button>
-              )}
             </div>
           );
         },
@@ -289,14 +286,12 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
   );
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
-      <Card>
-        <div className="section-header">
-          <h2 className="section-title">多节点对比总览</h2>
-          <span className="muted tabular">
-            {`节点数: ${overview.nodes.length} · 快照: ${overview.snapshotCount} · 增量: ${overview.deltaCount}`}
-          </span>
-        </div>
+    <PageLayout title="多节点对比总览" actions={
+      <span className="muted tabular">
+        {`节点数: ${overview.nodes.length} · 快照: ${overview.snapshotCount} · 增量: ${overview.deltaCount}`}
+      </span>
+    }>
+      <div className="page-stack">
         <DataTable<NodeOverviewDto>
           rowKey="node_id"
           size="small"
@@ -305,45 +300,45 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
           dataSource={overview.nodes}
           scroll={{ x: 1380 }}
         />
-      </Card>
 
-      <div className="charts-grid">
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>{`节点: ${effectiveNodeId ?? "无"}`}</span>
-            <span>{cpuReadout}</span>
-          </div>
-          <UPlotBridge
-            ref={cpuChartRef}
-            title="CPU 与 SoftIRQ 时间占比 (%)"
-            labels={["CPU", "SoftIRQ"]}
-            unit="%"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={cpuChartData}
-            onCursorReadout={onCpuCursor}
-          />
-        </Card>
+        <div className="charts-grid">
+          <Card>
+            <div className="cursor-bar tabular">
+              <span>{`节点: ${effectiveNodeId ?? "无"}`}</span>
+              <span>{cpuReadout}</span>
+            </div>
+            <UPlotBridge
+              ref={cpuChartRef}
+              title="CPU 与 SoftIRQ 时间占比 (%)"
+              labels={["CPU", "SoftIRQ"]}
+              unit="%"
+              themeKey={theme}
+              syncKey={SYNC_KEY}
+              initialData={cpuChartData}
+              onCursorReadout={onCpuCursor}
+            />
+          </Card>
 
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>
-              {`主网卡: ${selectedSeries?.primary_iface ?? "无"}`}
-            </span>
-            <span>{netReadout}</span>
-          </div>
-          <UPlotBridge
-            ref={netChartRef}
-            title="主网卡实时吞吐 (KiB/s)"
-            labels={["RX", "TX"]}
-            unit=" KiB/s"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={netChartData}
-            onCursorReadout={onNetCursor}
-          />
-        </Card>
+          <Card>
+            <div className="cursor-bar tabular">
+              <span>
+                {`主网卡: ${selectedSeries?.primary_iface ?? "无"}`}
+              </span>
+              <span>{netReadout}</span>
+            </div>
+            <UPlotBridge
+              ref={netChartRef}
+              title="主网卡实时吞吐 (KiB/s)"
+              labels={["RX", "TX"]}
+              unit=" KiB/s"
+              themeKey={theme}
+              syncKey={SYNC_KEY}
+              initialData={netChartData}
+              onCursorReadout={onNetCursor}
+            />
+          </Card>
+        </div>
       </div>
-    </div>
+    </PageLayout>
   );
 }

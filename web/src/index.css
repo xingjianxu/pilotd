@@ -13,13 +13,75 @@ body {
   font-family: var(--mt-ui-font, system-ui, -apple-system, sans-serif);
 }
 
-.app-shell {
-  padding: 16px;
+#console-content {
+  padding: 12px;
+  container-type: inline-size;
+}
+
+.console-brand,
+.overview-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.console-brand {
+  font-weight: 650;
+  font-size: 16px;
+}
+
+.breadcrumb-node {
+  display: block;
+  max-width: min(16vw, 240px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-storage {
+  margin-top: 12px;
+}
+
+.page-stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  max-width: 1440px;
-  margin: 0 auto;
+}
+
+.page-stack > *,
+.charts-grid > *,
+.topbar-group,
+.form-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.node-actions {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.node-select {
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.node-select:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 767px) {
+  #console-content {
+    padding: 4px;
+  }
 }
 
 .login-shell {
@@ -86,9 +148,9 @@ body {
   gap: 12px;
 }
 
-@media (max-width: 900px) {
+@container (max-width: 900px) {
   .charts-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -133,7 +195,7 @@ body {
   font-size: 12px;
 }
 
-.row-selected {
+.node-select[aria-pressed="true"] {
   font-weight: 600;
 }
 
@@ -149,6 +211,7 @@ body {
 }
 
 .detail-select {
+  max-width: 100%;
   background: var(--mt-bg);
   color: var(--mt-fg-text);
   border: 1px solid var(--mt-border);
@@ -165,6 +228,8 @@ body {
 }
 
 .summary-kv {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--mt-border);
   border-radius: 6px;
   padding: 8px 10px;

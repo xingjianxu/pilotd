@@ -67,7 +67,7 @@ async function run() {
       assert.equal(requests.length, paused);
       await click("实时图表");
       await panel.getByText(/采样 \d/).waitFor();
-      await click("模块状态");
+      await click("节点概览");
       const left = requests.length;
       await page.waitForTimeout(1200);
       assert.equal(requests.length, left);

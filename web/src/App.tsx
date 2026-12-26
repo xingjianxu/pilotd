@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Card, MtoneProvider, Tag } from "@bixlab/mtone";
+import { MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchNodeTopology, fetchOverview, fetchSession, logout } from "./api/client";
 import { PilotdWsClient, type FollowJournal, type SubscribeMessage, type WsConnectionState } from "./api/ws";
 import type {
@@ -9,10 +9,11 @@ import type {
   SessionResponseDto,
   WsServerMessage,
 } from "./generated";
+import { ConsoleLayout, type ActiveTab, type DetailSubTab } from "./components/ConsoleLayout";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
-import { NodeDetailPage, type DetailSubTab } from "./pages/NodeDetailPage";
+import { NodeDetailPage } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 import {
@@ -22,8 +23,6 @@ import {
   initialOverviewState,
   type OverviewState,
 } from "./stores/overviewStore";
-
-type ActiveTab = "overview" | "detail" | "config" | "tokens";
 
 declare global {
   interface Window {
@@ -170,7 +169,7 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
-      if ((detailHistoryMode && detailSubTab === "memory" && memoryLive)
+      if ((detailSubTab === "memory" && memoryLive)
         || (!detailHistoryMode && monitors.some((m) => m.id === detailSubTab))) {
         return {
           type: "subscribe",
@@ -189,19 +188,11 @@ export default function App() {
           view: "history",
         };
       }
-      if (detailSubTab === "processes" || detailSubTab === "agent" || detailSubTab === "terminal" || detailSubTab === "shell") {
-        return {
-          type: "subscribe",
-          node_ids: [detailNodeId],
-          modules: ["sys"],
-          requests: [],
-          view: "detail",
-        };
-      }
-      const requests: SubscribeMessage["requests"] = [
+      const baseCharts = detailSubTab === "metrics" || detailSubTab === "flows";
+      const requests: SubscribeMessage["requests"] = baseCharts ? [
         { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: cpuDetailsRequested },
         { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },
-      ];
+      ] : [];
       if (detailSubTab === "flows" && !flowPaused) {
         requests.push({
           node_id: detailNodeId,
@@ -229,7 +220,7 @@ export default function App() {
       return {
         type: "subscribe",
         node_ids: [detailNodeId],
-        modules: ["sys", "net_if"],
+        modules: baseCharts ? ["sys", "net_if"] : ["sys"],
         requests,
         view: "detail",
       };
@@ -333,6 +324,12 @@ export default function App() {
     setActiveTab("detail");
   }, []);
 
+  const handleSectionChange = (section: DetailSubTab) => {
+    setDetailSubTab(section);
+    if (section !== "memory") setMemoryLive(false);
+    if (section !== "flows") setFlowPaused(false);
+  };
+
   const handleLogout = async () => {
     if (session) {
       try {
@@ -380,55 +377,26 @@ export default function App() {
 
   return (
     <MtoneProvider theme={theme}>
-      <div className="app-shell">
-        <Card>
-          <div className="topbar">
-            <div className="topbar-group">
-              <h1 className="brand-title">pilotd</h1>
-              <Button
-                size="small"
-                onClick={() => setActiveTab("overview")}
-                aria-pressed={activeTab === "overview"}
-              >
-                多节点总览
-              </Button>
-              <Button
-                size="small"
-                onClick={() => setActiveTab("config")}
-                aria-pressed={activeTab === "config"}
-              >
-                节点配置
-              </Button>
-              <Button
-                size="small"
-                onClick={() => setActiveTab("tokens")}
-                aria-pressed={activeTab === "tokens"}
-              >
-                节点 Token
-              </Button>
-            </div>
-            <div className="topbar-group tabular">
-              <Tag data-testid="ws-state-tag">{wsLabel}</Tag>
-              {overview.storage && (
-                <Tag>
-                  {overview.storage.storage_ok
-                    ? `SQLite ${formatBytes(overview.storage.db_size_bytes)} · ${overview.storage.committed_batches} 批`
-                    : `存储异常 (${overview.storage.write_errors})`}
-                </Tag>
-              )}
-              <Button
-                size="small"
-                onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              >
-                {theme === "light" ? "深色" : "浅色"}
-              </Button>
-              <Button size="small" onClick={() => void handleLogout()}>
-                登出
-              </Button>
-            </div>
-          </div>
-        </Card>
-
+      <ConsoleLayout
+        page={activeTab}
+        nodeId={detailNodeId}
+        section={detailSubTab}
+        onNavigate={setActiveTab}
+        onSection={handleSectionChange}
+        theme={theme}
+        onTheme={() => setTheme((t) => t === "light" ? "dark" : "light")}
+        onLogout={() => void handleLogout()}
+        connection={
+          <Tag data-testid="ws-state-tag" tone={wsState === "connected" ? "success" : "warning"}>{wsLabel}</Tag>
+        }
+        storage={overview.storage && (
+          <Tag tone={overview.storage.storage_ok ? "neutral" : "error"}>
+            {overview.storage.storage_ok
+              ? `SQLite ${formatBytes(overview.storage.db_size_bytes)} · ${overview.storage.committed_batches} 批`
+              : `存储异常 (${overview.storage.write_errors})`}
+          </Tag>
+        )}
+      >
         {activeTab === "overview" ? (
           <OverviewPage
             overview={overview}
@@ -460,19 +428,12 @@ export default function App() {
             subTab={detailSubTab}
             memoryLive={memoryLive}
             onMemoryLiveChange={setMemoryLive}
-            onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
             onCpuModeChange={setDetailCpuMode}
             onClientsHistoryModeChange={setClientsHistoryMode}
             onDomainsHistoryModeChange={setDomainsHistoryMode}
-            onSubTabChange={(t) => {
-              setDetailSubTab(t);
-              if (t !== "memory") setMemoryLive(false);
-              if (t !== "flows") {
-                setFlowPaused(false);
-              }
-            }}
+            onSubTabChange={handleSectionChange}
             onFlowPausedChange={setFlowPaused}
           />
         ) : activeTab === "config" ? (
@@ -480,7 +441,7 @@ export default function App() {
         ) : (
           <TokensPage csrfToken={session.csrf_token} />
         )}
-      </div>
+      </ConsoleLayout>
     </MtoneProvider>
   );
 }

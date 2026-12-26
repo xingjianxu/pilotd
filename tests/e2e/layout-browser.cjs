@@ -1,0 +1,110 @@
+// Run only against the isolated monitors fixture.
+const assert = require("node:assert/strict");
+const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
+
+async function run() {
+  const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
+  try {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const main = page.getByRole("main");
+    const nav = page.getByRole("navigation", { name: "主导航" });
+    const resize = (width) => page.setViewportSize({ width, height: 840 });
+    const checkPage = async (title) => {
+      await main.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const overflow = await page.evaluate(() =>
+        [...document.querySelectorAll("body, header, main, .page-stack")]
+          .filter((el) => el.scrollWidth > el.clientWidth + 1)
+          .map((el) => [el.tagName, el.scrollWidth, el.clientWidth]));
+      assert.deepEqual(overflow, [], title);
+    };
+    const demands = () => page.evaluate(() =>
+      window.__PILOTD_APP__.getSubscription().requests.map((r) => r.module_id));
+    await resize(1920);
+    await page.goto(process.argv[2]);
+    await page.getByPlaceholder("输入访问密码").fill("1");
+    await button("登录").click();
+    await button("详情").nth(1).waitFor();
+    await checkPage("多节点对比总览");
+    assert.ok((await main.boundingBox()).width > 1440);
+    await resize(1440);
+    await button("收起侧边栏").click();
+    await page.reload();
+    await button("展开侧边栏").click();
+    await page.getByRole("row").filter({ hasText: "dev-local" }).getByRole("button", { name: "详情" }).click();
+    await checkPage("节点概览");
+    assert.equal(await nav.getByRole("button").count(), 21);
+    await main.locator(".chart-host").first().waitFor();
+    await main.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await button("内存").press("Enter");
+    await checkPage("内存");
+    assert.equal(await main.evaluate((el) => el.scrollTop), 0);
+    assert.equal(await button("内存").getAttribute("aria-current"), "page");
+    assert.deepEqual(await demands(), []);
+    const switcher = page.getByLabel("切换节点");
+    for (const id of ["second", "dev-local"]) {
+      await switcher.selectOption(id);
+      await checkPage("节点概览");
+      await page.waitForFunction((id) => {
+        const sub = window.__PILOTD_APP__.getSubscription();
+        return sub.node_ids[0] === id && sub.requests.length === 2 &&
+          sub.requests.every((request) => request.node_id === id);
+      }, id);
+    }
+    await resize(1024);
+    await button("展开侧边栏").waitFor();
+    await page.getByLabel("CPU 视图").selectOption("cores");
+    await button("历史查询（不提频）").click();
+    await page.getByLabel("CPU 视图").waitFor({ state: "hidden" });
+    assert.deepEqual(await demands(), []);
+    await button("实时图表").click();
+    await button("实时连接明细").click();
+    await checkPage("实时连接明细");
+    assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
+    await button("暂停明细").click();
+    await button("恢复明细").waitFor();
+    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    await resize(390);
+    const navigate = async (name, title = name) => {
+      await button("打开导航").click();
+      await nav.getByRole("button", { name, exact: true }).click();
+      await nav.waitFor({ state: "hidden" });
+      await checkPage(title);
+    };
+    await navigate("节点概览");
+    await button("深色").click();
+    await button("浅色").waitFor();
+    await main.locator(".chart-host").first().waitFor();
+    assert.equal(await main.locator(".charts-grid").first().evaluate((el) =>
+      getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
+    for (const name of [
+      "内存", "磁盘 I/O", "资源压力 PSI", "硬件健康", "磁盘", "实时连接明细", "终端排行", "域名分析",
+      "网络与拓扑", "DHCP", "进程管理", "系统服务", "系统日志", "用户与登录", "Agent 诊断", "远程终端", "Shell",
+    ]) {
+      await navigate(name);
+      assert.equal(await page.getByLabel("CPU 视图").count(), 0);
+    }
+    await navigate("节点配置", "节点配置与安全诊断");
+    await page.getByTestId("config-version-bar").waitFor();
+    await checkPage("节点配置与安全诊断");
+    await navigate("节点 Token");
+    const field = page.getByPlaceholder("节点 ID", { exact: false });
+    await field.fill("layout-test");
+    await resize(1440);
+    await nav.waitFor();
+    assert.equal(await field.inputValue(), "layout-test");
+    await button("多节点总览").click();
+    await checkPage("多节点对比总览");
+    await button("登出").click();
+    await button("登录").waitFor();
+    assert.deepEqual(errors, []);
+    console.log("Console layout and navigation PASS");
+  } finally {
+    await browser.close();
+  }
+}
+run().catch((error) => { console.error(error); process.exitCode = 1; });

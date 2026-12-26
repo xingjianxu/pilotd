@@ -11,15 +11,14 @@ bin="${PILOTD_TEST_BIN_DIR:-$CARGO_TARGET_DIR/debug}"
 umask 077
 root="$(mktemp -d "$TMPDIR/monitors.XXXXXXXX")"
 agent=""
-stop_agent() {
-  if [[ -n "$agent" ]]; then
-    kill "$agent" 2>/dev/null || true
-    wait "$agent" || true
-    agent=""
-  fi
-}
+second=""
 cleanup() {
-  stop_agent
+  for pid in "$agent" "$second"; do
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" || true
+    fi
+  done
   ./scripts/dev-ctl.sh --runtime-dir "$root" stop hub >/dev/null
   rm -rf "$root"
 }
@@ -99,5 +98,14 @@ wait_for_result monitors/hardware 'any(.series[]; .metric_id == "sys.hwmon.fan_r
 wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1 and .covered_duration_ms == 0)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
+  # Exercise node switching with independent credentials and local state.
+  api -H "X-CSRF-Token: $csrf" -d '{"node_id":"second","label":"isolated"}' "$url/tokens" |
+    jq -er .token >"$root/etc/second.token"
+  sed -e 's/"dev-local"/"second"/' -e 's|/data/agent"|/data/second"|' \
+      -e 's|/agent\.token|/second.token|' -e 's|/agent-status|/second-status|' \
+      -e 's|/agent\.pid|/second.pid|' "$root/etc/agent.toml" >"$root/etc/second.toml"
+  "$root/bin/pilotd-agent" --config "$root/etc/second.toml" >>"$root/logs/second.log" 2>&1 &
+  second=$!
+  node tests/e2e/layout-browser.cjs "https://127.0.0.1:$port"
 fi
 echo "System monitors E2E passed"

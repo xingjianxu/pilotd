@@ -212,9 +212,15 @@
     order: 1;
   }
 
+  .process-column-picker[open] {
+    flex-basis: 100%;
+  }
+
   .process-column-menu {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
+    position: static;
+    margin-top: 4px;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .process-summary {

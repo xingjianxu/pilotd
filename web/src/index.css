@@ -31,6 +31,7 @@ body {
 }
 
 .node-switcher {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   container-type: inline-size;
   margin-bottom: 8px;

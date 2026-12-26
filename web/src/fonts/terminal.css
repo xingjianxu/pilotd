@@ -1,0 +1,14 @@
+/* Maple Mono NF CN Regular v7.9. See /fonts/MapleMono-LICENSE.txt. */
+@font-face {
+  font-family: "Maple Mono NF CN";
+  src: url("./maple-mono-nf-cn-core.woff2") format("woff2");
+  unicode-range: U+0000-4DFF, U+A000-10FFFF;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Maple Mono NF CN";
+  src: url("./maple-mono-nf-cn-han.woff2") format("woff2");
+  unicode-range: U+4E00-9FFF;
+  font-display: swap;
+}

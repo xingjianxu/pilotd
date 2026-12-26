@@ -3,8 +3,13 @@ import { Alert, Button, Dialog, Input, Tag } from "@bixlab/mtone";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import "../fonts/terminal.css";
 import { ApiError, requestJson } from "../api/client";
 import type { ShellLoginDto, TerminalInfoDto, TerminalLoginDto, TerminalResizeDto } from "../generated";
+
+const fallbackFont = "ui-monospace, monospace";
+const mapleFont = '"Maple Mono NF CN"';
+const terminalFont = `${mapleFont}, ${fallbackFont}`;
 
 const messages: Record<string, string> = {
   auth: "SSH 认证失败，请检查账号口令和节点的登录策略。",
@@ -107,17 +112,26 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
     const socket = new WebSocket(`wss://${location.host}${path}/ws`);
     socket.binaryType = "arraybuffer";
     const terminal = new Terminal({
-      fontSize: 14, fontFamily: "ui-monospace, monospace", scrollback: 1500, cursorBlink: true,
+      fontSize: 14, fontFamily: fallbackFont, scrollback: 1500, cursorBlink: true,
       theme: { background: "#101720", foreground: "#ebf1f7", cursor: "#90e1ce" },
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     let ready = false;
     const observer = new ResizeObserver(() => fit.fit());
+    const font = `${terminal.options.fontSize}px ${mapleFont}`;
+    function onFontsLoaded() {
+      if (!document.fonts.check(font, "中")) return;
+      document.fonts.removeEventListener("loadingdone", onFontsLoaded);
+      // xterm caches fallback glyph widths. Changing the family invalidates that cache.
+      terminal.options.fontFamily = fallbackFont;
+      terminal.options.fontFamily = terminalFont;
+    }
     function close(code: string) {
       if (session.current?.close !== close) return;
       session.current = null;
       password = "";
+      document.fonts.removeEventListener("loadingdone", onFontsLoaded);
       observer.disconnect();
       terminal.dispose();
       socket.close();
@@ -162,6 +176,13 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
         setPhase("ready");
         observer.observe(host.current);
         terminal.focus();
+        // Switch only after loading so xterm measures the real cell size. Never delay the PTY.
+        document.fonts.load(font, "M").then((faces) => {
+          if (!faces.length || session.current?.close !== close || !ready) return;
+          if (!document.fonts.check(font, "中")) document.fonts.addEventListener("loadingdone", onFontsLoaded);
+          terminal.options.fontFamily = terminalFont;
+          fit.fit();
+        }, () => { /* Keep the system monospace font if the download fails. */ });
       } else if (data instanceof ArrayBuffer) {
         terminal.write(new Uint8Array(data), () => {
           if (socket.readyState === WebSocket.OPEN) socket.send("ack");

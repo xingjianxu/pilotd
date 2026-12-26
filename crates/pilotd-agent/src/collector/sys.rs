@@ -13,8 +13,8 @@ use crate::collector::{
     EffectiveModuleConfig, InitContext,
 };
 use crate::source::{
-    CpuTimes, ProcSource, ProcStatSnapshot, SoftirqCounts, SoftirqTotals, SourceError,
-    SystemSources,
+    CpuTimes, ProcSource, ProcStatSnapshot, PsiReading, PsiResource, SoftirqCounts, SoftirqTotals,
+    SourceError, SystemSources,
 };
 
 pub struct SysCollector {
@@ -27,6 +27,8 @@ pub struct SysCollector {
     prev_stat: Option<(CpuTimes, Instant)>,
     prev_softirqs: Option<(SoftirqTotals, Instant)>,
     disk_io: DiskIoCollector,
+    prev_psi: [PsiReading; 3],
+    prev_psi_poll: Option<(Instant, u64)>,
     shutdown_called: bool,
 }
 
@@ -42,6 +44,8 @@ impl SysCollector {
             prev_stat: None,
             prev_softirqs: None,
             disk_io: DiskIoCollector::default(),
+            prev_psi: [PsiReading::default(); 3],
+            prev_psi_poll: None,
             shutdown_called: false,
         }
     }
@@ -126,6 +130,8 @@ impl Collector for SysCollector {
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
         if !cfg.enabled {
             self.disk_io = DiskIoCollector::default();
+            self.prev_psi = [PsiReading::default(); 3];
+            self.prev_psi_poll = None;
         }
         Ok(())
     }
@@ -260,6 +266,25 @@ impl Collector for SysCollector {
             ));
         }
 
+        let psi_duration_ms = self
+            .prev_psi_poll
+            .replace((ctx.now, ctx.expected_interval_ms))
+            .map_or(1, |(previous, previous_interval)| {
+                let elapsed = ctx.now.saturating_duration_since(previous).as_millis() as u64;
+                elapsed
+                    .min(previous_interval)
+                    .min(ctx.expected_interval_ms)
+                    .max(1)
+            });
+        collect_psi(
+            sources.proc_fs.as_ref(),
+            ctx.collected_at_ms,
+            psi_duration_ms,
+            &mut self.prev_psi,
+            &mut samples,
+            &mut degraded_reasons,
+        );
+
         // 5. Temperatures from hwmon (millicelsius integer)
         if self.hwmon_available {
             match sources.hwmon.read_temps() {
@@ -355,6 +380,80 @@ impl Collector for SysCollector {
         self.prev_stat = None;
         self.prev_softirqs = None;
         self.disk_io = DiskIoCollector::default();
+        self.prev_psi = [PsiReading::default(); 3];
+        self.prev_psi_poll = None;
+    }
+}
+
+const PSI_METRICS: [&str; 3] = [
+    "sys.psi.avg10_pct",
+    "sys.psi.avg60_pct",
+    "sys.psi.avg300_pct",
+];
+
+fn collect_psi(
+    source: &dyn ProcSource,
+    ts: i64,
+    duration_ms: u64,
+    previous: &mut [PsiReading; 3],
+    samples: &mut Vec<MetricSample>,
+    degraded_reasons: &mut Vec<String>,
+) {
+    for (resource, previous) in PsiResource::ALL.into_iter().zip(previous) {
+        let reading = source.read_psi(resource);
+        let current = reading.as_ref().copied().unwrap_or_default();
+        let prior = std::mem::replace(previous, current);
+        let mut incomplete = false;
+        for (stall, windows, prior_windows) in [
+            ("some", current.some, prior.some),
+            ("full", current.full, prior.full),
+        ] {
+            // At system scope the CPU full line is undefined and may contain compatibility zeros.
+            if stall == "full" && matches!(resource, PsiResource::Cpu) {
+                continue;
+            }
+            for (metric, (value, previous_value)) in PSI_METRICS
+                .into_iter()
+                .zip(windows.into_iter().zip(prior_windows))
+            {
+                incomplete |= value.is_none();
+                if value.is_none() && previous_value.is_none() {
+                    continue;
+                }
+                let (quality, coverage, duration) = if value.is_some() {
+                    (
+                        DataQuality::Ok,
+                        CoverageState::Full,
+                        // Avoid giving new or recovered series coverage across a missing poll.
+                        Some(if previous_value.is_some() {
+                            duration_ms
+                        } else {
+                            1
+                        }),
+                    )
+                } else {
+                    (DataQuality::NoData, CoverageState::Unavailable, None)
+                };
+                samples.push(make_sample(
+                    ts,
+                    metric,
+                    MetricUnit::Percent,
+                    MetricKind::Gauge,
+                    vec![label("resource", resource.name()), label("stall", stall)],
+                    duration,
+                    quality,
+                    coverage,
+                    value.map(Value::GaugeValue),
+                ));
+            }
+        }
+        match reading {
+            Err(err) => degraded_reasons.push(format!("PSI {}: {err}", resource.name())),
+            Ok(_) if incomplete => {
+                degraded_reasons.push(format!("PSI {} incomplete", resource.name()));
+            }
+            Ok(_) => {}
+        }
     }
 }
 

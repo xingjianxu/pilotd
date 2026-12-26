@@ -283,7 +283,7 @@ pub fn parse_tls_client_hello(record: &[u8]) -> TlsHelloOutcome {
         return TlsHelloOutcome::NotApplicable;
     }
     let body = &hs[4..4 + hs_len];
-    if body.len() < 34 {
+    if body.len() < 35 {
         return TlsHelloOutcome::NotApplicable;
     }
     let mut pos = 34usize; // legacy_version (2) + random (32)
@@ -432,6 +432,21 @@ impl DomainEvidenceCache {
         }
     }
 
+    #[cfg(feature = "ebpf")]
+    pub(crate) fn record_ech(&mut self, scope: EvidenceScope, peer: IpAddr, observed_at_ms: i64) {
+        self.insert(
+            scope,
+            peer,
+            DomainEvidenceEntry {
+                domain: String::new(),
+                source: EvidenceSource::None,
+                observed_at_ms,
+                expires_at_ms: observed_at_ms.saturating_add(self.max_ttl_ms),
+            },
+            observed_at_ms,
+        );
+    }
+
     pub fn record_tls_sni(
         &mut self,
         scope: &EvidenceScope,
@@ -571,8 +586,10 @@ impl DomainEvidenceCache {
             };
         };
 
-        let valid: Vec<&DomainEvidenceEntry> =
-            list.iter().filter(|e| e.expires_at_ms > now_ms).collect();
+        let valid: Vec<&DomainEvidenceEntry> = list
+            .iter()
+            .filter(|e| e.observed_at_ms <= now_ms && e.expires_at_ms > now_ms)
+            .collect();
         if valid.is_empty() {
             return AttributionDecision {
                 domain: "unknown".to_string(),
@@ -581,6 +598,13 @@ impl DomainEvidenceCache {
             };
         }
 
+        if valid.iter().any(|e| e.source == EvidenceSource::None) {
+            return AttributionDecision {
+                domain: "unknown".into(),
+                source: EvidenceSource::None,
+                unattributed: UnattributedReason::Ech,
+            };
+        }
         let tls_domains: BTreeSet<&str> = valid
             .iter()
             .filter(|e| e.source == EvidenceSource::TlsSni)

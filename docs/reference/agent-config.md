@@ -59,7 +59,7 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
 | `dhcp_lease_file` | path \| none | 自动查找 | 两项租约授权共用的本地 dnsmasq 租约文件路径 |
-| `probe_targets` | string[] | `[]` | 主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
+| `probe_targets` | string[] | `[]` | Arch 模板为 `["icmp://127.0.0.1"]`，显式空数组不探测。主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
 
 ### 在 Hub 查看 IPv4 租约
 
@@ -79,7 +79,7 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 ### 档位自动推导（`profile_name()`）
 
-默认策略对应 `router-ebpf`。该档位只影响采集策略和周期，系统服务默认仍不授予额外 Linux Capabilities。
+默认策略对应 `router-ebpf`。该档位只影响采集策略和周期，Arch 系统服务的默认能力由[监测权限配置](../guide/deployment.md)提供。
 
 - `router-ebpf`：`allow_ebpf_tc`、`allow_ebpf_cgroup` 或 `allow_domain_tracking` 任一为 `true`。
 - `router`：未启用 eBPF，但 `allow_conntrack_details = true` 或 `probe_targets` 非空。
@@ -120,7 +120,8 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 | 字段 | 类型 | 默认值 | 约束与说明 |
 | :--- | :--- | :--- | :--- |
-| `obj_path` | path \| none | 无 | 可选 eBPF ELF 对象文件路径 |
+| `obj_path` | path \| none | 无 | 启用 eBPF 的 Agent 默认读取 `/usr/lib/pilotd/pilotd-ebpf.o` |
+| `auto_detect` | bool | 省略整个节时开启，手工配置节时关闭 | Arch 模板显式开启。[自动选择规则](../guide/ebpf-and-routing.md) |
 | `tc_lan_ifaces` | string[] | `[]` | LAN 侧 TC 挂载接口列表 |
 | `tc_wan_ifaces` | string[] | `[]` | WAN 侧 TC 挂载接口列表 |
 | `cgroup_paths` | string[] | `[]` | 需计量的 cgroup v2 路径列表 |
@@ -209,7 +210,7 @@ min_interval_ms = 1000
 max_rows = 2000
 ```
 
-`min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。允许 `allow_io_table` 时，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。无需为此授予额外的内核权限。
+`min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。允许 `allow_io_table` 时，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。跨用户读取由 Arch 服务的默认能力提供。
 
 `allow_agent_diagnostics` 默认开启，允许实时查看 Agent 自身，不依赖 `allow_list`。若 `systemd.exclude` 排除 Agent 则拒绝查询。详见[自身诊断](../guide/agent-diagnostics.md)。
 

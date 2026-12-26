@@ -1,6 +1,6 @@
 # pilotd-agent configuration template (Linux system deployment: /etc/pilotd/agent.toml)
 # Monitoring is allowed by default. Set individual switches to false to deny access.
-# The systemd unit grants no extra capabilities. Restrict Hub access to trusted users.
+# Arch packages grant monitoring capabilities via the systemd monitoring drop-in. Restrict Hub access to trusted users.
 
 [node]
 node_id = "node-example-1"
@@ -37,7 +37,12 @@ allow_domain_tracking = true
 allow_dhcp_leases = true
 allow_dhcp_query = true
 # dhcp_lease_file = "/var/lib/misc/dnsmasq.leases"
-probe_targets = []
+# A local health probe only. Replace with approved network targets, or [] to disable.
+probe_targets = ["icmp://127.0.0.1"]
+
+[ebpf]
+# Arch supplies /usr/lib/pilotd/pilotd-ebpf.o. Explicit interfaces take precedence.
+auto_detect = true
 
 [collector]
 # Request all modules with configured sources, subject to local policy and saved settings.

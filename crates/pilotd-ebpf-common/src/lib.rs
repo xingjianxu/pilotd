@@ -7,6 +7,20 @@ pub const HOOK_WAN_EGRESS: u8 = 4;
 pub const HOOK_CGROUP_INGRESS: u8 = 5;
 pub const HOOK_CGROUP_EGRESS: u8 = 6;
 
+pub const QUIC: u32 = 1;
+pub const ENCRYPTED_DNS: u32 = 2;
+pub const MAX_EVIDENCE_BYTES: usize = 2048;
+
+// Fixed layout shared by the kernel ring and Agent. Only the first len bytes are valid.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DomainEvent {
+    pub key: FlowKey,
+    pub time_ns: u64,
+    pub len: u32,
+    pub payload: [u8; MAX_EVIDENCE_BYTES],
+}
+
 pub const MAX_FLOW_KEYS: u32 = 4096;
 pub const MAX_CGROUP_KEYS: u32 = 2048;
 pub const MIN_FLOW_KEYS: u32 = 64;
@@ -20,6 +34,8 @@ pub struct FlowKey {
     pub proto: u8,
     pub vlan_tagged: u8,
     pub mark: u32,
+    pub ifindex: u32,
+    pub transport: u32,
     pub src_ip: [u8; 16],
     pub dst_ip: [u8; 16],
 }
@@ -38,6 +54,7 @@ pub struct TcMetaStats {
     pub non_ip_packets: u64,
     pub parse_errors: u64,
     pub vlan_packets: u64,
+    pub evidence_drops: u64,
 }
 
 #[repr(C)]
@@ -110,11 +127,11 @@ mod tests {
 
     #[test]
     fn shared_layout_is_stable() {
-        assert_eq!(size_of::<FlowKey>(), 40);
+        assert_eq!(size_of::<FlowKey>(), 48);
         assert_eq!(align_of::<FlowKey>(), 4);
         assert_eq!(size_of::<FlowStats>(), 16);
         assert_eq!(align_of::<FlowStats>(), 8);
-        assert_eq!(size_of::<TcMetaStats>(), 32);
+        assert_eq!(size_of::<TcMetaStats>(), 40);
         assert_eq!(align_of::<TcMetaStats>(), 8);
         assert_eq!(size_of::<CgroupFlowKey>(), 16);
         assert_eq!(align_of::<CgroupFlowKey>(), 8);

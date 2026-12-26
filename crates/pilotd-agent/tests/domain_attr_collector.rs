@@ -452,3 +452,13 @@ fn unauthorized_policy_rejection_and_revocation_cleanup() {
     assert_eq!(out_after.state, ModuleState::Unauthorized);
     assert!(out_after.samples.is_empty());
 }
+
+#[test]
+fn truncated_client_hello_before_session_id_is_ignored() {
+    let mut hello = vec![22, 3, 3, 0, 38, 1, 0, 0, 34];
+    hello.resize(43, 0);
+    assert_eq!(
+        parse_tls_client_hello(&hello),
+        TlsHelloOutcome::NotApplicable
+    );
+}

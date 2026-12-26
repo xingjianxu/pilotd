@@ -15,6 +15,7 @@ use crate::source::domain_attr::{
     SharedDomainObsQueue, DEFAULT_MAX_ENTRIES_PER_SCOPE, DEFAULT_MAX_EVIDENCE_TTL_SECS,
     DEFAULT_MAX_TOTAL_EVIDENCE_ENTRIES, DEFAULT_TOP_N_DOMAINS,
 };
+use crate::source::domain_live::SharedFeed;
 
 fn coverage_label(c: CoverageState) -> &'static str {
     match c {
@@ -42,6 +43,7 @@ pub struct DomainAttrCollector {
     obs_point_available: bool,
     enabled: bool,
     top_n: usize,
+    feed: Option<SharedFeed>,
     cache: DomainEvidenceCache,
     obs_queue: SharedDomainObsQueue,
 }
@@ -62,6 +64,7 @@ impl DomainAttrCollector {
             obs_point_available,
             enabled,
             top_n: DEFAULT_TOP_N_DOMAINS,
+            feed: None,
             cache: DomainEvidenceCache::new(
                 DEFAULT_MAX_EVIDENCE_TTL_SECS,
                 DEFAULT_MAX_ENTRIES_PER_SCOPE,
@@ -69,6 +72,11 @@ impl DomainAttrCollector {
             ),
             obs_queue,
         }
+    }
+
+    pub(crate) fn with_feed(mut self, feed: SharedFeed) -> Self {
+        self.feed = Some(feed);
+        self
     }
 
     pub fn with_top_n(mut self, top_n: usize) -> Self {
@@ -125,6 +133,9 @@ impl DomainAttrCollector {
 
     fn release_resources(&mut self) {
         self.cache.clear();
+        if let Some(feed) = &self.feed {
+            feed.lock().unwrap().set_enabled(false);
+        }
         if let Ok(mut q) = self.obs_queue.lock() {
             q.clear();
             q.shrink_to_fit();
@@ -175,6 +186,8 @@ impl Collector for DomainAttrCollector {
         let next_enabled = cfg.enabled && self.allow_domain_tracking && self.obs_point_available;
         if !next_enabled {
             self.release_resources();
+        } else if let Some(feed) = &self.feed {
+            feed.lock().unwrap().set_enabled(true);
         }
         self.enabled = next_enabled;
         Ok(())
@@ -223,7 +236,36 @@ impl Collector for DomainAttrCollector {
             });
         }
 
-        let observations = {
+        let mut drops = 0;
+        let capture_ok;
+        let observations = if let Some(feed) = &self.feed {
+            let mut feed = feed
+                .lock()
+                .map_err(|_| CollectorError::Failed("domain feed poisoned".into()))?;
+            if std::mem::take(&mut feed.reset) {
+                self.cache.clear();
+            }
+            if !feed.attached {
+                let mut out = CollectOutput::degraded(
+                    Vec::new(),
+                    "LAN 流量观测点未挂载，请检查 eBPF 模块状态和网卡配置".into(),
+                );
+                out.coverage = CoverageState::Unavailable;
+                return Ok(out);
+            }
+            drops = feed.dropped;
+            #[cfg(feature = "ebpf")]
+            {
+                capture_ok =
+                    feed.drain_evidence(&self.node_id, ctx.collected_at_ms, &mut self.cache);
+            }
+            #[cfg(not(feature = "ebpf"))]
+            {
+                capture_ok = false;
+            }
+            std::mem::take(&mut feed.observations)
+        } else {
+            capture_ok = true;
             let mut q = self
                 .obs_queue
                 .lock()
@@ -363,28 +405,35 @@ impl Collector for DomainAttrCollector {
             ));
         }
 
+        let empty = samples.is_empty();
         Ok(CollectOutput {
             samples,
             topologies: Vec::new(),
-            state: if any_unknown {
+            state: if any_unknown || !capture_ok {
                 ModuleState::Degraded
             } else {
                 ModuleState::Ok
             },
-            coverage: if any_unknown {
+            coverage: if empty {
+                CoverageState::Unknown
+            } else if any_unknown || !capture_ok {
                 CoverageState::Partial
             } else {
                 CoverageState::Full
             },
-            reason: if any_unknown {
-                "some observed traffic lacks sufficient domain attribution evidence".into()
+            reason: if !capture_ok {
+                "DNS/TLS 证据通道不可用，请检查 eBPF 程序版本".into()
+            } else if empty {
+                "本周期暂无 LAN 流量增量".into()
+            } else if any_unknown {
+                "部分流量缺少可见的 DNS 或 TLS 域名证据，已计入 unknown".into()
             } else {
                 String::new()
             },
             map_entries_used: self.cache.len() as u64,
             map_entries_max: DEFAULT_MAX_TOTAL_EVIDENCE_ENTRIES as u64,
             map_evictions: self.cache.evictions,
-            kernel_ring_drops: 0,
+            kernel_ring_drops: drops,
         })
     }
 

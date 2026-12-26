@@ -97,6 +97,8 @@ pub struct FlowMapKey {
     pub proto: u8,
     pub vlan_tagged: u8,
     pub mark: u32,
+    pub ifindex: u32,
+    pub transport: u32,
     pub src_ip: [u8; 16],
     pub dst_ip: [u8; 16],
 }
@@ -109,9 +111,25 @@ impl From<FlowKey> for FlowMapKey {
             proto: k.proto,
             vlan_tagged: k.vlan_tagged,
             mark: k.mark,
+            ifindex: k.ifindex,
+            transport: k.transport,
             src_ip: k.src_ip,
             dst_ip: k.dst_ip,
         }
+    }
+}
+
+pub(crate) fn interface_name(index: u32) -> Option<String> {
+    let mut name = [0; libc::IF_NAMESIZE];
+    // if_indextoname writes a NUL-terminated name into an IF_NAMESIZE buffer on success.
+    unsafe {
+        if libc::if_indextoname(index, name.as_mut_ptr()).is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(name.as_ptr())
+            .to_str()
+            .ok()
+            .map(str::to_owned)
     }
 }
 
@@ -275,9 +293,19 @@ impl FlowDeltaEngine {
         let mut unmarked_egress_bytes = 0u64;
         let mut total_egress_bytes = 0u64;
 
+        let mut interfaces = HashMap::new();
         for (key, cur) in &snap.flows {
             seen.insert(key.clone());
-            let iface = key.iface_for(&snap.lan_iface, &snap.wan_iface).to_string();
+            let iface = if key.ifindex == 0 {
+                key.iface_for(&snap.lan_iface, &snap.wan_iface).to_string()
+            } else {
+                interfaces
+                    .entry(key.ifindex)
+                    .or_insert_with(|| {
+                        interface_name(key.ifindex).unwrap_or_else(|| format!("if#{}", key.ifindex))
+                    })
+                    .clone()
+            };
             match self.prev_flows.get(key).copied() {
                 Some(prev) => {
                     if cur.bytes < prev.bytes || cur.packets < prev.packets {
@@ -402,10 +430,13 @@ impl TcAttachmentBackend for UnavailableTcBackend {
     }
 }
 
-pub fn default_tc_backend() -> Box<dyn TcAttachmentBackend> {
+pub(crate) fn default_tc_backend(
+    _host: bool,
+    _domains: crate::source::domain_live::SharedFeed,
+) -> Box<dyn TcAttachmentBackend> {
     #[cfg(feature = "ebpf")]
     {
-        Box::new(aya_backend::AyaTcBackend::new())
+        Box::new(aya_backend::AyaTcBackend::with_domains(_host, _domains))
     }
     #[cfg(not(feature = "ebpf"))]
     {
@@ -447,6 +478,8 @@ pub mod aya_backend {
     unsafe impl Pod for PodTcMetaStats {}
 
     pub struct AyaTcBackend {
+        host: bool,
+        domains: Option<crate::source::domain_live::SharedFeed>,
         bpf: Option<Ebpf>,
         links: Vec<SchedClassifierLink>,
         generation: u64,
@@ -464,6 +497,8 @@ pub mod aya_backend {
     impl AyaTcBackend {
         pub fn new() -> Self {
             Self {
+                host: false,
+                domains: None,
                 bpf: None,
                 links: Vec::new(),
                 generation: 0,
@@ -471,6 +506,16 @@ pub mod aya_backend {
                 lan_iface: String::new(),
                 wan_iface: String::new(),
             }
+        }
+
+        pub(super) fn with_domains(
+            host: bool,
+            domains: crate::source::domain_live::SharedFeed,
+        ) -> Self {
+            let mut backend = Self::new();
+            backend.host = host;
+            backend.domains = Some(domains);
+            backend
         }
 
         fn map_aya_err(action: &str, err: impl std::fmt::Display) -> SourceError {
@@ -520,12 +565,27 @@ pub mod aya_backend {
                 .map_err(|e| Self::map_aya_err("failed to load eBPF ELF", e))?;
 
             let mut links = Vec::new();
+            let mut loaded = std::collections::HashSet::new();
 
             for iface in &plan.lan_ifaces {
                 let _ = tc::qdisc_add_clsact(iface);
                 for (prog_name, dir) in [
-                    ("pilotd_tc_lan_ingress", TcAttachType::Ingress),
-                    ("pilotd_tc_lan_egress", TcAttachType::Egress),
+                    (
+                        "pilotd_tc_lan_ingress",
+                        if self.host {
+                            TcAttachType::Egress
+                        } else {
+                            TcAttachType::Ingress
+                        },
+                    ),
+                    (
+                        "pilotd_tc_lan_egress",
+                        if self.host {
+                            TcAttachType::Ingress
+                        } else {
+                            TcAttachType::Egress
+                        },
+                    ),
                 ] {
                     let prog: &mut SchedClassifier = bpf
                         .program_mut(prog_name)
@@ -534,7 +594,9 @@ pub mod aya_backend {
                         })?
                         .try_into()
                         .map_err(|e| Self::map_aya_err(prog_name, e))?;
-                    let _ = prog.load();
+                    if loaded.insert(prog_name) {
+                        prog.load().map_err(|e| Self::map_aya_err(prog_name, e))?;
+                    }
                     let link_id = prog.attach(iface, dir).map_err(|e| {
                         Self::map_aya_err(&format!("attach {prog_name} on {iface}"), e)
                     })?;
@@ -558,7 +620,9 @@ pub mod aya_backend {
                         })?
                         .try_into()
                         .map_err(|e| Self::map_aya_err(prog_name, e))?;
-                    let _ = prog.load();
+                    if loaded.insert(prog_name) {
+                        prog.load().map_err(|e| Self::map_aya_err(prog_name, e))?;
+                    }
                     let link_id = prog.attach(iface, dir).map_err(|e| {
                         Self::map_aya_err(&format!("attach {prog_name} on {iface}"), e)
                     })?;
@@ -569,6 +633,9 @@ pub mod aya_backend {
                 }
             }
 
+            if let Some(feed) = &self.domains {
+                feed.lock().unwrap().attach(&mut bpf);
+            }
             self.generation = GENERATION_SEQ.fetch_add(1, Ordering::Relaxed);
             self.entries_max = budget.max_entries;
             self.lan_iface = plan.lan_ifaces.first().cloned().unwrap_or_default();
@@ -606,6 +673,8 @@ pub mod aya_backend {
                 if let Ok(meta_arr) = PerCpuArray::<_, PodTcMetaStats>::try_from(raw_meta) {
                     if let Ok(per_cpu) = meta_arr.get(&0, 0) {
                         for val in per_cpu.iter() {
+                            meta.evidence_drops =
+                                meta.evidence_drops.saturating_add(val.0.evidence_drops);
                             meta.insert_failed =
                                 meta.insert_failed.saturating_add(val.0.insert_failed);
                             meta.non_ip_packets =
@@ -631,6 +700,9 @@ pub mod aya_backend {
 
         fn detach(&mut self) {
             // Drop only our own SchedClassifierLink handles; third-party filters stay untouched.
+            if let Some(feed) = &self.domains {
+                feed.lock().unwrap().detach();
+            }
             self.links.clear();
             self.bpf.take();
         }
@@ -668,6 +740,8 @@ mod tests {
             proto: 17,
             vlan_tagged: 0,
             mark,
+            ifindex: 0,
+            transport: 0,
             src_ip,
             dst_ip,
         }

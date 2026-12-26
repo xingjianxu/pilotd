@@ -2,6 +2,12 @@
 
 依据 [架构设计](ARCHITECTURE.md) 第 5 节，本说明记录 `pilotd-hub` 的认证边界与默认监听风险。
 
+## Arch Agent 监测权限
+
+安装和升级会为 Agent 服务配置 `CAP_NET_ADMIN`、`CAP_NET_RAW`、`CAP_BPF`、`CAP_PERFMON`、`CAP_SYS_PTRACE` 和 `CAP_DAC_READ_SEARCH`。前四项支持网络统计、探测和 eBPF。后两项让 Agent 读取其他账号的进程 I/O、内存与文件描述符统计，也能绕过普通文件读取权限。服务限制了调试和跨进程内存操作相关系统调用，但这些能力仍具有高权限。保护 Agent 程序、配置、字节码及所有管理入口，只在可信节点部署。Linux 权限独立于应用开关，要撤销系统权限请按[部署说明](guide/deployment.md)覆盖能力集。
+
+默认可见的域名和终端地址可能暴露访问习惯。内核只向本机有界缓冲区复制符合条件的 DNS 应答和 TLS ClientHello，Agent 只上报域名统计及证据类型。禁用 `policy.allow_domain_tracking` 可关闭提取。探测默认限于回环地址，不授权外部目标。
+
 ## 固定密码 `1` 与 `0.0.0.0` 监听风险
 
 - `pilotd-hub` 默认绑定 `0.0.0.0`（全部 IPv4 接口），并在单端口上同时提供 TLS 1.3 Web/REST、WebSocket 与 Agent gRPC。
@@ -40,7 +46,7 @@ Agent 只接受类型化请求并独立核验本机排除规则、白名单与�
 
 ## 进程信息
 
-整机列表和按需 I/O 默认开放，可分别用 `process.allow_list = false` 和 `process.allow_io_table = false` 关闭。登录用户可看到进程名、用户、资源和可识别的服务名。请只在可信管理网络开放。Agent 使用专用账号已有的 procfs 权限，不读取环境变量和命令行。按本机 `systemd.exclude` 排除服务，排除非空且无法核实 cgroup 归属时隐藏相应进程。名称本身仍可能含敏感数据。不要在代理记录请求和响应正文。Hub 验证会话、CSRF、节点和当前连接，快照仅用于本次查看。页面历史、SQLite、断网缓冲与 Agent 状态文件均不保存进程列表。
+整机列表和按需 I/O 默认开放，可分别用 `process.allow_list = false` 和 `process.allow_io_table = false` 关闭。登录用户可看到进程名、用户、资源和可识别的服务名。请只在可信管理网络开放。Agent 使用专用账号和服务配置的 procfs 读取权限，不读取环境变量和命令行。按本机 `systemd.exclude` 排除服务，排除非空且无法核实 cgroup 归属时隐藏相应进程。名称本身仍可能含敏感数据。不要在代理记录请求和响应正文。Hub 验证会话、CSRF、节点和当前连接，快照仅用于本次查看。页面历史、SQLite、断网缓冲与 Agent 状态文件均不保存进程列表。
 
 Agent 自身诊断默认独立开放给已登录的管理用户，包含线程名和运行统计。可通过本机 `process.allow_agent_diagnostics = false` 禁用。内存精查与 FD 分类默认允许，可分别用 `process.allow_memory_inspect = false` 和 `process.allow_fd_summary = false` 关闭，不输出 FD 路径、套接字端点或内存映射内容。
 

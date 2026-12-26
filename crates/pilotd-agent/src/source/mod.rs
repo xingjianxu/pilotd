@@ -5,6 +5,7 @@ pub(crate) mod diagnostics;
 pub mod disk;
 pub(crate) mod disk_io;
 pub mod domain_attr;
+pub(crate) mod domain_live;
 pub mod ebpf;
 pub mod ebpf_cgroup;
 pub mod hwmon;

@@ -5,7 +5,7 @@
 | 子包 | 内容 | 适用节点 |
 | --- | --- | --- |
 | `pilotd-hub` | `/usr/bin/pilotd-hub`（内嵌 Web 前端）、`/etc/pilotd/hub.toml`、systemd 单元、`sysusers.d`/`tmpfiles.d`、安全说明 | 中心节点 / 主软路由 |
-| `pilotd-agent` | `/usr/bin/pilotd-agent`、`/etc/pilotd/agent.toml`、systemd 单元、`sysusers.d`/`tmpfiles.d`、可选权限 drop-in 示例 | 所有被监控节点（含弱机与远端 VPS） |
+| `pilotd-agent` | `/usr/bin/pilotd-agent`、`/etc/pilotd/agent.toml`、systemd 单元、`sysusers.d`/`tmpfiles.d`、eBPF 对象和监测权限 drop-in | 所有被监控节点（含弱机与远端 VPS） |
 
 两个子包分别声明各自的 `sysusers.d` 与 `tmpfiles.d` 文件，可单独安装任意一个或同时安装，互不冲突。
 
@@ -17,7 +17,7 @@
 sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 ```
 
-说明：当前默认包构建基础监控成员 `pilotd-hub` 与 `pilotd-agent`（不含可选 eBPF 字节码构建）。
+宿主机还需要 nightly Rust、rust-src 和 bpf-linker。脚本将目标提交的 eBPF 对象和校验和一起暂存，容器内无需 nightly。
 
 ## 构建方式
 
@@ -45,7 +45,7 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 - `--stage-dir <dir>`：指定源码归档与暂存 `PKGBUILD` 目录（默认 `/data/pilotd/dev/tmp/<task>/build/pacman/stage`）
 - `--pkgver <ver>` / `--pkgrel <rel>`：覆盖版本号或修订号，默认分别读取 `Cargo.toml` 的工作区版本和 `PKGBUILD` 的 `pkgrel`
 - `--ref <git-ref>`：指定打包所用的源码、配方和默认版本号对应的 Git 提交（默认 `HEAD`）
-- `--source-only`：仅在隔离暂存目录生成源码归档、真实 `sha256sums` 的 `PKGBUILD`、`build.env` 及配套文件
+- `--source-only`：仅在隔离暂存目录生成源码归档、eBPF 对象、真实 `sha256sums` 的 `PKGBUILD`、`build.env` 及配套文件
 - `--container` / `--engine <podman|docker>` / `--image <ref>`：显式指定容器构建方式与镜像
 - `--keep-old`：保留输出目录中的旧版本 `.pkg.tar.*`
 - `--no-check`：透传 `--nocheck` 给 `makepkg`
@@ -93,9 +93,9 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 3. Agent 和包内配置均通过 `collector.enable_all_by_default = true` 默认请求运行 `sys`、`net_if`、`conntrack`、`probe`、`ebpf_net`、`lan_clients` 和 `domain_attr`。已有有效快照中的模块设置优先。Hub 显示 Agent 上报的实际状态。
    - 省略监测开关时默认允许，包括用户与登录、进程列表、I/O 与精查。升级前核对 `/etc/pilotd/agent.toml` 和 `.pacnew`，旧配置中的 `false` 继续生效。删除相应禁用行并重启即可恢复默认授权。
    - Conntrack 基础统计取决于内核数据源。连接明细还需要本机授权、系统权限和获准订阅。
-   - 主动探测需要在 `policy.probe_targets` 配置获准目标。原始 ICMP 另需 `CAP_NET_RAW`。
-   - eBPF 计量需要启用 eBPF 特性的 Agent、字节码、本机授权、权限和观测点。默认 Arch 构建提供基础 Agent。LAN 流量和域名归属依赖可用的观测数据。域名分析及 DHCP 租约读取分别需要本机授权。
-   - 默认策略档位为 `router-ebpf`，systemd 服务仍使用 `basic` 权限。需要额外权限时，可从 `/usr/share/doc/pilotd-agent/systemd/` 选择对应示例放入 `/etc/systemd/system/pilotd-agent.service.d/`。
+   - 模板仅探测本机 `icmp://127.0.0.1`。其他目标须加入 `policy.probe_targets`，空数组会禁用探测。
+   - 包含匹配版本的 `/usr/lib/pilotd/pilotd-ebpf.o` 和启用 Aya 的 Agent。默认在启动时选择 LAN、WAN 及 cgroup 观测点，详见[自动观测](../../docs/guide/ebpf-and-routing.md)。可见的 DNS/TLS 证据用于域名归属，无证据的字节归入 unknown。
+   - Arch 默认通过 `10-monitoring.conf` 提供网络、BPF 和跨用户进程及文件读取权限。升级同样生效，务必检查[安全影响](../../docs/SECURITY.md)和[收紧权限的方法](../../docs/guide/deployment.md)。
 4. 校验配置并启动：
    ```bash
    sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml

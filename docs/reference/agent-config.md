@@ -115,7 +115,7 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 | :--- | :--- | :--- | :--- |
 | `enable_all_by_default` | bool | `false`，Arch 包配置设为 `true` | 对有效快照中未记录的模块请求启用，仍须通过本机策略和能力检查 |
 | `default_interval_ms` | u32 \| none | 按档位推导（`basic` `15000` / 其他 `5000`） | 实际生效不低于 `max(limits.min_interval_ms, 1000)` |
-| `systemd_units` | string[] | `[]` | 需观测状态与重启次数的 systemd 服务单元列表 |
+| `systemd_units` | string[] | `["*.service"]` | 周期采集状态与重启次数的系统服务，支持通配符。设为 `[]` 仅关闭周期采集 |
 | `dbus_socket` | path \| none | `"/run/dbus/system_bus_socket"` | 可选 D-Bus 套接字路径 |
 | `proc_root` | path \| none | `"/proc"` | 可选 procfs 根路径（测试隔离用） |
 | `sys_root` | path \| none | `"/sys"` | 可选 sysfs 根路径（测试隔离用） |
@@ -145,16 +145,29 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 
 ## `[systemd]` 系统服务权限
 
-即使未配置本节，支持 systemd 的节点也会在用户打开「系统服务」时按需列出系统级服务。两个白名单默认为空，分别决定用户能启停哪些服务、能看哪些服务的日志。修改本机配置并重启 Agent 后生效。Hub 不能下发这些权限。`collector.systemd_units` 仍只负责定期采集状态和重启次数。
+默认监控全部系统级 `.service`，允许登录 Hub 的用户启停单个服务和查看 journal。使用固定密码的 Hub 仅应在可信管理网络开放。要隐藏指定服务，在 Agent 的 `/etc/pilotd/agent.toml` 中修改已有的配置段，例如
 
 ```toml
 [systemd]
-control_allowlist = ["nginx.service"]
-log_allowlist = ["nginx.service", "sshd.service"]
+exclude = ["sshd.service", "worker@*.service", "backup-?.service"]
 ```
 
-填写完整的主单元名。实例需要指定具体名称，如 `worker@one.service`。不要使用别名、通配符或路径。授权前核实服务依赖关系，避免停掉 Agent 自身或维持网络连接所需的服务。
+`exclude` 默认为 `[]`，优先级最高。匹配的服务停止周期采集，从 Hub 服务列表隐藏，直接请求启停或读取日志也会被拒绝。排除不会停止服务进程或清除已有历史数据。移除规则即可恢复。注意其他服务启停仍可能通过 systemd 依赖关系间接影响这些服务。
 
-1. **启停权限**。安装 Polkit。按需修改 `/usr/share/doc/pilotd-agent/polkit/50-pilotd-agent.rules.example` 中的服务列表，与启停白名单一致。将审核后的规则以 root 所有、权限 0644 放入 `/etc/polkit-1/rules.d/50-pilotd-agent.rules`。仅允许 `pilotd-agent` 用户对列出的服务执行 start 和 stop。
-2. **日志权限**。需要读取系统日志时，把 `/usr/share/doc/pilotd-agent/systemd/journal.conf.example` 复制为 `/etc/systemd/system/pilotd-agent.service.d/journal.conf`。此授权使本机 Agent 进程可以读取系统 journal，Hub 可见内容再由日志白名单限制。确认能接受这一权限范围后再启用。
-3. 执行 `sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml`、`sudo systemctl daemon-reload`、`sudo systemctl restart pilotd-agent.service`。撤销权限时同步移除相应规则或附加组，更新白名单并重启。缺少系统权限时，检查本机规则及服务身份。
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `collector.systemd_units` | `["*.service"]` | 控制 sys 周期采集。自动发现已安装和已加载的服务，别名和空模板不单独采集 |
+| `systemd.exclude` | `[]` | 同时排除采集、列表、启停和日志 |
+| `systemd.control_allowlist` | `["*.service"]` | 允许启停的服务，设为 `[]` 禁止全部启停 |
+| `systemd.log_allowlist` | `["*.service"]` | 允许查看和跟随日志的服务，设为 `[]` 禁止全部日志访问 |
+
+规则按完整服务名区分大小写。`*` 匹配零个或多个字符，`?` 匹配一个字符，例如 `worker@*.service` 匹配所有该模板的实例。也可用 `nginx*` 匹配名称前缀。通配符只用于本机配置。Hub 不能下发权限，操作时必须指定具体的主单元名。空模板和别名没有启停或日志入口。
+
+**升级注意**。旧配置中明确列出的名称和空数组继续生效。省略的白名单会开放对应操作。检查 `.pacnew` 和现有配置，按需排除 Agent 自身、网络及敏感服务。修改后执行
+
+```bash
+sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml
+sudo systemctl restart pilotd-agent.service
+```
+
+Arch 包将 Agent 加入 `systemd-journal` 附加组，并配套安装系统总线和 Polkit 规则。手工部署时，先创建专用账号，将 `deploy/dbus-1/pilotd-agent.conf` 安装到 `/usr/share/dbus-1/system.d/`，重新加载系统总线策略，限定账号只能调用所需的 systemd 方法。再安装 Polkit，将 `deploy/polkit/60-pilotd-agent.rules` 安装到 `/usr/share/polkit-1/rules.d/`。两份规则必须配套使用。修改单元后执行 `sudo systemctl daemon-reload`。本机系统策略仍可拒绝操作。例如，可编辑随包提供的 `50-pilotd-agent.rules.example`，将其放入 `/etc/polkit-1/rules.d/50-pilotd-agent.rules`，以更早执行的规则限制服务账号可启停的服务。

@@ -1,6 +1,8 @@
 post_install() {
   cat <<'EOF'
 ==> pilotd-agent installed (default "basic" profile: no extra capabilities).
+    By default Hub users can start/stop all system services and read their logs.
+    Restrict access via [systemd].exclude before starting the Agent.
     1. Edit /etc/pilotd/agent.toml (node_id, hub transport/address).
     2. Place the node bearer token at /etc/pilotd/agent.token (mode 0640, root:pilotd-agent).
     3. Optional systemd drop-ins for router / eBPF capabilities are available at:
@@ -13,5 +15,6 @@ EOF
 }
 
 post_upgrade() {
+  echo "==> Review [systemd] before restarting. Missing allowlists now permit all services."
   echo "==> pilotd-agent upgraded. Restart to apply: systemctl try-restart pilotd-agent.service"
 }

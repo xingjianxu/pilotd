@@ -246,7 +246,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         new_shared_domain_obs_queue(),
     );
     vec![
-        Box::new(SysCollector::new(interval)),
+        Box::new(SysCollector::new(interval).with_systemd_exclusions(cfg.systemd.exclude.clone())),
         Box::new(NetIfCollector::new(interval)),
         Box::new(ConntrackCollector::new(ct_interval, ct_source)),
         Box::new(ProbeCollector::new(

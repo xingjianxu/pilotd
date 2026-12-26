@@ -11,7 +11,7 @@
 - 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约，需[在 Agent 本机授权](docs/reference/agent-config.md)。
-- 系统服务列表、按本机独立白名单启停及按需查看 journal，日志正文不另存。
+- 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。
 - gRPC 控制、指标、连接、逐核及服务管理流分离，有界断网缓冲与累计 ACK 幂等补传。
 - 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 TLS 1.3 节点共享统一数据模型。
 - 单二进制通过 `rust-embed` 内嵌预压缩 React + `@bixlab/mtone` + `uPlot` 前端静态产物。
@@ -41,7 +41,7 @@
 
 ## 系统服务端到端测试
 
-在当前提交运行 `./scripts/check.sh` 后，设置 `PILOTD_TEST_SYSTEMD_IMAGE` 为本地含 systemd 的 Arch Linux Podman 镜像，再运行 `./scripts/test-e2e.sh`。测试使用隔离的 Hub、无网络容器及模拟服务。镜像安装了 Polkit 时还会使用普通用户验证示例规则。浏览器验证另需将 `PILOTD_PLAYWRIGHT_CORE` 指向 playwright-core 包目录，`PILOTD_CHROMIUM` 指向 Chromium 可执行文件。
+在当前提交运行 `./scripts/check.sh` 后，设置 `PILOTD_TEST_SYSTEMD_IMAGE` 为本地含 systemd 的 Arch Linux Podman 镜像，再运行 `./scripts/test-e2e.sh`。测试使用隔离的 Hub、无网络容器及模拟服务。镜像安装了 Polkit 时还会使用普通用户验证随包安装的规则。浏览器验证另需将 `PILOTD_PLAYWRIGHT_CORE` 指向 playwright-core 包目录，`PILOTD_CHROMIUM` 指向 Chromium 可执行文件。
 
 ## 仓库目录
 

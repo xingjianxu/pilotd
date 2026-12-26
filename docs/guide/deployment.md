@@ -60,7 +60,7 @@ cat manifest.json
 
 ## systemd 权限与可选 Drop-in
 
-默认 `pilotd-hub.service` 与 `pilotd-agent.service` 均清空 `AmbientCapabilities` 与 `CapabilityBoundingSet`，并启用 `NoNewPrivileges=yes`。
+默认 `pilotd-hub.service` 与 `pilotd-agent.service` 均清空 `AmbientCapabilities` 与 `CapabilityBoundingSet`，并启用 `NoNewPrivileges=yes`。Arch 包通过 Polkit 允许 Agent 启停系统服务，通过 `systemd-journal` 附加组读取日志。启动前请限制 Hub 网络访问，并按 [Agent 配置](../reference/agent-config.md) 排除敏感服务。
 
 当软路由节点需要开启增强观测时，将随包安装的 drop-in 示例复制到 `/etc/systemd/system/pilotd-agent.service.d/`：
 

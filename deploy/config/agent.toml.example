@@ -36,8 +36,10 @@ max_flow_entries = 2000
 status_file = "/var/lib/pilotd/agent/status.json"
 pid_file = "/var/lib/pilotd/agent/agent.pid"
 
-# Exact canonical system service names only. These lists are independent of
-# collector.systemd_units. Host Polkit / journal permissions are also required.
+# Default: monitor all system services and allow start/stop and journal access.
+# Excluded names are hidden and denied even when an allowlist matches.
+# Match the full name with * or ?, e.g. ["sshd.service", "worker@*.service"].
 [systemd]
-control_allowlist = []
-log_allowlist = []
+exclude = []
+control_allowlist = ["*.service"]
+log_allowlist = ["*.service"]

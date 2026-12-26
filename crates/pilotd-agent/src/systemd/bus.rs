@@ -8,7 +8,8 @@ use std::time::Instant;
 use pilotd_proto::v1::{SystemdOperation, SystemdService};
 use prost::Message as _;
 
-use crate::config::{AgentConfig, SystemdConfig};
+use crate::config::SystemdConfig;
+use crate::source::SystemdUnitSnapshot;
 
 use super::native::{self, Api, SdBus, SdBusError, SdBusMessage, SdBusSlot};
 use super::{check_errno, service_name, Result, LIST_BUDGET};
@@ -57,7 +58,7 @@ impl Drop for Slot {
 enum Arguments<'a> {
     Empty,
     String(&'a CStr),
-    Property(&'a CStr),
+    Property(&'a CStr, &'a CStr),
     ServicePatterns,
 }
 
@@ -121,7 +122,7 @@ fn bus_error(status: c_int, name: *const c_char) -> &'static str {
 }
 
 impl Bus {
-    pub(super) fn open(config: &AgentConfig, deadline: Instant) -> Result<Self> {
+    pub(super) fn open(socket: &std::path::Path, deadline: Instant) -> Result<Self> {
         let api = native::api()?;
         let mut bus = Self {
             api,
@@ -130,7 +131,7 @@ impl Bus {
         };
         let mut address = String::from("unix:path=");
         // D-Bus escapes address separators and non-portable Unix path bytes with percent encoding.
-        for byte in config.dbus_socket().as_os_str().as_bytes() {
+        for byte in socket.as_os_str().as_bytes() {
             if byte.is_ascii_alphanumeric() || b"/_-.".contains(byte) {
                 address.push(char::from(*byte));
             } else {
@@ -206,8 +207,8 @@ impl Bus {
             match arguments {
                 Arguments::Empty => call_method!(c""),
                 Arguments::String(s) => call_method!(c"s", s.as_ptr()),
-                Arguments::Property(prop) => {
-                    call_method!(c"ss", UNIT_IFACE.as_ptr(), prop.as_ptr())
+                Arguments::Property(interface, prop) => {
+                    call_method!(c"ss", interface.as_ptr(), prop.as_ptr())
                 }
                 Arguments::ServicePatterns => {
                     call_method!(c"asas", 0 as c_int, 1 as c_int, c"*.service".as_ptr())
@@ -233,7 +234,7 @@ impl Bus {
             path,
             c"org.freedesktop.DBus.Properties",
             c"Get",
-            Arguments::Property(name),
+            Arguments::Property(UNIT_IFACE, name),
         )?;
         if !reply.enter(b'v', c"s")? {
             return Err("failed");
@@ -276,7 +277,80 @@ impl Bus {
         })
     }
 
-    pub(super) fn list(&self, policy: &SystemdConfig) -> Result<Vec<SystemdService>> {
+    // One connection and one deadline for the entire sample. Only loaded units
+    // have an object path. Never LoadUnit merely to collect an inactive service.
+    pub(super) fn snapshots(
+        &self,
+        include: &[String],
+        exclude: &[String],
+    ) -> Result<Vec<SystemdUnitSnapshot>> {
+        let mut paths = BTreeMap::new();
+        let services = self.inventory(
+            |name| {
+                service_name(name, false)
+                    && super::pattern::any(include, name)
+                    && !super::pattern::any(exclude, name)
+            },
+            |name, path| {
+                paths.insert(name.to_owned(), path.to_owned());
+            },
+        )?;
+        let mut snapshots = Vec::with_capacity(services.len());
+        for service in services
+            .into_values()
+            .filter(|s| s.unit_file_state != "alias")
+        {
+            let mut restart_count = 0u32;
+            let mut since_us = 0u64;
+            if let Some(path) = paths.get(&service.name) {
+                let get = |interface, name| {
+                    self.call(
+                        DESTINATION,
+                        path,
+                        c"org.freedesktop.DBus.Properties",
+                        c"Get",
+                        Arguments::Property(interface, name),
+                    )
+                };
+                if let Ok(reply) = get(UNIT_IFACE, c"StateChangeTimestamp") {
+                    if reply.enter(b'v', c"t")? {
+                        check_errno(unsafe {
+                            (self.api.sd_bus_message_read)(
+                                reply.raw,
+                                c"t".as_ptr(),
+                                &mut since_us as *mut u64,
+                            )
+                        })?;
+                    }
+                }
+                if let Ok(reply) = get(c"org.freedesktop.systemd1.Service", c"NRestarts") {
+                    if reply.enter(b'v', c"u")? {
+                        check_errno(unsafe {
+                            (self.api.sd_bus_message_read)(
+                                reply.raw,
+                                c"u".as_ptr(),
+                                &mut restart_count as *mut u32,
+                            )
+                        })?;
+                    }
+                }
+                self.remaining()?;
+            }
+            snapshots.push(SystemdUnitSnapshot {
+                unit: service.name,
+                active_state: service.active_state,
+                restart_count: u64::from(restart_count),
+                state_since_ms: (since_us / 1000) as i64,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    fn inventory(
+        &self,
+        accept: impl Fn(&str) -> bool,
+        mut on_loaded: impl FnMut(&str, &CStr),
+    ) -> Result<BTreeMap<String, SystemdService>> {
         let mut list = BTreeMap::new();
         let mut budget = LIST_BUDGET - 64;
         // Unit file paths expose installed services that have no in-memory unit object.
@@ -289,7 +363,7 @@ impl Bus {
             let path = installed.read_text(c"s")?.to_str().map_err(|_| "failed")?;
             let name = path.rsplit('/').next().unwrap_or(path);
             let state = installed.read_text(c"s")?;
-            if service_name(name, true) {
+            if service_name(name, true) && accept(name) {
                 let service = SystemdService {
                     name: name.to_owned(),
                     active_state: "inactive".to_owned(),
@@ -332,10 +406,11 @@ impl Bus {
             if check_errno(status)? == 0 || fields.iter().any(|ptr| ptr.is_null()) {
                 return Err("failed");
             }
-            let [name, description, _, active, sub, following, _, _, _] =
+            let [name, description, _, active, sub, following, path, _, _] =
                 fields.map(|ptr| unsafe { CStr::from_ptr(ptr) });
             let name = name.to_str().map_err(|_| "failed")?;
-            if service_name(name, true) {
+            if service_name(name, true) && accept(name) {
+                on_loaded(name, path);
                 let unit_file_state = list
                     .get(name)
                     .map(|unit| unit.unit_file_state.clone())
@@ -358,7 +433,12 @@ impl Bus {
             }
             loaded.exit()?;
         }
-        Ok(list
+        Ok(list)
+    }
+
+    pub(super) fn list(&self, policy: &SystemdConfig) -> Result<Vec<SystemdService>> {
+        Ok(self
+            .inventory(|name| !policy.excluded(name), |_, _| {})?
             .into_values()
             .map(|mut unit| {
                 if service_name(&unit.name, false) && unit.unit_file_state != "alias" {

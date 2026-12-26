@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -109,9 +109,8 @@ package_pilotd-hub() {
 
 package_pilotd-agent() {
   pkgdesc='Lightweight distributed telemetry agent for pilotd'
-  optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket'
-              'polkit: authorize selected service start/stop operations'
-              'systemd-libs: list services and read journal entries')
+  depends=('glibc' 'libgcc' 'polkit' 'systemd-libs')
+  optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket')
   backup=('etc/pilotd/agent.toml')
   install='pilotd-agent.install'
 
@@ -128,8 +127,8 @@ package_pilotd-agent() {
     "$pkgdir/usr/share/doc/pilotd-agent/systemd/router.conf.example"
   install -Dm0644 deploy/systemd/pilotd-agent-router-ebpf.conf.example \
     "$pkgdir/usr/share/doc/pilotd-agent/systemd/router-ebpf.conf.example"
-  install -Dm0644 deploy/systemd/pilotd-agent-journal.conf.example \
-    "$pkgdir/usr/share/doc/pilotd-agent/systemd/journal.conf.example"
+  install -Dm0644 deploy/dbus-1/pilotd-agent.conf "$pkgdir/usr/share/dbus-1/system.d/pilotd-agent.conf"
+  install -Dm0644 deploy/polkit/60-pilotd-agent.rules "$pkgdir/usr/share/polkit-1/rules.d/60-pilotd-agent.rules"
   install -Dm0644 deploy/polkit/50-pilotd-agent.rules.example \
     "$pkgdir/usr/share/doc/pilotd-agent/polkit/50-pilotd-agent.rules.example"
   install -dm0755 "$pkgdir/usr/share/licenses/pilotd-agent"

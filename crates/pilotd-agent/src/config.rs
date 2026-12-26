@@ -210,20 +210,39 @@ pub struct PolicyConfig {
     pub probe_targets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SystemdConfig {
+    pub exclude: Vec<String>,
     pub control_allowlist: Vec<String>,
     pub log_allowlist: Vec<String>,
 }
 
+impl Default for SystemdConfig {
+    fn default() -> Self {
+        Self {
+            exclude: Vec::new(),
+            control_allowlist: vec!["*.service".into()],
+            log_allowlist: vec!["*.service".into()],
+        }
+    }
+}
+
 impl SystemdConfig {
+    pub fn excluded(&self, unit: &str) -> bool {
+        crate::systemd::pattern::any(&self.exclude, unit)
+    }
+
     pub fn can_control(&self, unit: &str) -> bool {
-        self.control_allowlist.iter().any(|entry| entry == unit)
+        crate::systemd::service_name(unit, false)
+            && !self.excluded(unit)
+            && crate::systemd::pattern::any(&self.control_allowlist, unit)
     }
 
     pub fn can_log(&self, unit: &str) -> bool {
-        self.log_allowlist.iter().any(|entry| entry == unit)
+        crate::systemd::service_name(unit, false)
+            && !self.excluded(unit)
+            && crate::systemd::pattern::any(&self.log_allowlist, unit)
     }
 }
 
@@ -248,23 +267,30 @@ impl Default for LimitsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct CollectorSection {
-    #[serde(default)]
     pub enable_all_by_default: bool,
-    #[serde(default)]
     pub default_interval_ms: Option<u32>,
-    #[serde(default)]
     pub systemd_units: Vec<String>,
-    #[serde(default)]
     pub dbus_socket: Option<PathBuf>,
-    #[serde(default)]
     pub proc_root: Option<PathBuf>,
-    #[serde(default)]
     pub sys_root: Option<PathBuf>,
-    #[serde(default)]
     pub use_netlink: Option<bool>,
+}
+
+impl Default for CollectorSection {
+    fn default() -> Self {
+        Self {
+            enable_all_by_default: false,
+            default_interval_ms: None,
+            systemd_units: vec!["*.service".into()],
+            dbus_socket: None,
+            proc_root: None,
+            sys_root: None,
+            use_netlink: None,
+        }
+    }
 }
 
 fn default_topology_every_n() -> u32 {
@@ -629,14 +655,24 @@ impl AgentConfig {
                 ConfigError::Invalid(format!("invalid policy.probe_targets entry '{raw}': {e}"))
             })?;
         }
-        for (field, units) in [
-            ("control_allowlist", &self.systemd.control_allowlist),
-            ("log_allowlist", &self.systemd.log_allowlist),
+        for (field, units, allow_template) in [
+            (
+                "collector.systemd_units",
+                &self.collector.systemd_units,
+                true,
+            ),
+            ("systemd.exclude", &self.systemd.exclude, true),
+            (
+                "systemd.control_allowlist",
+                &self.systemd.control_allowlist,
+                false,
+            ),
+            ("systemd.log_allowlist", &self.systemd.log_allowlist, false),
         ] {
             for unit in units {
-                if !crate::systemd::service_name(unit, false) {
+                if !crate::systemd::pattern::valid(unit, allow_template) {
                     return Err(ConfigError::Invalid(format!(
-                        "systemd.{field} entry {unit:?} must be an exact service unit name"
+                        "{field} entry {unit:?} must be a service name or pattern"
                     )));
                 }
             }

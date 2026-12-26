@@ -53,8 +53,14 @@ cat >/etc/systemd/system/broken.service <<'UNIT'
 Type=oneshot
 ExecStart=/bin/false
 UNIT
+cat >/etc/systemd/system/hidden-one.service <<'UNIT'
+[Service]
+ExecStart=/bin/sleep infinity
+UNIT
+cp /etc/systemd/system/hidden-one.service /etc/systemd/system/secret.service
 ln -s fixture.service /etc/systemd/system/alias.service
 systemctl daemon-reload
+systemctl start hidden-one.service secret.service
 GUEST
 cat >"$root/run/agent.toml" <<'TOML'
 [node]
@@ -65,8 +71,9 @@ transport = "uds"
 uds_path = "/pilotd/hub.sock"
 token_file = "/pilotd/token"
 [systemd]
-control_allowlist = ["fixture.service", "alias.service", "broken.service"]
-log_allowlist = ["fixture.service", "alias.service"]
+exclude = ["hidden-*.service", "secret.service"]
+[collector]
+default_interval_ms = 1000
 [runtime]
 status_file = "/pilotd/agent/status.json"
 pid_file = "/pilotd/agent/agent.pid"
@@ -78,10 +85,10 @@ api() {
 }
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
 api -H "X-CSRF-Token: $csrf" -d '{"node_id":"arch-e2e","label":"isolated"}' "$url/tokens" | jq -er .token >"$root/run/token"
-# When Polkit is available exercise the actual example as an unprivileged user.
+# When Polkit is available exercise the packaged rule as an unprivileged user.
 if podman exec "$guest" test -x /usr/lib/polkit-1/polkitd; then
-  sed 's/"nginx.service"/"fixture.service", "broken.service"/' deploy/polkit/50-pilotd-agent.rules.example |
-    podman exec -i "$guest" bash -ec 'cat >/etc/polkit-1/rules.d/50-pilotd-agent.rules'
+  podman exec -i "$guest" bash -ec 'cat >/usr/share/polkit-1/rules.d/60-pilotd-agent.rules' \
+    <deploy/polkit/60-pilotd-agent.rules
   podman exec "$guest" bash -ec '
     id pilotd-agent >/dev/null 2>&1 || useradd -r pilotd-agent
     usermod -a -G systemd-journal pilotd-agent
@@ -90,6 +97,12 @@ if podman exec "$guest" test -x /usr/lib/polkit-1/polkitd; then
     mkdir /pilotd/agent
     chown pilotd-agent /pilotd/agent
     echo "using unprivileged pilotd-agent with Polkit"'
+  podman exec -i "$guest" bash -ec 'cat >/usr/share/dbus-1/system.d/pilotd-agent.conf' \
+    <deploy/dbus-1/pilotd-agent.conf
+  podman exec "$guest" systemctl reload dbus.service
+  # An unrelated, harmless method must be blocked by the account's bus policy.
+  podman exec "$guest" bash -ec '
+    if runuser -u pilotd-agent -- busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager ListUnits >/dev/null 2>&1; then exit 1; fi'
   # Run as polkitd inside the networkless guest without requiring nested
   # user/mount namespaces or CAP_SYS_ADMIN from a rootless Podman host.
   podman exec -d --user polkitd "$guest" /usr/lib/polkit-1/polkitd --no-debug >/dev/null
@@ -107,7 +120,9 @@ for i in {1..100}; do
   if api "$base/services" 2>/dev/null | jq -e '.services | any(.name=="fixture.service" and .can_control and .can_log)' >/dev/null; then break; fi
   sleep .2
 done
-api "$base/services" | jq -e '.services | any(.name=="fixture.service" and .active_state=="inactive") and any(.name=="broken.service" and .can_control and (.can_log|not))' >/dev/null
+api "$base/services" | jq -e '.services | any(.name=="fixture.service" and .active_state=="inactive") and any(.name=="broken.service" and .can_control and .can_log)
+  and any(.name=="alias.service" and (.can_log|not) and (.can_control|not))
+  and all(.name!="hidden-one.service" and .name!="secret.service")' >/dev/null
 action() {
   api -H "X-CSRF-Token: $csrf" -d "{\"unit\":\"$1.service\",\"action\":\"$2\"}" "$base/actions" >/dev/null
 }
@@ -116,10 +131,13 @@ expect_error() {
   shift
   api --no-fail "$@" | jq -e --arg want "$want" '.error==$want' >/dev/null
 }
-for unit in alias dbus; do
+for unit in alias hidden-one secret; do
   expect_error denied -H "X-CSRF-Token: $csrf" -d "{\"unit\":\"$unit.service\",\"action\":\"start\"}" "$base/actions"
+  expect_error denied -H "X-CSRF-Token: $csrf" -d "{\"unit\":\"$unit.service\",\"action\":\"stop\"}" "$base/actions"
   expect_error denied "$base/logs?unit=$unit.service"
 done
+podman exec "$guest" systemctl is-active --quiet hidden-one.service
+podman exec "$guest" systemctl is-active --quiet secret.service
 expect_error failed -H "X-CSRF-Token: $csrf" -d '{"unit":"broken.service","action":"start"}' "$base/actions"
 action fixture start
 podman exec "$guest" systemctl is-active --quiet fixture.service
@@ -144,6 +162,21 @@ api "$base/services" | jq -e '.services | any(.name=="fixture.service" and .acti
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/systemd-browser.cjs "https://127.0.0.1:$port"
 fi
+# A unit installed after Agent initialization must join periodic monitoring.
+podman exec "$guest" bash -ec 'cp /etc/systemd/system/hidden-one.service /etc/systemd/system/new-unit.service; systemctl daemon-reload'
+samples() {
+  api -G --data-urlencode "labels_json={\"unit\":\"$1.service\"}" \
+    "$url/nodes/arch-e2e/metrics?metric_id=sys.systemd.unit_state" | jq -er '.buckets | length'
+}
+for i in {1..60}; do
+  if [[ "$(samples new-unit)" -gt 0 ]]; then break; fi
+  sleep .5
+done
+test "$(samples new-unit)" -gt 0
+test "$(samples fixture)" -gt 0
+test "$(samples hidden-one)" -eq 0
+test "$(samples secret)" -eq 0
+echo "Systemd periodic discovery and exclusions PASS"
 # Include the live SQLite database, WAL, Agent state and both application logs.
 podman exec "$guest" bash -c 'if grep -aFrql pilotd-journal-marker- /pilotd/agent /pilotd/agent.log; then exit 1; else test "$?" -eq 1; fi'
 if grep -aFrql 'pilotd-journal-marker-' "$root/data" "$root/logs"; then

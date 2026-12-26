@@ -50,7 +50,7 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 | `allow_conntrack_details` | bool | `false` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
 | `allow_domain_tracking` | bool | `false` | 允许单独授权的 DNS/TLS SNI 域名归属估算 |
 | `allow_users_query` | bool | `false` | 在可信管理网络中按需开启[用户与登录](../guide/web-console.md#用户与登录)，修改后重启 Agent。读取 journal 还受系统日志开关、白名单和排除规则限制 |
-| `allow_shell` | bool | `false` | 允许接通[本机 Zellij 服务](../guide/shell.md)，需 Hub 按节点授权 |
+| `allow_shell` | bool | `true` | 允许接通[本机 Zellij 服务](../guide/shell.md)，Agent 连接 Hub 时检查套接字，显式设为 `false` 可禁用 |
 | `shell_socket` | 绝对路径 | `/run/pilotd-shell.sock` | 仅对接本机受限的 pilotd-shell Unix 套接字 |
 | `terminal_ssh_port` | 1–65535 | 未设置，关闭 | 仅允许对接本机回环 SSH 服务，需配合 [Hub 指纹与账号设置](../guide/remote-terminal.md) |
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |

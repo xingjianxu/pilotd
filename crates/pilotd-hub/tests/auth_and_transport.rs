@@ -255,7 +255,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         },
         auth: AuthConfig {
             terminals: Default::default(),
-            shell_nodes: vec![],
+            shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 3,
             trusted_origins: vec!["https://trusted.pilotd.test".into()],
@@ -336,7 +336,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         },
         auth: AuthConfig {
             terminals: Default::default(),
-            shell_nodes: vec![],
+            shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],
@@ -1186,7 +1186,7 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
         },
         auth: AuthConfig {
             terminals: Default::default(),
-            shell_nodes: vec![],
+            shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],
@@ -1284,7 +1284,7 @@ async fn session_expiry_closes_active_websocket() {
         },
         auth: AuthConfig {
             terminals: Default::default(),
-            shell_nodes: vec![],
+            shell_nodes: Some(vec![]),
             session_ttl_secs: 1,
             login_rate_limit_per_min: 10,
             trusted_origins: vec![],

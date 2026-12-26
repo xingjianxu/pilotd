@@ -306,6 +306,14 @@ async fn run_transport_loop(
         let mut client = AgentGrpcClient::new(channel, cfg.node.node_id.clone(), token);
         let (ctrl_tx, ctrl_rx) = mpsc::channel(32);
 
+        // Advertise only a locally provisioned socket, without activating the service.
+        use std::os::unix::fs::FileTypeExt;
+        let supports_shell = cfg.policy.allow_shell
+            && cfg
+                .policy
+                .shell_socket
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_socket());
         let hello = HelloReq {
             node_id: cfg.node.node_id.clone(),
             session_id: session_id.clone(),
@@ -323,7 +331,7 @@ async fn run_transport_loop(
             arch: arch.clone(),
             supports_systemd: true,
             supports_process: true,
-            supports_shell: cfg.policy.allow_shell,
+            supports_shell,
             supports_terminal: cfg.policy.terminal_ssh_port.is_some(),
             supports_dhcp: true,
             supports_system_logs: true,
@@ -450,7 +458,7 @@ async fn run_transport_loop(
         let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
         let mut flow_cancel: Option<CancellationToken> = None;
         let mut flow_snap_seq = 0u64;
-        let shell_task = (cfg.policy.allow_shell && hello_ack.supports_shell).then(|| {
+        let shell_task = (supports_shell && hello_ack.supports_shell).then(|| {
             tokio::spawn(super::terminal::run_shell(
                 client.clone(),
                 conn_id.clone(),

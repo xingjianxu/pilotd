@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,6 +38,7 @@ pub struct NodeRecord {
     supports_systemd: bool,
     pub(crate) supports_terminal: bool,
     pub(crate) supports_shell: bool,
+    pub(crate) shell: Option<Arc<crate::terminal::Target<()>>>,
     supports_process: bool,
     supports_dhcp: bool,
     supports_users: bool,
@@ -54,7 +55,7 @@ pub struct NodeRegistry {
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
     pub(crate) terminals: crate::terminal::Terminals,
-    pub(crate) shells: crate::terminal::Terminals<()>,
+    shell_nodes: Option<Arc<HashSet<String>>>,
     pub(crate) systemd: SystemdBroker,
     pub(crate) process: SnapshotBroker<ProcessResponse>,
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
@@ -79,15 +80,19 @@ pub(crate) fn telemetry_window(hello: &HelloReq) -> (u32, u64) {
 impl NodeRegistry {
     pub(crate) fn with_terminals(
         config: HashMap<String, crate::config::TerminalTarget>,
-        shell_nodes: Vec<String>,
+        shell_nodes: Option<Vec<String>>,
     ) -> Self {
         Self {
             terminals: crate::terminal::Terminals::new(config),
-            shells: crate::terminal::Terminals::new(
-                shell_nodes.into_iter().map(|id| (id, ())).collect(),
-            ),
+            shell_nodes: shell_nodes.map(|ids| Arc::new(ids.into_iter().collect())),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn shell_allowed(&self, node_id: &str) -> bool {
+        self.shell_nodes
+            .as_ref()
+            .is_none_or(|ids| ids.contains(node_id))
     }
 
     pub fn takeover_conn(&self, node_id: &str, new_conn_id: &str) {
@@ -136,7 +141,8 @@ impl NodeRegistry {
                     supports_systemd: hello.supports_systemd,
                     supports_process: hello.supports_process,
                     supports_terminal: hello.supports_terminal,
-                    supports_shell: hello.supports_shell,
+                    supports_shell: false,
+                    shell: None,
                     supports_dhcp: hello.supports_dhcp,
                     supports_users: hello.supports_users,
                     supports_disk: hello.supports_disk,
@@ -162,7 +168,13 @@ impl NodeRegistry {
             entry.supports_systemd = hello.supports_systemd;
             entry.supports_process = hello.supports_process;
             entry.supports_terminal = hello.supports_terminal;
-            entry.supports_shell = hello.supports_shell;
+            entry.supports_shell = hello.supports_shell && self.shell_allowed(&hello.node_id);
+            // Allocate per authenticated node, retaining rate limits across reconnects.
+            if entry.supports_shell {
+                entry
+                    .shell
+                    .get_or_insert_with(|| Arc::new(crate::terminal::Target::new(())));
+            }
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_users = hello.supports_users;
             entry.supports_disk = hello.supports_disk;
@@ -199,8 +211,8 @@ impl NodeRegistry {
         if !node.supports_shell || node.conn_id.as_deref() != Some(conn_id) {
             return Err(QueryError::Unsupported);
         }
-        self.shells
-            .get(node_id)
+        node.shell
+            .clone()
             .ok_or(QueryError::Denied)?
             .attach(conn_id)
             .ok_or(QueryError::Busy)
@@ -490,6 +502,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_shell_targets_are_isolated_and_respect_explicit_restrictions() {
+        let hello = |id: &str| HelloReq {
+            node_id: id.into(),
+            supports_shell: true,
+            ..Default::default()
+        };
+        let registry = NodeRegistry::default();
+        registry.on_hello(&hello("a"), "a1", 0);
+        registry.on_hello(&hello("b"), "b1", 0);
+        let a = registry.get("a").unwrap().shell.unwrap();
+        let b = registry.get("b").unwrap().shell.unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
+        registry.on_hello(&hello("a"), "a2", 0);
+        assert!(Arc::ptr_eq(&a, &registry.get("a").unwrap().shell.unwrap()));
+        for ids in [vec![], vec!["b".into()]] {
+            let restricted = NodeRegistry::with_terminals(HashMap::new(), Some(ids));
+            restricted.on_hello(&hello("a"), "a1", 0);
+            assert!(restricted.get("a").unwrap().shell.is_none());
+            assert!(restricted.attach_shell("a", "a1").is_err());
+        }
+    }
+
+    #[test]
     fn delayed_terminal_stream_cannot_displace_new_connection() {
         let registry = NodeRegistry::with_terminals(
             HashMap::from([(
@@ -499,7 +534,7 @@ mod tests {
                     host_key_sha256: String::new(),
                 },
             )]),
-            vec!["node".into()],
+            Some(vec!["node".into()]),
         );
         let hello = HelloReq {
             node_id: "node".into(),

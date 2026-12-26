@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=6
+pkgrel=7
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'

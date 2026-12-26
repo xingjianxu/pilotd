@@ -468,7 +468,7 @@ impl PilotdService for PilotdGrpcService {
                                 supports_systemd: hello.supports_systemd,
                                 supports_process: hello.supports_process,
                                 supports_shell: hello.supports_shell
-                                    && nodes.shells.get(&auth_node_id).is_some(),
+                                    && nodes.shell_allowed(&auth_node_id),
                                 supports_terminal: hello.supports_terminal
                                     && nodes.terminals.get(&auth_node_id).is_some(),
                                 supports_dhcp: hello.supports_dhcp,

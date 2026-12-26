@@ -34,6 +34,18 @@ fn target<C>(
     Ok((target, conn))
 }
 
+fn shell_target(state: &WebState, node: &str) -> Result<(Arc<Target<()>>, String), Response> {
+    if !state.nodes.shell_allowed(node) {
+        return Err(json_error(StatusCode::FORBIDDEN, "disabled"));
+    }
+    state
+        .nodes
+        .get(node)
+        .filter(|n| n.supports_shell && n.online)
+        .and_then(|n| n.shell.zip(n.conn_id))
+        .ok_or_else(|| json_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+}
+
 pub(super) async fn info(
     State(state): State<WebState>,
     AxumPath(node): AxumPath<String>,
@@ -58,9 +70,7 @@ pub(super) async fn shell_info(
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     require_session(&state, &headers)?;
-    target(&state, &node, state.nodes.shells.get(&node), |n| {
-        n.supports_shell
-    })?;
+    shell_target(&state, &node)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({"session":"pilotd"})),
@@ -133,9 +143,7 @@ pub(super) async fn upgrade<const SHELL: bool>(
         return Err(json_error(StatusCode::FORBIDDEN, "untrusted origin"));
     }
     let (endpoint, conn, handshakes) = if SHELL {
-        let (t, c) = target(&state, &node, state.nodes.shells.get(&node), |n| {
-            n.supports_shell
-        })?;
+        let (t, c) = shell_target(&state, &node)?;
         (Endpoint::Shell(t.clone()), c, t.handshakes.clone())
     } else {
         let (t, c) = target(&state, &node, state.nodes.terminals.get(&node), |n| {

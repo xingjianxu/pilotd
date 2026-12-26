@@ -88,9 +88,10 @@ type Batch = {
 type Props = Context & {
   row: ProcessRow;
   active: boolean;
-  onService: (unit: string, showLogs: boolean) => void;
+  onService?: (unit: string, showLogs: boolean) => void;
   themeKey?: string;
   intervalMs?: number;
+  manualRefresh?: number;
 };
 
 const RETENTION_MS = 5 * 60 * 1000;
@@ -233,6 +234,7 @@ function useProcessSample<T>(
   scope: "detail" | "threads",
   active: boolean,
   intervalMs: number,
+  manualRefresh: number,
   onSample?: (sample: Sample<T>, interval: number) => void,
 ) {
   const { nodeId, session, csrfToken } = context;
@@ -245,7 +247,7 @@ function useProcessSample<T>(
     if (!active) return;
     const request = new AbortController();
     let timer: number | undefined;
-    let delay = intervalMs;
+    let delay = Math.max(intervalMs, 1_000);
     async function poll() {
       try {
         const sample = await inspect<T>(
@@ -262,14 +264,14 @@ function useProcessSample<T>(
         setError(inspectionError(failure));
         if (terminalFailure(failure)) return;
       }
-      if (!request.signal.aborted) timer = window.setTimeout(poll, delay);
+      if (!request.signal.aborted && intervalMs !== 0) timer = window.setTimeout(poll, delay);
     }
     void poll();
     return () => {
       request.abort();
       window.clearTimeout(timer);
     };
-  }, [nodeId, session, csrfToken, pid, start_ticks, name, scope, active, intervalMs]);
+  }, [nodeId, session, csrfToken, pid, start_ticks, name, scope, active, intervalMs, manualRefresh]);
   return { reading, error };
 }
 
@@ -279,18 +281,19 @@ function terminalFailure(error: unknown): boolean {
 }
 
 function ResourcePanel({
-  context, target, active, intervalMs, themeKey, onService,
+  context, target, active, intervalMs, manualRefresh, themeKey, onService,
 }: {
   context: Context;
   target: Target;
   active: boolean;
   intervalMs: number;
+  manualRefresh: number;
   themeKey: string;
   onService: Props["onService"];
 }) {
   const [history, setHistory] = useState<Batch[]>([]);
   const { reading, error } = useProcessSample<ResourceSample>(
-    context, target, "detail", active, intervalMs, (sample, delay) => {
+    context, target, "detail", active, intervalMs, manualRefresh, (sample, delay) => {
       setHistory((previous) => historyWithBatch(previous, {
         time: sample.sampled_at_ms,
         values: [sample],
@@ -304,7 +307,7 @@ function ResourcePanel({
     <>
       <div className="process-inspector-service">
         <span className="muted">采样 {displayTime(reading.sampled_at_ms)}</span>
-        {reading.unit && (
+        {reading.unit && onService && (
           <>
             <code>{reading.unit}</code>
             <Button size="small" disabled={!active} onClick={() => onService(reading.unit!, false)}>
@@ -337,9 +340,9 @@ function ResourcePanel({
 }
 
 function ThreadsPanel({
-  context, target, active, intervalMs,
-}: { context: Context; target: Target; active: boolean; intervalMs: number }) {
-  const { reading, error } = useProcessSample<ThreadList>(context, target, "threads", active, intervalMs);
+  context, target, active, intervalMs, manualRefresh,
+}: { context: Context; target: Target; active: boolean; intervalMs: number; manualRefresh: number }) {
+  const { reading, error } = useProcessSample<ThreadList>(context, target, "threads", active, intervalMs, manualRefresh);
   if (error) return <Alert tone="warning" title={error} />;
   if (!reading) return <p className="muted">{active ? "正在读取线程…" : "刷新已暂停"}</p>;
   const { threads, truncated, unavailable } = reading.data;
@@ -470,12 +473,13 @@ function HeavyPanel({
 }
 
 function ComparisonPanel({
-  context, targets, active, intervalMs, themeKey, remove,
+  context, targets, active, intervalMs, manualRefresh, themeKey, remove,
 }: {
   context: Context;
   targets: Target[];
   active: boolean;
   intervalMs: number;
+  manualRefresh: number;
   themeKey: string;
   remove: (target: Target) => void;
 }) {
@@ -486,7 +490,7 @@ function ComparisonPanel({
     if (!active || targets.length < 1) return;
     const request = new AbortController();
     let timer: number | undefined;
-    let delay = intervalMs;
+    let delay = Math.max(intervalMs, 1_000);
     const stopped = new Map<number, string>();
     async function poll() {
       const results: (Sample<ResourceSample> | null)[] = [];
@@ -516,14 +520,14 @@ function ComparisonPanel({
       const next = { time: Date.now(), values: results };
       setErrors(failures);
       setHistory((previous) => historyWithBatch(previous, next, delay));
-      if (stopped.size < targets.length) timer = window.setTimeout(poll, delay);
+      if (stopped.size < targets.length && intervalMs !== 0) timer = window.setTimeout(poll, delay);
     }
     void poll();
     return () => {
       request.abort();
       window.clearTimeout(timer);
     };
-  }, [nodeId, session, csrfToken, targets, active, intervalMs]);
+  }, [nodeId, session, csrfToken, targets, active, intervalMs, manualRefresh]);
   if (targets.length === 0) return <p className="muted">从列表选择进程并加入对比，可观察最多三个进程。</p>;
   const latest = history.at(-1);
   return (
@@ -557,7 +561,8 @@ export function ProcessDetail(props: Props) {
 }
 
 function Inspector({
-  row, nodeId, session, csrfToken, active, onService, themeKey = "default", intervalMs = 1000,
+  row, nodeId, session, csrfToken, active, onService, themeKey = "default",
+  intervalMs = 1000, manualRefresh = 0,
 }: Props) {
   const [panel, setPanel] = useState<Panel>("detail");
   const [compared, setCompared] = useState<Target[]>([]);
@@ -587,10 +592,10 @@ function Inspector({
       </div>
       {panel === "detail" && (
         <ResourcePanel key={id} context={context} target={row} active={active}
-          intervalMs={intervalMs} themeKey={themeKey} onService={onService} />
+          intervalMs={intervalMs} manualRefresh={manualRefresh} themeKey={themeKey} onService={onService} />
       )}
       {panel === "threads" && (
-        <ThreadsPanel key={id} context={context} target={row} active={active} intervalMs={intervalMs} />
+        <ThreadsPanel key={id} context={context} target={row} active={active} intervalMs={intervalMs} manualRefresh={manualRefresh} />
       )}
       {(panel === "memory" || panel === "fds") && (
         <HeavyPanel key={`${id}:${panel}`} scope={panel} context={context} target={row} active={active}
@@ -598,7 +603,7 @@ function Inspector({
       )}
       {panel === "comparison" && (
         <ComparisonPanel key={compared.map(targetKey).join(",")} context={context} targets={compared}
-          active={active} intervalMs={intervalMs} themeKey={themeKey}
+          active={active} intervalMs={intervalMs} manualRefresh={manualRefresh} themeKey={themeKey}
           remove={(target) => setCompared((previous) => previous.filter((item) => targetKey(item) !== targetKey(target)))} />
       )}
     </section>

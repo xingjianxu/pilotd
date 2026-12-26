@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ProcessDetail } from "./ProcessDetail";
 import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
 import type uPlot from "uplot";
 import { ApiError } from "../api/client";
@@ -199,6 +200,7 @@ function ProcessTrend({
 
 function ProcessDetails({
   selection, shown, snapshot, theme, changeFollow, close, locate, onDiagnostics, onService, paused,
+  nodeId, csrfToken, available, intervalMs, manualRefresh,
 }: {
   selection: Selection;
   shown: boolean;
@@ -210,7 +212,13 @@ function ProcessDetails({
   onDiagnostics?: () => void;
   onService?: Props["onService"];
   paused: boolean;
+  nodeId: string;
+  csrfToken: string;
+  available: boolean;
+  intervalMs: number;
+  manualRefresh: number;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const { row, seenAt, samples, following, target } = selection;
   const unit = row.unit;
   const samePid = snapshot.rows.find((candidate) => candidate.pid === target.pid);
@@ -253,15 +261,32 @@ function ProcessDetails({
         {present && unit && onService && (
           <Button size="small" disabled={paused} onClick={() => onService(unit, false)}>前往系统服务</Button>
         )}
+        <Button
+          size="small"
+          aria-expanded={expanded}
+          disabled={paused && !expanded}
+          onClick={() => setExpanded((previous) => !previous)}
+        >
+          {expanded ? "收起深入详情" : "深入查看"}
+        </Button>
       </div>
       <dl className="process-details-fields tabular">
         {fields.map(([label, value]) => <div key={label}><dt className="muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      <div className="process-trends">
-        <div className="muted">当前查看期间 · 最多 5 分钟</div>
-        <ProcessTrend samples={samples} kind="cpu" theme={theme} />
-        <ProcessTrend samples={samples} kind="rss" theme={theme} />
-      </div>
+      {expanded ? (
+        <ProcessDetail
+          nodeId={nodeId} session={target.session} csrfToken={csrfToken}
+          row={row} active={available && !paused && snapshot.session === target.session}
+          intervalMs={intervalMs} manualRefresh={manualRefresh} themeKey={theme}
+          onService={onService}
+        />
+      ) : (
+        <div className="process-trends">
+          <div className="muted">当前查看期间 · 最多 5 分钟</div>
+          <ProcessTrend samples={samples} kind="cpu" theme={theme} />
+          <ProcessTrend samples={samples} kind="rss" theme={theme} />
+        </div>
+      )}
     </aside>
   );
 }
@@ -722,7 +747,9 @@ export function ProcessManagement({
             <ProcessDetails
               selection={selected} shown={selectedIndex >= 0} snapshot={snapshot} theme={theme}
               changeFollow={toggleFollow} locate={locateSelected} close={() => setSelection(null)}
-              onDiagnostics={onDiagnostics} onService={onService} paused={paused}
+              onDiagnostics={onDiagnostics} onService={onService} paused={paused} nodeId={nodeId} csrfToken={csrfToken}
+              available={available} intervalMs={interval === "manual" ? 0 : Number(interval)}
+              manualRefresh={refetch}
             />
           </div>
         )}

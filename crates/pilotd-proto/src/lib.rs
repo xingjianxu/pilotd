@@ -99,6 +99,88 @@ pub mod process {
         pub min_interval_ms: u64,
         pub io_available: bool,
     }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Inspection<T> {
+        pub pid: u32,
+        pub start_ticks: String,
+        pub sampled_at_ms: u64,
+        pub min_interval_ms: u64,
+        pub unit: Option<String>,
+        pub can_view_logs: bool,
+        pub data: T,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Resources {
+        pub cpu_user_pct: Option<f64>,
+        pub cpu_system_pct: Option<f64>,
+        pub cpu_pct: Option<f64>,
+        pub cpu_user_ms: Option<f64>,
+        pub cpu_system_ms: Option<f64>,
+        pub rss_bytes: Option<u64>,
+        pub peak_rss_bytes: Option<u64>,
+        pub anonymous_bytes: Option<u64>,
+        pub file_bytes: Option<u64>,
+        pub shared_memory_bytes: Option<u64>,
+        pub swap_bytes: Option<u64>,
+        pub minor_faults: String,
+        pub major_faults: String,
+        pub voluntary_context_switches: Option<String>,
+        pub involuntary_context_switches: Option<String>,
+        pub read_bytes: Option<String>,
+        pub write_bytes: Option<String>,
+        pub logical_read_bytes: Option<String>,
+        pub logical_write_bytes: Option<String>,
+        pub read_bps: Option<f64>,
+        pub write_bps: Option<f64>,
+        pub io_error: Option<String>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Threads {
+        pub threads: Vec<Thread>,
+        pub truncated: bool,
+        pub unavailable: u32,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Thread {
+        pub tid: u32,
+        pub start_ticks: String,
+        pub name: String,
+        pub state: String,
+        pub cpu_pct: Option<f64>,
+        pub cpu_ms: Option<f64>,
+        pub last_cpu: Option<u32>,
+        pub nice: i64,
+        pub priority: i64,
+        pub allowed_cpus: Option<String>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Memory {
+        pub rss_bytes: Option<u64>,
+        pub pss_bytes: Option<u64>,
+        pub private_clean_bytes: Option<u64>,
+        pub private_dirty_bytes: Option<u64>,
+        pub shared_clean_bytes: Option<u64>,
+        pub shared_dirty_bytes: Option<u64>,
+        pub swap_bytes: Option<u64>,
+        pub swap_pss_bytes: Option<u64>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct FdSummary {
+        pub count: u32,
+        pub sockets: u32,
+        pub pipes: u32,
+        pub anonymous: u32,
+        pub files_or_devices: u32,
+        pub unknown: u32,
+        pub soft_limit: Option<String>,
+        pub truncated: bool,
+    }
 }
 pub mod validate;
 

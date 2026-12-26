@@ -52,6 +52,24 @@ pub(crate) struct InspectionLimits {
 struct TargetBaseline {
     resources: Option<CounterSample>,
     threads: Option<ThreadSample>,
+    resource_frame: Option<RecentFrame>,
+    thread_frame: Option<RecentFrame>,
+}
+
+struct RecentFrame {
+    sampled: Instant,
+    unit: Option<String>,
+    bytes: Vec<u8>,
+}
+
+impl TargetBaseline {
+    fn frame(&mut self, kind: &str) -> &mut Option<RecentFrame> {
+        if kind == "detail" {
+            &mut self.resource_frame
+        } else {
+            &mut self.thread_frame
+        }
+    }
 }
 
 struct CounterSample {
@@ -102,6 +120,7 @@ impl Details {
                 .is_some_and(|value| now.duration_since(value.sampled) >= BASELINE_TTL)
             {
                 baseline.resources = None;
+                baseline.resource_frame = None;
             }
             if baseline
                 .threads
@@ -109,6 +128,7 @@ impl Details {
                 .is_some_and(|value| now.duration_since(value.sampled) >= BASELINE_TTL)
             {
                 baseline.threads = None;
+                baseline.thread_frame = None;
             }
             baseline.resources.is_some() || baseline.threads.is_some()
         });
@@ -120,7 +140,7 @@ impl Details {
         pid: u32,
         start_ticks: u64,
         kind: &str,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<Vec<u8>, &'static str> {
         if !cfg.process.allow_list {
             return Err("denied");
         }
@@ -162,12 +182,13 @@ impl Details {
                     return Err("busy");
                 }
                 let baseline = self.targets.entry(target).or_default();
-                let last_sample = if kind == "detail" {
-                    baseline.resources.as_ref().map(|sample| sample.sampled)
-                } else {
-                    baseline.threads.as_ref().map(|sample| sample.sampled)
-                };
-                pace(last_sample, now, cfg.process.min_interval_ms)?;
+                let minimum = Duration::from_millis(cfg.process.min_interval_ms);
+                if let Some(last) = baseline.frame(kind) {
+                    if last.unit == unit && now.duration_since(last.sampled) < minimum {
+                        // Other viewers reuse this sample without repeating the I/O.
+                        return Ok(last.bytes.clone());
+                    }
+                }
                 if kind == "detail" {
                     resources(&dir, &stat, &mut baseline.resources, now)
                 } else {
@@ -199,7 +220,7 @@ impl Details {
             .as_deref()
             .is_some_and(|name| cfg.systemd.can_log(name));
 
-        Ok(json!({
+        let bytes = serde_json::to_vec(&json!({
             "pid": pid,
             "start_ticks": start_ticks.to_string(),
             "sampled_at_ms": sampled_at_ms,
@@ -208,6 +229,17 @@ impl Details {
             "can_view_logs": can_view_logs,
             "data": payload,
         }))
+        .map_err(|_| "failed")?;
+        if let Some(baseline) = self.targets.get_mut(&target) {
+            if matches!(kind, "detail" | "threads") {
+                *baseline.frame(kind) = Some(RecentFrame {
+                    sampled: now,
+                    unit,
+                    bytes: bytes.clone(),
+                });
+            }
+        }
+        Ok(bytes)
     }
 }
 
@@ -225,15 +257,6 @@ fn reserve_inspection(last: &Mutex<Option<Instant>>, now: Instant) -> Result<(),
         return Err("cooldown");
     }
     *last = Some(now);
-    Ok(())
-}
-
-fn pace(last: Option<Instant>, now: Instant, min_interval_ms: u64) -> Result<(), &'static str> {
-    // Allow a small scheduling tolerance for back-to-back network requests.
-    let minimum = Duration::from_millis(min_interval_ms.max(1_000).saturating_sub(100));
-    if last.is_some_and(|at| now.duration_since(at) < minimum) {
-        return Err("busy");
-    }
     Ok(())
 }
 
@@ -346,8 +369,6 @@ fn resources(
         )
     });
     let payload = json!({
-        "name": stat.name,
-        "state": stat.state,
         "cpu_user_pct": cpu_user_pct,
         "cpu_system_pct": cpu_system_pct,
         "cpu_pct": cpu_user_pct.zip(cpu_system_pct).map(|(user,system)| user + system),
@@ -596,8 +617,8 @@ uds_path = "/run/pilotd/hub.sock"
             first.sample(&config, pid, start + 1, "detail"),
             Err("stale_target")
         );
-        assert!(first.sample(&config, pid, start, "detail").is_ok());
-        assert_eq!(first.sample(&config, pid, start, "detail"), Err("busy"));
+        let frame = first.sample(&config, pid, start, "detail").unwrap();
+        assert_eq!(first.sample(&config, pid, start, "detail"), Ok(frame));
         first.expire_at(first.next_expiry().unwrap());
         assert!(first.next_expiry().is_none());
 

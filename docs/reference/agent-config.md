@@ -194,3 +194,5 @@ max_rows = 2000
 `min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。开启 `allow_io_table` 后，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。无需为此授予额外的内核权限。
 
 `allow_agent_diagnostics` 默认开启，允许实时查看 Agent 自身，不依赖 `allow_list`。若 `systemd.exclude` 排除 Agent 则拒绝查询。手动精查由 `allow_memory_inspect` 和 `allow_fd_summary` 分别授权，默认都关闭。详见[自身诊断](../guide/agent-diagnostics.md)。
+
+启用 `allow_list` 后可以查看可读取的单进程资源和线程。内存精查和文件描述符分类分别需要 `allow_memory_inspect` 和 `allow_fd_summary`，两项默认关闭。精查仅响应显式点击，每节点对同类读取执行 30 秒冷却。诊断数据在普通与实时刷新档均不保存。文件描述符只返回计数和类别。参见[深入查看进程](../guide/process-details.md)。

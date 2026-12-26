@@ -141,10 +141,15 @@ pub(crate) struct SnapshotPeer<S: Snapshot> {
 
 impl<S: Snapshot> SnapshotPeer<S> {
     pub(crate) async fn query(&self) -> Result<S, QueryError> {
-        self.send(Default::default(), false).await
+        self.send(Default::default(), false, || true).await
     }
 
-    async fn send(&self, request: S::Request, wait: bool) -> Result<S, QueryError> {
+    async fn send(
+        &self,
+        request: S::Request,
+        wait: bool,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<S, QueryError> {
         if self.transport_cancel.is_cancelled() {
             return Err(QueryError::Unavailable);
         }
@@ -158,6 +163,9 @@ impl<S: Snapshot> SnapshotPeer<S> {
         } else {
             self.in_flight.try_acquire().map_err(|_| QueryError::Busy)?
         };
+        if !authorize() {
+            return Err(QueryError::Denied);
+        }
         let (reply, receive) = oneshot::channel();
         self.queries
             .try_send((request, reply))
@@ -268,7 +276,7 @@ impl SnapshotPeer<ProcessResponse> {
         request: ProcessRequest,
     ) -> Result<ProcessResponse, QueryError> {
         if request.scope != "list" {
-            return self.send(request, true).await;
+            return self.send(request, true, || true).await;
         }
         let shared = {
             let mut slots = self.shared.lock().expect("snapshot sharing poisoned");
@@ -280,9 +288,17 @@ impl SnapshotPeer<ProcessResponse> {
             })
         };
         shared
-            .get_or_init(|| self.send(request, true))
+            .get_or_init(|| self.send(request, true, || true))
             .await
             .clone()
+    }
+
+    pub(crate) async fn process_action(
+        &self,
+        request: ProcessRequest,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<ProcessResponse, QueryError> {
+        self.send(request, true, authorize).await
     }
 }
 
@@ -304,13 +320,22 @@ impl Snapshot for ProcessResponse {
         if self.error == "unsupported" {
             return Err(QueryError::Unsupported);
         }
-        if self.snapshot_json.is_empty()
-            && matches!(
-                self.error.as_str(),
-                "cooldown" | "stale_target" | "invalid_request"
-            )
-        {
-            return Ok(self);
+        if matches!(
+            self.error.as_str(),
+            "invalid_request"
+                | "cooldown"
+                | "stale_target"
+                | "protected"
+                | "managed"
+                | "target_changed"
+                | "ticket_expired"
+                | "result_unknown"
+        ) {
+            return if self.snapshot_json.is_empty() {
+                Ok(self)
+            } else {
+                Err(QueryError::Failed)
+            };
         }
         check_error(&self.error)?;
         Ok(self)

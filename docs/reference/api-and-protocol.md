@@ -116,6 +116,20 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 
 指定实例时，POST 传入 `session`、整数 `pid`、字符串 `start_ticks` 和作用域 `detail`、`threads`、`memory` 或 `fds`。前三个字段取自列表响应。结果包含当前 `session`、`pid`、`start_ticks`、采样时间、本机生效周期、可确认的服务单元（`unit`）、日志授权（`can_view_logs`）以及该作用域的 `data`。实例或连接变化返回 `stale_target`，精查冷却返回 `cooldown`。Hub 校验返回身份并仅转发相应的字段。进程资源、线程数据由基线计算速率，重连接入后重新预热。
 
+### 进程操作
+
+在同一进程端点使用实时快照返回的 `session`、`pid` 和十进制字符串 `start_ticks`。Hub 将请求绑定到当前节点连接及登录会话。以下作用域要求本机显式开启进程控制。
+
+| `scope` | 附加请求字段 | 响应 |
+| --- | --- | --- |
+| `permissions` | 无 | `signals` 和目标当前的 `state` |
+| `prepare` | `signal` | 目标摘要、`ticket` 和 `expires_in_ms` |
+| `commit` | `signal`、`ticket` | `status: sent` |
+| `observe` | `signal`、`ticket` | `sent`、`exited`、`stopped` 或 `continued` |
+| `cancel` | `signal`、`ticket` | `status: cancelled` |
+
+`signal` 只接受 `TERM`、`KILL`、`STOP`、`CONT`。同一确认最多提交一次，确认或观察句柄最多保留 10 秒。目标不一致返回 409，目标受保护返回 403，过期或已提交的确认返回 410。结果未知时返回 504 和 `result_unknown`，请重新查询当前状态。
+
 ### 磁盘快照
 
 `HelloReq` 和 `HelloAck` 均启用 `supports_disk` 时，Agent 开启与当前控制连接绑定的 `DiskStream`。Hub 按请求 ID 匹配响应，单节点最多一个在途磁盘请求，全局最多 16 个，超时 8 秒。未协商时返回 `unsupported`，本机策略关闭时返回 `denied`。其他查询错误沿用 DHCP 的离线、连接、权限、繁忙、超时和失败错误码。

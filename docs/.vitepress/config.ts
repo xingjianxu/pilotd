@@ -100,8 +100,9 @@ export default defineConfig({
           items: [
             { text: '生产部署与 Arch 打包', link: '/guide/deployment' },
             { text: 'Web 监控台', link: '/guide/web-console' },
-            { text: '深入查看进程', link: '/guide/process-details' },
             { text: 'Agent 自身诊断', link: '/guide/agent-diagnostics' },
+            { text: '深入查看进程', link: '/guide/process-details' },
+            { text: '进程操作', link: '/guide/process-actions' },
             { text: '软路由观测与 eBPF', link: '/guide/ebpf-and-routing' },
             { text: '安全模型与暴露边界', link: '/SECURITY' },
           ],

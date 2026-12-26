@@ -320,7 +320,8 @@ fn path_placement(path: &str, cfg: &SystemdConfig) -> Option<Placement> {
         .filter(|part| !part.is_empty());
     let mut still_in_slices = true;
     let mut unit = None;
-    let mut managed = false;
+    // At the namespace root an outer owning service may be hidden.
+    let mut managed = path == "/";
     let mut excluded = false;
     for part in segments {
         if matches!(part, "." | "..") || part.chars().any(char::is_control) {

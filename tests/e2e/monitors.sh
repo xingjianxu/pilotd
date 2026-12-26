@@ -96,7 +96,7 @@ wait_for_result monitors/psi '(.series | length) == 15 and any(.series[]; .value
 wait_for_result "${history}sys.psi.avg10_pct" 'any(.series[].points[]; .weighted_mean == 1.25)'
 wait_for_result monitors/hardware 'any(.series[]; .metric_id == "sys.hwmon.fan_rpm" and .values[-1] == 0)
   and any(.series[]; .metric_id == "sys.temp.millicelsius" and .values[-1] == 42500)'
-wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1)'
+wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1 and .covered_duration_ms == 0)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
 fi

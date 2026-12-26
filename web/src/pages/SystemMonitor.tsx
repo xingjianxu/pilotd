@@ -51,8 +51,9 @@ function historical(data: HistoryQueryResponseDto): Data {
   const series = data.series.filter((row) => row.points.length).map((row) => {
     const points = row.points.map((p) => ({
       time: p.bucket_start_ms,
-      value: !p.sample_count || !p.covered_duration_ms ? null
+      value: !p.sample_count ? null
         : row.metric_id === "sys.hwmon.alarm" ? p.max_val
+        : !p.covered_duration_ms ? null
         : row.metric_id.endsWith("_rate") ? p.effective_rate_per_sec : p.weighted_mean,
     }));
     return {
@@ -63,7 +64,7 @@ function historical(data: HistoryQueryResponseDto): Data {
   const note = [
     `历史 · 每 ${data.granularity_ms / 1000} 秒一桶`,
     data.pending_recompute && "待修正重算", data.gaps.length > 0 && `缺口 ${data.gaps.length}`,
-    data.series.some((s) => s.points.some((p) => p.coverage_ratio < 1)) && "部分时段覆盖不完整",
+    data.series.some((s) => s.metric_id !== "sys.hwmon.alarm" && s.points.some((p) => p.coverage_ratio < 1)) && "部分时段覆盖不完整",
   ].filter(Boolean).join(" · ");
   return { series, note };
 }

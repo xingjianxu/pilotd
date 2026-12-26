@@ -34,10 +34,10 @@ async function run() {
       }
       if (id === "hardware") {
         await panel.getByText(/紧急上限 105.0 °C/).waitFor();
-        await panel.getByText(/当前告警/).waitFor();
+        await panel.getByText(/最新采样告警/).waitFor();
         const select = panel.getByRole("combobox");
         await select.selectOption({ index: 0 });
-        await panel.getByText("当前 0 RPM").waitFor();
+        await panel.getByText("采样值 0 RPM").waitFor();
       }
       assert.ok(requests.at(-1).endsWith("/monitors/" + id));
       const sub = await page.evaluate(() => window.__PILOTD_APP__.getSubscription());

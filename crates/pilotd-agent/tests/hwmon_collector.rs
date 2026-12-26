@@ -146,6 +146,10 @@ fn sys_recovers_and_emits_independent_channels_and_sysfs_alarm_flags() {
     let both = tick(1);
     assert_eq!(both.state, ModuleState::Degraded);
     let samples = &both.samples;
+    assert!(samples
+        .iter()
+        .filter(|s| s.metric_id == metrics::SYS_HWMON_ALARM)
+        .all(|s| s.covered_duration_ms.is_none()));
     let first_temp = sample(
         samples,
         metrics::SYS_TEMP_MILLICELSIUS,

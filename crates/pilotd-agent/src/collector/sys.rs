@@ -460,8 +460,14 @@ fn emit_hwmon(
                     value.map(|value| Value::GaugeValue(value as f64)),
                 )
             };
+            // A driver alarm belongs only to the bucket in which it was observed.
+            let duration = if metric == metrics::SYS_HWMON_ALARM {
+                None
+            } else {
+                carry_ms
+            };
             samples.push(make_sample(
-                ts, metric, unit, kind, labels, carry_ms, quality, coverage, value,
+                ts, metric, unit, kind, labels, duration, quality, coverage, value,
             ));
         };
         let (unit, input_metric, limit_metric) = match channel.kind {

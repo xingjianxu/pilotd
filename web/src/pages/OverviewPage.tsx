@@ -1,29 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card, DataTable, PageLayout, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Button, Card, DataList, PageLayout, Tag } from "@bixlab/mtone";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
-import type { ActiveLeaseDto, NodeOverviewDto } from "../generated";
-import {
-  buildAlignedPair,
-  formatBytes,
-  formatDataAge,
-  formatLossPpmDatum,
-  formatModuleStateLabel,
-  formatMsDatum,
-  formatPercentDatum,
-  formatRateDatum,
-  type OverviewState,
-} from "../stores/overviewStore";
+import { buildAlignedPair, formatPercentDatum, type OverviewState } from "../stores/overviewStore";
 
 const SYNC_KEY = "pilotd-overview-sync";
 
 type Props = {
   overview: OverviewState;
-  leasesByNode?: Record<string, ActiveLeaseDto[]>;
   theme: "light" | "dark";
-  onOpenNodeDetail?: (nodeId: string) => void;
+  onOpenNodeDetail: (nodeId: string) => void;
 };
 
-export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }: Props) {
+export function OverviewPage({ overview, theme, onOpenNodeDetail }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [clockTick, setClockTick] = useState(() => Date.now());
   const [cpuReadout, setCpuReadout] = useState("游标：—");
@@ -88,203 +76,6 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
     );
   }, []);
 
-  const columns: DataTableColumn<NodeOverviewDto>[] = useMemo(
-    () => [
-      {
-        key: "node_id",
-        title: "节点",
-        dataIndex: "node_id",
-        width: 190,
-        render: (_v, row) => (
-          <div className="overview-node">
-            <button type="button" className="node-select cell-stack"
-              aria-pressed={row.node_id === effectiveNodeId} onClick={() => setSelectedNodeId(row.node_id)}>
-              <span>{row.node_id}</span>
-              <span className="muted">{`${row.hostname || "-"} · ${row.arch || "-"}`}</span>
-            </button>
-            {onOpenNodeDetail && (
-              <Button size="small" onClick={() => onOpenNodeDetail(row.node_id)}>详情</Button>
-            )}
-          </div>
-        ),
-      },
-      {
-        key: "online",
-        title: "状态",
-        dataIndex: "online",
-        width: 96,
-        render: (_v, row) => (
-          <Tag tone={row.online ? "success" : "warning"}>{row.online ? "在线" : "离线"}</Tag>
-        ),
-      },
-      {
-        key: "age",
-        title: "数据年龄",
-        dataIndex: "last_sample_at_ms",
-        width: 150,
-        render: (_v, row) => {
-          const ageText = formatDataAge(row.last_sample_at_ms, estimatedServerNowMs);
-          const stale =
-            !row.online ||
-            row.backfilling ||
-            (row.last_sample_at_ms !== null && estimatedServerNowMs - row.last_sample_at_ms > 30_000);
-          return (
-            <div className="cell-stack tabular">
-              <span>{ageText}</span>
-              {stale && row.last_sample_at_ms !== null && <span className="muted">历史快照</span>}
-              {row.backfilling && row.buffer && (
-                <span className="muted">
-                  {`补传积压 ${row.buffer.buffered_batches} 批 (${Math.round(row.buffer.oldest_batch_age_ms / 1000)}s)`}
-                </span>
-              )}
-              {row.buffer && (row.buffer.evicted_batches > 0 || row.buffer.dropped_oversize_samples > 0) && (
-                <span className="muted">
-                  {`淘汰 ${row.buffer.evicted_batches} · 超限丢弃 ${row.buffer.dropped_oversize_samples}`}
-                </span>
-              )}
-            </div>
-          );
-        },
-      },
-      {
-        key: "cpu",
-        title: "CPU",
-        dataIndex: "cpu_utilization",
-        width: 96,
-        render: (_v, row) => <span className="tabular">{formatPercentDatum(row.cpu_utilization)}</span>,
-      },
-      {
-        key: "softirq",
-        title: "SoftIRQ",
-        dataIndex: "softirq_pct",
-        width: 96,
-        render: (_v, row) => <span className="tabular">{formatPercentDatum(row.softirq_pct)}</span>,
-      },
-      {
-        key: "mem",
-        title: "内存",
-        dataIndex: "mem_used_pct",
-        width: 155,
-        render: (_v, row) => (
-          <div className="cell-stack tabular">
-            <span>{formatPercentDatum(row.mem_used_pct)}</span>
-            {row.mem_used_bytes.quality === "ok" &&
-              row.mem_used_bytes.value !== null &&
-              row.mem_total_bytes.quality === "ok" &&
-              row.mem_total_bytes.value !== null && (
-                <span className="muted">
-                  {`${formatBytes(row.mem_used_bytes.value)} / ${formatBytes(row.mem_total_bytes.value)}`}
-                </span>
-              )}
-          </div>
-        ),
-      },
-      {
-        key: "net",
-        title: "主网卡速率",
-        dataIndex: "primary_net_if",
-        width: 210,
-        render: (_v, row) => {
-          const p = row.primary_net_if;
-          if (!p) return <span className="muted">无数据</span>;
-          return (
-            <div className="cell-stack tabular">
-              <span>{`${p.iface} (${p.operstate})`}</span>
-              <span className="muted">
-                {`RX ${formatRateDatum(p.rx_bytes_per_sec)} · TX ${formatRateDatum(p.tx_bytes_per_sec)}`}
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        key: "conntrack",
-        title: "Conntrack",
-        dataIndex: "conntrack",
-        width: 145,
-        render: (_v, row) => {
-          const ct = row.conntrack;
-          if (!ct) return <span className="muted">无数据</span>;
-          if (!ct.capacity_available) {
-            return (
-              <div className="cell-stack">
-                <Tag>{formatModuleStateLabel(ct.module_state)}</Tag>
-                {ct.reason && <span className="muted">{ct.reason}</span>}
-              </div>
-            );
-          }
-          return (
-            <div className="cell-stack tabular">
-              <span>{formatPercentDatum(ct.utilization_pct)}</span>
-              <span className="muted">
-                {`${ct.count.value?.toFixed(0) ?? "—"} / ${ct.max.value?.toFixed(0) ?? "—"}`}
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        key: "probe",
-        title: "探测 RTT",
-        dataIndex: "probes",
-        width: 170,
-        render: (_v, row) => {
-          const probes = row.probes ?? [];
-          if (probes.length === 0) {
-            const mod = row.modules.find((m) => m.module_id === "probe");
-            return (
-              <span className="muted">
-                {mod ? formatModuleStateLabel(mod.state) : "无数据"}
-              </span>
-            );
-          }
-          const primary = probes[0];
-          const rttText = formatMsDatum(primary.rtt_ms);
-          const lossText =
-            primary.loss_ppm.quality === "ok" && primary.loss_ppm.value !== null
-              ? formatLossPpmDatum(primary.loss_ppm)
-              : null;
-          return (
-            <div className="cell-stack tabular">
-              <span>{`${rttText}${lossText ? ` · 丢包 ${lossText}` : ""}`}</span>
-              <span className="muted">
-                {`${primary.protocol} ${primary.target}${probes.length > 1 ? ` (+${probes.length - 1})` : ""}`}
-              </span>
-            </div>
-          );
-        },
-      },
-      {
-        key: "modules",
-        title: "模块 / 提频",
-        dataIndex: "modules",
-        width: 220,
-        render: (_v, row) => {
-          const leases = leasesByNode?.[row.node_id] ?? row.active_leases ?? [];
-          return (
-            <div className="module-badges">
-              {row.modules.length === 0 ? (
-                <span className="muted">—</span>
-              ) : (
-                row.modules.map((m) => (
-                  <Tag key={m.module_id}>{`${m.module_id}:${m.state}`}</Tag>
-                ))
-              )}
-              {leases.map((l) => (
-                <Tag key={l.lease_id}>
-                  {l.accepted
-                    ? `提频 ${l.module_id} ${l.effective_interval_ms}ms`
-                    : `租约拒绝 ${l.module_id}`}
-                </Tag>
-              ))}
-            </div>
-          );
-        },
-      },
-    ],
-    [effectiveNodeId, estimatedServerNowMs, leasesByNode, onOpenNodeDetail],
-  );
-
   return (
     <PageLayout title="多节点对比总览" actions={
       <span className="muted tabular">
@@ -292,19 +83,46 @@ export function OverviewPage({ overview, leasesByNode, theme, onOpenNodeDetail }
       </span>
     }>
       <div className="page-stack">
-        <DataTable<NodeOverviewDto>
-          rowKey="node_id"
-          size="small"
-          pagination={false}
-          columns={columns}
-          dataSource={overview.nodes}
-          scroll={{ x: 1380 }}
+        <DataList
+          aria-label="节点列表"
+          items={overview.nodes}
+          getKey={(node) => node.node_id}
+          empty="暂无节点"
+          renderItem={(node) => {
+            const sample = node.last_sample_at_ms;
+            const stale = sample !== null && (!node.online || node.backfilling || estimatedServerNowMs - sample > 30_000);
+            return (
+              <div className="overview-node">
+                <div className="form-row">
+                  <Button variant="link" tone="accent" className="overview-node-name"
+                    onClick={() => onOpenNodeDetail(node.node_id)}>
+                    {node.node_id}
+                  </Button>
+                  <Tag tone={node.online ? "success" : "warning"}>{node.online ? "在线" : "离线"}</Tag>
+                  {stale && <span className="muted">历史快照 · {new Date(sample).toLocaleString()}</span>}
+                </div>
+                <div className="overview-metrics tabular">
+                  <span><span className="muted">CPU 使用率</span> {formatPercentDatum(node.cpu_utilization)}</span>
+                  <span><span className="muted">MEM 占用率</span> {formatPercentDatum(node.mem_used_pct)}</span>
+                </div>
+              </div>
+            );
+          }}
         />
 
+        {overview.nodes.length > 1 && (
+          <label className="overview-trend muted">
+            趋势节点
+            <select className="detail-select" value={effectiveNodeId ?? ""}
+              onChange={(event) => setSelectedNodeId(event.target.value)}>
+              {overview.nodes.map(({ node_id }) => <option key={node_id}>{node_id}</option>)}
+            </select>
+          </label>
+        )}
         <div className="charts-grid">
           <Card>
             <div className="cursor-bar tabular">
-              <span>{`节点: ${effectiveNodeId ?? "无"}`}</span>
+              <span className="overview-chart-node">{`节点: ${effectiveNodeId ?? "无"}`}</span>
               <span>{cpuReadout}</span>
             </div>
             <UPlotBridge

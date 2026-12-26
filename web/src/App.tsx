@@ -412,7 +412,6 @@ export default function App() {
         {activeTab === "overview" ? (
           <OverviewPage
             overview={overview}
-            leasesByNode={leasesByNode}
             theme={theme}
             onOpenNodeDetail={handleOpenNodeDetail}
           />

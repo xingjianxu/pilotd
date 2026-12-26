@@ -16,7 +16,7 @@ async function run() {
       await page.goto(url);
       await page.getByPlaceholder("输入访问密码").fill("1");
       await click("登录");
-      await click("详情");
+      await click("dev-local");
       await click("远程终端");
     };
     const connect = async (value) => {

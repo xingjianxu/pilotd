@@ -15,7 +15,7 @@ async function run() {
     await page.goto(process.argv[2]);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("dev-local");
     assert.equal(methods.length, 0);
     const [response] = await Promise.all([page.waitForResponse(isDisk), click("磁盘")]);
     assert.equal(response.status(), 200);

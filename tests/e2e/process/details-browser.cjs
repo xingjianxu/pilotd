@@ -6,6 +6,7 @@ runBrowser(url, async (page, { click }) => {
   await responseFor(page, "list", () => click("进程管理"));
   const management = page.getByRole("region", { name: "节点进程管理" });
   await management.getByRole("button", { name: workerName, exact: true }).click();
+  await management.getByRole("button", { name: "深入查看", exact: true }).click();
   const panel = page.getByRole("region", { name: "深入查看进程", exact: true });
   const lookup = (name) => panel.getByRole("button", { name, exact: true });
   const threads = await responseFor(page, "threads", () => lookup("线程").click());

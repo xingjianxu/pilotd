@@ -95,6 +95,7 @@ pub mod process {
         pub truncated: bool,
         pub incomplete: bool,
         pub mem_total_bytes: Option<u64>,
+        pub swap_used_bytes: Option<u64>,
         pub cpu_count: Option<u32>,
         pub min_interval_ms: u64,
         pub io_available: bool,

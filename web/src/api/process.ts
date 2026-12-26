@@ -35,6 +35,7 @@ export type ProcessSnapshot = {
   truncated: boolean;
   incomplete: boolean;
   mem_total_bytes: number | null;
+  swap_used_bytes: number | null;
   cpu_count: number | null;
   min_interval_ms: number;
   io_available?: boolean;

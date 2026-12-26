@@ -528,11 +528,10 @@ impl Scanner {
                 .then_with(|| a.pid.cmp(&b.pid))
         });
         rows.truncate(cfg.max_rows.clamp(1, MAX_ROWS));
-        let mem_total_bytes = File::open(root.join("meminfo"))
+        let memory = File::open(root.join("meminfo"))
             .and_then(|file| read_bounded(file, 16 * 1024))
             .ok()
-            .and_then(|raw| parse_proc_meminfo(std::str::from_utf8(&raw).ok()?).ok())
-            .map(|mem| mem.total_bytes);
+            .and_then(|raw| parse_proc_meminfo(std::str::from_utf8(&raw).ok()?).ok());
         let scan_cpu_ms = cpu_started
             .zip(sample_clock(libc::CLOCK_THREAD_CPUTIME_ID))
             .and_then(|(first, last)| last.checked_sub(first))
@@ -547,7 +546,8 @@ impl Scanner {
             scan_cpu_ms,
             scanned,
             incomplete,
-            mem_total_bytes,
+            mem_total_bytes: memory.as_ref().map(|m| m.total_bytes),
+            swap_used_bytes: memory.as_ref().and_then(|m| m.swap_used_bytes()),
             cpu_count,
             min_interval_ms: self.interval_ms,
             io_available: cfg.allow_io_table,

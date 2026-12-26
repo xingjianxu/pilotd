@@ -198,7 +198,11 @@ fn snapshot_respects_visibility_budgets_and_does_not_count_excluded_rows() {
     ] {
         fixture.add(pid, cgroup);
     }
-    fs::write(fixture.0.join("meminfo"), "MemTotal: 1024 kB\n").unwrap();
+    fs::write(
+        fixture.0.join("meminfo"),
+        "MemTotal: 1024 kB\nSwapTotal: 256 kB\nSwapFree: 128 kB\n",
+    )
+    .unwrap();
     let cfg = ProcessConfig {
         allow_list: true,
         max_rows: 1,
@@ -220,6 +224,7 @@ fn snapshot_respects_visibility_budgets_and_does_not_count_excluded_rows() {
     assert_eq!(snapshot["truncated"], true);
     assert_eq!(snapshot["incomplete"], true);
     assert_eq!(snapshot["mem_total_bytes"], 1_048_576);
+    assert_eq!(snapshot["swap_used_bytes"], 131_072);
     assert_eq!(snapshot["io_available"], false);
     assert!(scanner.interval_ms() >= cfg.min_interval_ms);
     assert!(!scanner.previous.contains_key(&10) && !scanner.previous.contains_key(&40));

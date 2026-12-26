@@ -666,7 +666,19 @@ pub struct NodeOverviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MemorySeriesDto {
+    #[ts(type = "number[]")]
+    pub timestamps_ms: Vec<i64>,
+    pub intervals_ms: Vec<u32>,
+    pub provisional: Vec<bool>,
+    pub values: std::collections::BTreeMap<String, Vec<Option<f64>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NodeDetailSeriesDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory: Option<MemorySeriesDto>,
     pub node_id: String,
     pub cpu: String,
     pub iface: Option<String>,

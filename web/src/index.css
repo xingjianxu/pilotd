@@ -278,3 +278,78 @@ body {
   white-space: pre-wrap;
   font-size: 12px;
 }
+
+.memory-panel,
+.memory-panel .charts-grid > * {
+  min-width: 0;
+}
+
+.memory-panel .charts-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 535px), 1fr));
+}
+
+.memory-table {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
+.memory-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.memory-table th,
+.memory-table td {
+  padding: 3px 5px;
+  border-bottom: 1px solid var(--mt-border);
+}
+
+.memory-table th:first-child {
+  text-align: left;
+}
+
+.memory-table button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  padding: 2px 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  background: none;
+  border: none;
+}
+
+.memory-table button[aria-pressed="false"] {
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.memory-table i {
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.memory-table i.line {
+  height: 2px;
+}
+
+.memory-strip {
+  display: flex;
+  height: 10px;
+  margin: 4px 0 12px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--mt-border);
+}
+
+.memory-panel button[aria-pressed="true"]:not(.memory-table button) {
+  color: var(--mt-accent-blue);
+  border-color: currentColor;
+  font-weight: 600;
+}

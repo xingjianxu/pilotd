@@ -64,13 +64,24 @@ impl SoftirqCounts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
-    pub free_bytes: u64,
-    pub swap_total_bytes: u64,
-    pub swap_free_bytes: u64,
+    pub free_bytes: Option<u64>,
+    pub buffers: Option<u64>,
+    pub cached: Option<u64>,
+    pub shmem: Option<u64>,
+    pub page_tables: Option<u64>,
+    pub per_cpu: Option<u64>,
+    pub swap_cache: Option<u64>,
+    pub slab: Option<u64>,
+    pub committed: Option<u64>,
+    pub mapped: Option<u64>,
+    pub active: Option<u64>,
+    pub inactive: Option<u64>,
+    pub swap_total_bytes: Option<u64>,
+    pub swap_free_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -327,48 +338,83 @@ fn parse_u64_row<'a>(
     Ok(vals)
 }
 
-pub fn parse_proc_meminfo(raw: &str) -> Result<MemInfo, SourceError> {
-    let mut total_kib: Option<u64> = None;
-    let mut free_kib: Option<u64> = None;
-    let mut avail_kib: Option<u64> = None;
-    let mut buffers_kib: u64 = 0;
-    let mut cached_kib: u64 = 0;
-    let mut swap_total_kib: u64 = 0;
-    let mut swap_free_kib: u64 = 0;
+impl MemInfo {
+    pub fn swap_used_bytes(&self) -> Option<u64> {
+        self.swap_total_bytes?.checked_sub(self.swap_free_bytes?)
+    }
 
+    /// Cached includes tmpfs/shmem. Unreported optional categories remain in
+    /// the residual, never manufacture zeroes or a negative stack.
+    pub fn layers(&self) -> Option<[Option<u64>; 9]> {
+        let file_cache = match (self.cached, self.shmem) {
+            (Some(cache), Some(shared)) => Some(cache.checked_sub(shared)?),
+            _ => None,
+        };
+        let mut layers = [
+            None,
+            self.page_tables,
+            self.per_cpu,
+            self.swap_cache,
+            self.slab,
+            self.shmem,
+            file_cache,
+            self.buffers,
+            Some(self.free_bytes?),
+        ];
+        let residual = layers
+            .iter()
+            .flatten()
+            .try_fold(self.total_bytes, |remaining, value| {
+                remaining.checked_sub(*value)
+            })?;
+        layers[0] = Some(residual);
+        Some(layers)
+    }
+}
+
+pub fn parse_proc_meminfo(raw: &str) -> Result<MemInfo, SourceError> {
+    let mut mem = MemInfo::default();
+    let mut total = None;
+    let mut available = None;
     for line in raw.lines() {
         let mut parts = line.split_whitespace();
-        let (Some(key), Some(val_str)) = (parts.next(), parts.next()) else {
+        let (Some(key), Some(value), Some("kB")) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
-        let Ok(val) = val_str.parse::<u64>() else {
+        let Some(bytes) = value.parse::<u64>().ok().and_then(|v| v.checked_mul(1024)) else {
             continue;
         };
         match key {
-            "MemTotal:" => total_kib = Some(val),
-            "MemFree:" => free_kib = Some(val),
-            "MemAvailable:" => avail_kib = Some(val),
-            "Buffers:" => buffers_kib = val,
-            "Cached:" => cached_kib = val,
-            "SwapTotal:" => swap_total_kib = val,
-            "SwapFree:" => swap_free_kib = val,
+            "MemTotal:" => total = Some(bytes),
+            "MemFree:" => mem.free_bytes = Some(bytes),
+            "MemAvailable:" => available = Some(bytes),
+            "Buffers:" => mem.buffers = Some(bytes),
+            "Cached:" => mem.cached = Some(bytes),
+            "Shmem:" => mem.shmem = Some(bytes),
+            "PageTables:" => mem.page_tables = Some(bytes),
+            "Percpu:" => mem.per_cpu = Some(bytes),
+            "SwapCached:" => mem.swap_cache = Some(bytes),
+            "Slab:" => mem.slab = Some(bytes),
+            "Committed_AS:" => mem.committed = Some(bytes),
+            "Mapped:" => mem.mapped = Some(bytes),
+            "Active:" => mem.active = Some(bytes),
+            "Inactive:" => mem.inactive = Some(bytes),
+            "SwapTotal:" => mem.swap_total_bytes = Some(bytes),
+            "SwapFree:" => mem.swap_free_bytes = Some(bytes),
             _ => {}
         }
     }
-
-    let total = total_kib.ok_or_else(|| SourceError::Parse("missing MemTotal".into()))?;
-    let free = free_kib.unwrap_or(0);
-    let avail = avail_kib
-        .unwrap_or_else(|| free.saturating_add(buffers_kib).saturating_add(cached_kib))
-        .min(total);
-
-    Ok(MemInfo {
-        total_bytes: total.saturating_mul(1024),
-        available_bytes: avail.saturating_mul(1024),
-        free_bytes: free.saturating_mul(1024),
-        swap_total_bytes: swap_total_kib.saturating_mul(1024),
-        swap_free_bytes: swap_free_kib.saturating_mul(1024),
-    })
+    mem.total_bytes = total.ok_or_else(|| SourceError::Parse("missing MemTotal".into()))?;
+    mem.available_bytes = available
+        .unwrap_or_else(|| {
+            mem.free_bytes
+                .unwrap_or(0)
+                .saturating_add(mem.buffers.unwrap_or(0))
+                .saturating_add(mem.cached.unwrap_or(0))
+        })
+        .min(mem.total_bytes);
+    Ok(mem)
 }
 
 pub fn parse_proc_loadavg(raw: &str) -> Result<LoadAvg, SourceError> {
@@ -397,6 +443,41 @@ pub fn parse_proc_loadavg(raw: &str) -> Result<LoadAvg, SourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_no_swap_from_unavailable_and_invalid_readings() {
+        let missing = parse_proc_meminfo("MemTotal: 1024 kB\n").unwrap();
+        assert_eq!(missing.swap_used_bytes(), None);
+        assert!(missing.layers().is_none());
+        let mut mem =
+            parse_proc_meminfo("MemTotal: 1024 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n").unwrap();
+        assert_eq!(mem.swap_used_bytes(), Some(0));
+        mem.swap_free_bytes = Some(100);
+        assert_eq!(mem.swap_used_bytes(), None);
+    }
+
+    #[test]
+    fn physical_stack_excludes_swap_and_overlapping_counters() {
+        let mut mem = parse_proc_meminfo("MemTotal: 1000 kB\nMemFree: 200 kB\nBuffers: 10 kB\nCached: 250 kB\nShmem: 50 kB\nPageTables: 5 kB\nPercpu: 3 kB\nSwapCached: 2 kB\nSlab: 30 kB\nSReclaimable: 20 kB\nSwapTotal: 400 kB\nSwapFree: 30 kB\nCommitted_AS: 1500 kB\nActive: 600 kB\nInactive: 100 kB\nMapped: 5 kB").unwrap();
+        assert_eq!(
+            mem.layers().unwrap(),
+            [500, 5, 3, 2, 30, 50, 200, 10, 200].map(|v| Some(v * 1024))
+        );
+        assert_eq!(mem.available_bytes, 460 * 1024);
+        assert_eq!(mem.swap_used_bytes(), Some(370 * 1024));
+        assert_eq!(
+            [mem.committed, mem.active, mem.inactive, mem.mapped],
+            [1500, 600, 100, 5].map(|v| Some(v * 1024))
+        );
+        mem.per_cpu = None;
+        let layers = mem.layers().unwrap();
+        assert_eq!(layers[2], None);
+        assert_eq!(layers[0], Some(503 * 1024));
+        mem.cached = Some(0);
+        assert!(mem.layers().is_none());
+        mem.cached = Some(u64::MAX);
+        assert!(mem.layers().is_none());
+    }
 
     #[test]
     fn parses_proc_files_accurately() {

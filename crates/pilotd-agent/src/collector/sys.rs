@@ -182,41 +182,6 @@ impl Collector for SysCollector {
         } else {
             0.0
         };
-        let swap_used_bytes = mem.swap_total_bytes.saturating_sub(mem.swap_free_bytes);
-
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_MEM_TOTAL_BYTES,
-            MetricUnit::Bytes,
-            MetricKind::Gauge,
-            vec![],
-            carry_ms,
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::GaugeValue(mem.total_bytes as f64)),
-        ));
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_MEM_AVAILABLE_BYTES,
-            MetricUnit::Bytes,
-            MetricKind::Gauge,
-            vec![],
-            carry_ms,
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::GaugeValue(mem.available_bytes as f64)),
-        ));
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_MEM_USED_BYTES,
-            MetricUnit::Bytes,
-            MetricKind::Gauge,
-            vec![],
-            carry_ms,
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::GaugeValue(used_bytes as f64)),
-        ));
         samples.push(make_sample(
             ts,
             metrics::SYS_MEM_USED_PCT,
@@ -228,28 +193,46 @@ impl Collector for SysCollector {
             CoverageState::Full,
             Some(Value::GaugeValue(used_pct.clamp(0.0, 100.0))),
         ));
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SWAP_TOTAL_BYTES,
-            MetricUnit::Bytes,
-            MetricKind::Gauge,
-            vec![],
-            carry_ms,
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::GaugeValue(mem.swap_total_bytes as f64)),
-        ));
-        samples.push(make_sample(
-            ts,
-            metrics::SYS_SWAP_USED_BYTES,
-            MetricUnit::Bytes,
-            MetricKind::Gauge,
-            vec![],
-            carry_ms,
-            DataQuality::Ok,
-            CoverageState::Full,
-            Some(Value::GaugeValue(swap_used_bytes as f64)),
-        ));
+        use pilotd_proto::memory;
+        let mut gauge = |id, labels, bytes: Option<u64>| {
+            let (quality, coverage) = if bytes.is_some() {
+                (DataQuality::Ok, CoverageState::Full)
+            } else {
+                (DataQuality::NoData, CoverageState::Unavailable)
+            };
+            samples.push(make_sample(
+                ts,
+                id,
+                MetricUnit::Bytes,
+                MetricKind::Gauge,
+                labels,
+                carry_ms,
+                quality,
+                coverage,
+                bytes.map(|n| Value::GaugeValue(n as f64)),
+            ));
+        };
+        for (id, bytes) in [
+            (metrics::SYS_MEM_TOTAL_BYTES, Some(mem.total_bytes)),
+            (metrics::SYS_MEM_AVAILABLE_BYTES, Some(mem.available_bytes)),
+            (metrics::SYS_MEM_USED_BYTES, Some(used_bytes)),
+            (metrics::SYS_SWAP_TOTAL_BYTES, mem.swap_total_bytes),
+            (metrics::SYS_SWAP_USED_BYTES, mem.swap_used_bytes()),
+        ] {
+            gauge(id, vec![], bytes);
+        }
+        let layers = mem.layers().unwrap_or_default();
+        for (name, bytes) in memory::LAYERS.into_iter().zip(layers) {
+            gauge(memory::BREAKDOWN, vec![label("layer", name)], bytes);
+        }
+        for (id, bytes) in [
+            (memory::COMMITTED, mem.committed),
+            (memory::MAPPED, mem.mapped),
+            (memory::ACTIVE, mem.active),
+            (memory::INACTIVE, mem.inactive),
+        ] {
+            gauge(id, vec![], bytes);
+        }
 
         // 4. Load average from /proc/loadavg
         let load = sources.proc_fs.read_loadavg()?;

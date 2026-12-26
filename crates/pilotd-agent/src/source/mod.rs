@@ -3,6 +3,7 @@ pub mod dbus;
 pub mod dhcp;
 pub(crate) mod diagnostics;
 pub mod disk;
+pub(crate) mod disk_io;
 pub mod domain_attr;
 pub mod ebpf;
 pub mod ebpf_cgroup;
@@ -24,6 +25,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub use dbus::{DbusSystemdSource, SystemdUnitSnapshot};
+pub use disk_io::DiskIoSnapshot;
 pub use hwmon::{FsHwmonSource, HwmonReading};
 pub use netlink::{
     query_rtnetlink_neighbors, query_rtnetlink_routes, NeighborReading, NetIfCounterReading,
@@ -59,6 +61,9 @@ pub trait ProcSource: Send + Sync {
     fn read_meminfo(&self) -> Result<MemInfo, SourceError>;
     fn read_loadavg(&self) -> Result<LoadAvg, SourceError>;
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError>;
+    fn read_disk_io(&self) -> Result<Option<DiskIoSnapshot>, SourceError> {
+        Ok(None)
+    }
 }
 
 pub trait HwmonSource: Send + Sync {
@@ -178,7 +183,7 @@ impl SystemSources {
             )
         };
         Self {
-            proc_fs: Arc::new(FsProcSource::new(proc_root)),
+            proc_fs: Arc::new(FsProcSource::new(proc_root).with_block_root(sys_root.join("block"))),
             hwmon: Arc::new(FsHwmonSource::new(hwmon_root)),
             systemd: Arc::new(DbusSystemdSource::new(dbus_socket)),
             net_if,

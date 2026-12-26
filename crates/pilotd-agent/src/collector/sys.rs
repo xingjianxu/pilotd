@@ -7,7 +7,7 @@ use pilotd_proto::v1::{
     ModuleCapability, ModuleState, RateValue, StateValue,
 };
 
-use crate::collector::metrics;
+use crate::collector::{disk_io::DiskIoCollector, metrics};
 use crate::collector::{
     label, make_sample, CollectContext, CollectOutput, Collector, CollectorError, CollectorMeta,
     EffectiveModuleConfig, InitContext,
@@ -26,6 +26,7 @@ pub struct SysCollector {
     systemd_exclude: Vec<String>,
     prev_stat: Option<(CpuTimes, Instant)>,
     prev_softirqs: Option<(SoftirqTotals, Instant)>,
+    disk_io: DiskIoCollector,
     shutdown_called: bool,
 }
 
@@ -40,6 +41,7 @@ impl SysCollector {
             systemd_exclude: Vec::new(),
             prev_stat: None,
             prev_softirqs: None,
+            disk_io: DiskIoCollector::default(),
             shutdown_called: false,
         }
     }
@@ -67,6 +69,7 @@ impl Collector for SysCollector {
 
     fn init(&mut self, ctx: &InitContext) -> ModuleCapability {
         self.sources = Some(ctx.sources.clone());
+        self.disk_io = DiskIoCollector::default();
         self.systemd_units = ctx.systemd_units.clone();
         self.systemd_units.sort_unstable();
         self.systemd_units.dedup();
@@ -120,7 +123,10 @@ impl Collector for SysCollector {
         }
     }
 
-    fn reconfigure(&mut self, _cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
+    fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
+        if !cfg.enabled {
+            self.disk_io = DiskIoCollector::default();
+        }
         Ok(())
     }
 
@@ -327,6 +333,13 @@ impl Collector for SysCollector {
             }
         }
 
+        self.disk_io.collect(
+            sources.proc_fs.as_ref(),
+            ctx,
+            &mut samples,
+            &mut degraded_reasons,
+        );
+
         if degraded_reasons.is_empty() {
             Ok(CollectOutput::ok(samples))
         } else {
@@ -341,6 +354,7 @@ impl Collector for SysCollector {
         self.shutdown_called = true;
         self.prev_stat = None;
         self.prev_softirqs = None;
+        self.disk_io = DiskIoCollector::default();
     }
 }
 

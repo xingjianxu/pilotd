@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::source::{parse_cap_eff_hex, ProcSource, SourceError};
+use crate::source::{disk_io, parse_cap_eff_hex, DiskIoSnapshot, ProcSource, SourceError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTimes {
@@ -94,11 +94,20 @@ pub struct LoadAvg {
 #[derive(Debug, Clone)]
 pub struct FsProcSource {
     root: PathBuf,
+    block_root: Option<PathBuf>,
 }
 
 impl FsProcSource {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            block_root: None,
+        }
+    }
+
+    pub(crate) fn with_block_root(mut self, root: PathBuf) -> Self {
+        self.block_root = Some(root);
+        self
     }
 
     fn read_file(&self, rel: &str) -> Result<String, SourceError> {
@@ -161,6 +170,13 @@ impl ProcSource for FsProcSource {
     fn read_loadavg(&self) -> Result<LoadAvg, SourceError> {
         let raw = self.read_file("loadavg")?;
         parse_proc_loadavg(&raw)
+    }
+
+    fn read_disk_io(&self) -> Result<Option<DiskIoSnapshot>, SourceError> {
+        match &self.block_root {
+            Some(root) => disk_io::read_snapshot(root).map(Some),
+            None => Ok(None),
+        }
     }
 
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError> {

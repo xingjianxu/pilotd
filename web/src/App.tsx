@@ -11,6 +11,7 @@ import type {
 } from "./generated";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
+import { monitors } from "./pages/monitors";
 import { NodeDetailPage, type DetailSubTab } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
@@ -169,7 +170,8 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
-      if (detailHistoryMode && detailSubTab === "memory" && memoryLive) {
+      if ((detailHistoryMode && detailSubTab === "memory" && memoryLive)
+        || (!detailHistoryMode && monitors.some((m) => m.id === detailSubTab))) {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],

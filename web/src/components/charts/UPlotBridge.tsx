@@ -137,7 +137,7 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
       plot.destroy();
       plotRef.current = null;
     };
-  }, [title, labels[0], labels[1], unit, height, themeKey, syncKey]);
+  }, [title, labels[0], labels[1], labels[2], unit, height, themeKey, syncKey]);
 
   return <div ref={hostRef} className="chart-host" />;
 });

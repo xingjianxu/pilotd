@@ -1,4 +1,5 @@
 pub mod conntrack;
+mod disk_io;
 pub mod domain_attr;
 pub mod ebpf_net;
 pub mod lan_clients;

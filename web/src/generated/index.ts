@@ -34,6 +34,8 @@ export type { ModuleCapabilityDto } from "./ModuleCapabilityDto";
 export type { ModuleConfigDto } from "./ModuleConfigDto";
 export type { ModuleHealthDto } from "./ModuleHealthDto";
 export type { ModuleSubscriptionDto } from "./ModuleSubscriptionDto";
+export type { MonitorSeriesDto } from "./MonitorSeriesDto";
+export type { MonitorWindowDto } from "./MonitorWindowDto";
 export type { NeighborEntryDto } from "./NeighborEntryDto";
 export type { NodeConfigDetailDto } from "./NodeConfigDetailDto";
 export type { NodeConfigsListResponseDto } from "./NodeConfigsListResponseDto";

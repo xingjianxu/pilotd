@@ -1,6 +1,7 @@
 pub mod assets;
 mod diagnostics;
 pub mod dto;
+mod monitor;
 pub mod overview;
 mod process;
 mod snapshot;
@@ -208,6 +209,14 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/users/{view}",
             get(snapshot::query_users),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/monitors/{monitor}",
+            get(monitor::query),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/monitors/{monitor}/catalog",
+            get(monitor::catalog),
         )
         .route("/api/v1/nodes/{node_id}/disks", get(snapshot::query_disks))
         .route("/api/v1/nodes/{node_id}/domains", get(get_node_domains))

@@ -61,6 +61,7 @@ runBrowser(url, async (page, { click }) => {
     await management.getByRole("button", { name: parentName, exact: true }).click();
     await management.getByRole("button", { name: "深入查看", exact: true }).click();
     await panel.getByRole("button", { name: "查看服务日志", exact: true }).click();
+    assert.equal(new URL(page.url()).pathname, "/nodes/dev-local/systemd");
   }
   const services = page.getByRole("region", { name: "节点系统服务" });
   await goToJournalFromProcess();

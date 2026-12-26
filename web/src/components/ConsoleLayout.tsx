@@ -1,56 +1,9 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, Select } from "@bixlab/mtone";
-import {
-  Activity, ChartNoAxesCombined, ChartPie, ChevronDown, Database, EthernetPort, Gauge,
-  Globe, HardDrive, KeyRound, LayoutDashboard, ListTree, LogOut, MemoryStick,
-  Menu, MonitorCog, Moon, Network, ScrollText, Server, ServerCog,
-  SlidersHorizontal, SquareTerminal, Sun, Terminal, Thermometer, Users, Waypoints,
-} from "lucide-react";
-import { monitors } from "../pages/monitors";
+import { Activity, ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
+import { detailLocation, groups, managementPages, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
 
 const overviewTitle = "多节点总览";
-const managementPages = [
-  { id: "config", title: "节点配置", icon: SlidersHorizontal },
-  { id: "tokens", title: "节点 Token", icon: KeyRound },
-] as const;
-
-const monitorIcons = { "disk-io": Database, psi: Gauge, hardware: Thermometer };
-const groups = [
-  { title: "节点监控", items: [
-    { id: "metrics", title: "节点概览", icon: ChartNoAxesCombined },
-    { id: "memory", title: "内存", icon: MemoryStick },
-    ...monitors.map(({ id, title }) => ({ id, title, icon: monitorIcons[id] })),
-    { id: "disks", title: "磁盘", icon: HardDrive },
-  ] },
-  { title: "网络", items: [
-    { id: "flows", title: "实时连接明细", icon: Waypoints },
-    { id: "clients", title: "终端排行", icon: ChartPie },
-    { id: "domains", title: "域名分析", icon: Globe },
-    { id: "topology", title: "网络与拓扑", icon: Network },
-    { id: "dhcp", title: "DHCP", icon: EthernetPort },
-  ] },
-  { title: "系统运维", items: [
-    { id: "processes", title: "进程管理", icon: ListTree },
-    { id: "systemd", title: "系统服务", icon: ServerCog },
-    { id: "systemLogs", title: "系统日志", icon: ScrollText },
-    { id: "users", title: "用户与登录", icon: Users },
-    { id: "agent", title: "Agent 诊断", icon: MonitorCog },
-    { id: "terminal", title: "远程终端", icon: SquareTerminal },
-    { id: "shell", title: "Shell", icon: Terminal },
-  ] },
-] as const;
-
-type GlobalPage = "overview" | typeof managementPages[number]["id"];
-export type ActiveTab = GlobalPage | "detail";
-export type DetailSubTab = typeof groups[number]["items"][number]["id"];
-
-export function detailLocation(section: DetailSubTab) {
-  for (const group of groups) {
-    const item = group.items.find(({ id }) => id === section);
-    if (item) return { group: group.title, title: item.title };
-  }
-  throw new Error("Unknown node section");
-}
 
 type Props = {
   page: ActiveTab;
@@ -93,6 +46,7 @@ export function ConsoleLayout({
   }, []);
 
   useLayoutEffect(() => {
+    setOpen(false);
     document.getElementById("console-content")?.scrollTo(0, 0);
   }, [current, nodeId]);
 

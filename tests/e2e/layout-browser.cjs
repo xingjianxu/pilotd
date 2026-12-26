@@ -13,6 +13,8 @@ async function run() {
     const main = page.getByRole("main");
     const nav = page.getByRole("navigation", { name: "主导航" });
     const secondId = process.argv[3];
+    const secondPath = `/nodes/${encodeURIComponent(secondId)}/metrics`;
+    const checkPath = (path) => assert.equal(new URL(page.url()).pathname, path);
     const switcher = nav.getByRole("button", { name: "切换节点" });
     const listbox = page.getByRole("listbox", { name: "切换节点" });
     const showOptions = async () => {
@@ -25,6 +27,7 @@ async function run() {
     const selectOverview = async () => {
       await (await showOptions()).click();
       await checkPage("多节点对比总览");
+      checkPath("/");
       assert.deepEqual(await demands(), []);
     };
     const resize = (width) => page.setViewportSize({ width, height: 840 });
@@ -40,9 +43,17 @@ async function run() {
     const demands = () => page.evaluate(() =>
       window.__PILOTD_APP__.getSubscription().requests.map((r) => r.module_id));
     await resize(1920);
-    await page.goto(process.argv[2]);
+    for (const path of ["/nodes/test.example/missing.js", "/assets/missing.js", "/api/missing"]) {
+      assert.equal((await page.request.get(process.argv[2] + path)).status(), 404);
+    }
+    await page.goto(process.argv[2] + "/nodes/dev-local/memory");
     await page.getByPlaceholder("输入访问密码").fill("1");
     await button("登录").click();
+    await checkPage("内存");
+    checkPath("/nodes/dev-local/memory");
+    await page.getByLabel("返回总览").click();
+    await checkPage("多节点对比总览");
+    checkPath("/");
     const nodes = main.getByRole("region", { name: "节点列表" });
     const nodeName = (id) => nodes.getByRole("button", { name: id, exact: true });
     await nodeName(secondId).waitFor();
@@ -60,6 +71,10 @@ async function run() {
     assert.deepEqual(await demands(), []);
     await nodeName(secondId).press("Enter");
     await checkPage("节点概览");
+    checkPath(secondPath);
+    await page.reload();
+    await checkPage("节点概览");
+    checkPath(secondPath);
     assert.equal(await switcher.getAttribute("title"), secondId);
     assert.deepEqual(await demands(), ["sys", "net_if"]);
     await selectOverview();
@@ -67,6 +82,13 @@ async function run() {
     assert.equal(await button("节点概览").count(), 0);
     await button("节点配置").click();
     await checkPage("节点配置与安全诊断");
+    checkPath("/config");
+    await button("节点 Token").click();
+    await checkPage("节点 Token");
+    checkPath("/tokens");
+    await page.goBack();
+    await checkPage("节点配置与安全诊断");
+    checkPath("/config");
     await selectOverview();
     assert.ok((await main.boundingBox()).width > 1440);
     await resize(1440);
@@ -90,6 +112,16 @@ async function run() {
     assert.equal(await main.evaluate((el) => el.scrollTop), 0);
     assert.equal(await button("内存").getAttribute("aria-current"), "page");
     assert.deepEqual(await demands(), []);
+    checkPath("/nodes/dev-local/memory");
+    await button("内存").click();
+    await page.goBack();
+    await checkPage("节点概览");
+    checkPath("/nodes/dev-local/metrics");
+    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    await page.goForward();
+    await checkPage("内存");
+    checkPath("/nodes/dev-local/memory");
+    assert.deepEqual(await demands(), []);
     for (const id of [secondId, "dev-local"]) {
       await showOptions();
       const search = page.getByPlaceholder("搜索节点 ID");
@@ -106,6 +138,14 @@ async function run() {
           sub.requests.every((request) => request.node_id === id);
       }, id);
     }
+    await page.goBack();
+    await checkPage("节点概览");
+    checkPath(secondPath);
+    assert.equal(await switcher.getAttribute("title"), secondId);
+    await page.goForward();
+    await checkPage("节点概览");
+    checkPath("/nodes/dev-local/metrics");
+    assert.equal(await switcher.getAttribute("title"), "dev-local");
     await resize(1024);
     await button("展开侧边栏").waitFor();
     await page.getByLabel("CPU 视图").selectOption("cores");
@@ -114,6 +154,13 @@ async function run() {
     assert.deepEqual(await demands(), []);
     await button("实时图表").click();
     await button("实时连接明细").click();
+    await checkPage("实时连接明细");
+    assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
+    checkPath("/nodes/dev-local/flows");
+    await page.goBack();
+    await checkPage("节点概览");
+    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    await page.goForward();
     await checkPage("实时连接明细");
     assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
     await button("暂停明细").click();
@@ -139,6 +186,7 @@ async function run() {
       await navigate(name);
       assert.equal(await page.getByLabel("CPU 视图").count(), 0);
     }
+    checkPath("/nodes/dev-local/shell");
     await button("打开导航").click();
     await selectOverview();
     await nav.waitFor({ state: "hidden" });
@@ -155,8 +203,17 @@ async function run() {
     await nav.waitFor();
     assert.equal(await field.inputValue(), "layout-test");
     await selectOverview();
+    for (const path of ["/nodes/%ZZ/memory", "/nodes/dev-local/invalid", "/nodes/missing/flows"]) {
+      await page.goto(process.argv[2] + path);
+      await checkPage("多节点对比总览");
+      await page.waitForURL(process.argv[2] + "/");
+      assert.deepEqual(await demands(), []);
+    }
+    await page.goto(process.argv[2] + "/tokens");
+    await checkPage("节点 Token");
     await button("登出").click();
     await button("登录").waitFor();
+    checkPath("/");
     assert.deepEqual(errors, []);
     console.log("Console layout and navigation PASS");
   } finally {

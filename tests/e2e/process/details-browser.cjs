@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { responseFor, runBrowser } = require("./browser.cjs");
 
-const [, , url, workerName] = process.argv;
+const [, , url, workerName, parentName] = process.argv;
 runBrowser(url, async (page, { click }) => {
   await responseFor(page, "list", () => click("进程管理"));
   const management = page.getByRole("region", { name: "节点进程管理" });
@@ -19,7 +19,12 @@ runBrowser(url, async (page, { click }) => {
   await lookup("文件描述符").click();
   const { data: fds } = await responseFor(page, "fds", () => lookup("统计文件描述符").click());
   assert.ok(fds.count >= 8 && fds.sockets >= 2 && fds.pipes >= 2 && fds.files_or_devices >= 1);
-  await lookup("进程对比").click();
+  await lookup("加入对比 0/3").click();
+  await management.getByRole("button", { name: parentName, exact: true }).click();
+  await lookup("加入对比 1/3").click();
+  await responseFor(page, "detail", () => lookup("进程对比").click());
+  assert.equal(await panel.getByRole("button", { name: "移除", exact: true }).count(), 2);
+  await panel.getByText(/^CPU .*RSS /).first().waitFor();
 
   await click("系统服务");
   console.log("Process details browser E2E PASS");

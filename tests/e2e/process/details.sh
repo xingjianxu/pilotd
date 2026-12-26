@@ -20,7 +20,7 @@ wait_for_process_request "$threads_request" --argjson target "$worker_target" '
 stale="$(jq -c '.start_ticks |= (tonumber + 1 | tostring)' <<<"$detail_request")"
 process_request "$stale" | jq -e '.error == "stale_target" and (has("data") | not)' >/dev/null
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
-  node tests/e2e/process/details-browser.cjs "$origin" "$worker_name"
+  node tests/e2e/process/details-browser.cjs "$origin" "$worker_name" "$parent_name"
 else
   process_request "$memory_request" | jq -e '
     .data.pss_bytes > 0 and .data.rss_bytes >= .data.pss_bytes

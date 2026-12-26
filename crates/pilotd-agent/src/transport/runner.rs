@@ -193,7 +193,9 @@ fn ingest_collected_batch(
     batch: CollectedBatch,
 ) -> bool {
     let mut evicted_in_flight = false;
-    let ready = agg.push_collected(batch.samples, batch.topologies, tokio::time::Instant::now());
+    let mut ready =
+        agg.push_collected(batch.samples, batch.topologies, tokio::time::Instant::now());
+    ready.extend(agg.push_peers(batch.peer_windows));
     let dropped = agg.take_dropped_oversize();
     if dropped > 0 {
         buffer.add_dropped_oversize(dropped);

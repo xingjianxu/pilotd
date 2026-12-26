@@ -53,6 +53,7 @@ fn make_sample(ts_ms: i64, metric_id: &str, pad: usize) -> MetricSample {
 
 fn make_batch(ts_ms: i64, pad: usize) -> MetricBatch {
     MetricBatch {
+        peer_windows: Vec::new(),
         created_at_ms: ts_ms,
         samples: vec![make_sample(ts_ms, "sys.cpu.utilization", pad)],
         topologies: vec![],
@@ -593,6 +594,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
     for i in 1..=5 {
         sample_tx
             .send(CollectedBatch {
+                peer_windows: Vec::new(),
                 module_id: "sys".into(),
                 collected_at_ms: i * 1_000,
                 samples: vec![make_sample(i * 1_000, "sys.cpu.utilization", 0)],
@@ -633,4 +635,38 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
     runner.join().await;
     uds_srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn peer_batches_split_without_losing_pairs_or_multiplying_coverage() {
+    use pilotd_proto::v1::{LanPeerDelta, LanPeerWindow};
+    let mut agg = BatchAggregator::new(&TransportBufferConfig {
+        max_batch_bytes: 1024,
+        ..Default::default()
+    });
+    let window = LanPeerWindow {
+        scope: "lan".into(),
+        collected_at_ms: 20_000,
+        duration_ms: 5000,
+        rows: (1..101)
+            .map(|i| LanPeerDelta {
+                ip: "10.0.0.2".into(),
+                peer: format!("192.0.2.{i}"),
+                upload: i,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let batches = agg.push_peers(vec![window]);
+    assert!(batches.len() > 1);
+    let mut bytes = 0;
+    for (i, b) in batches.iter().enumerate() {
+        assert!(b.encoded_len() + 36 <= 1024);
+        let w = &b.peer_windows[0];
+        assert_eq!(w.parts as usize, batches.len());
+        assert_eq!(w.part as usize, i);
+        bytes += w.rows.iter().map(|r| r.upload).sum::<u64>();
+    }
+    assert_eq!(bytes, 5050);
 }

@@ -58,6 +58,7 @@ import {
   type OverviewState,
 } from "../stores/overviewStore";
 import { Users } from "./Users";
+import { LanPeers } from "./LanPeers";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
 import { detailLocation, type DetailSubTab } from "../navigation";
@@ -212,6 +213,7 @@ export function NodeDetailPage({
   const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
   const [probesFallback, setProbesFallback] = useState<ProbeTargetSummaryDto[]>([]);
   const [conntrackFallback, setConntrackFallback] = useState<ConntrackSummaryDto | null>(null);
+  const [showPolicies, setShowPolicies] = useState(false);
   const [lanClients, setLanClients] = useState<NodeLanClientsResponseDto | null>(null);
   const [lanClientsHistory, setLanClientsHistory] =
     useState<NodeLanClientsHistoryResponseDto | null>(null);
@@ -348,7 +350,7 @@ export function NodeDetailPage({
   }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, showOverview, pageHidden]);
 
   useEffect(() => {
-    if (subTab !== "clients" || clientsHistoryMode) return;
+    if (!showPolicies || pageHidden || subTab !== "clients" || clientsHistoryMode) return;
     let alive = true;
     fetchNodeLanClients(nodeId)
       .then((res) => {
@@ -358,13 +360,13 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, clientsHistoryMode, overview.deltaCount, overview.snapshotCount]);
+  }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, overview.deltaCount, overview.snapshotCount]);
 
   useEffect(() => {
-    if (subTab !== "clients" || !clientsHistoryMode) return;
+    if (!showPolicies || pageHidden || subTab !== "clients" || !clientsHistoryMode) return;
     let alive = true;
     setLanClientsHistoryErr(null);
-    const endMs = Date.now() + 3_600_000;
+    const endMs = Date.now();
     const startMs = endMs - lanClientsRangeDays * 24 * 3_600_000;
     fetchNodeLanClientsHistory(nodeId, { startMs, endMs, limit: 200 })
       .then((res) => {
@@ -378,7 +380,7 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, clientsHistoryMode, lanClientsRangeDays]);
+  }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, lanClientsRangeDays]);
 
   useEffect(() => {
     if (subTab !== "domains" || domainsHistoryMode) return;
@@ -1964,7 +1966,11 @@ export function NodeDetailPage({
             />
           </div>
         ) : subTab === "clients" ? (
-          clientsHistoryMode ? (
+          <div className="page-stack">
+          <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0} theme={theme} hidden={pageHidden} />
+          <details open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
+            <summary>终端身份与策略明细</summary>
+          {showPolicies && (clientsHistoryMode ? (
             <div className="page-stack">
               {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
               {lanClientsHistory?.truncated && (
@@ -2034,7 +2040,9 @@ export function NodeDetailPage({
                 scroll={{ x: 1080 }}
               />
             </div>
-          )
+          ))}
+          </details>
+          </div>
         ) : subTab === "domains" ? (
           domainsHistoryMode ? (
             <div className="page-stack">

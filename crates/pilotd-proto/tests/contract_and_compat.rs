@@ -72,6 +72,7 @@ fn sample_telemetry_batch() -> TelemetryFrame {
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq: 42,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![
                     // Real zero CPU idle vs NO_DATA probe ratio

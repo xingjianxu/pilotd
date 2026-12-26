@@ -155,6 +155,7 @@ impl Collector for SlowCollector {
         std::thread::sleep(Duration::from_millis(self.sleep_ms));
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         Ok(CollectOutput {
+            peer_windows: Vec::new(),
             samples: Vec::new(),
             topologies: Vec::new(),
             state: ModuleState::Ok,

@@ -125,7 +125,8 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
     // t=1: laptop upload + guest isolated client + WAN observation (must be ignored!)
     {
         let mut q = queue.lock().unwrap();
-        q.push(LanClientObservation {
+        q.observations.push(LanClientObservation {
+            peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "br-lan".into(),
             ip: "10.202.1.10".into(),
@@ -135,7 +136,8 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             packets_delta: 4,
             fwmark: Some(0x1234),
         });
-        q.push(LanClientObservation {
+        q.observations.push(LanClientObservation {
+            peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "br-guest".into(),
             ip: "10.202.1.10".into(),
@@ -145,7 +147,8 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             packets_delta: 2,
             fwmark: None,
         });
-        q.push(LanClientObservation {
+        q.observations.push(LanClientObservation {
+            peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "wan0".into(),
             ip: "192.0.2.1".into(),
@@ -212,7 +215,8 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
     }];
     {
         let mut q = queue.lock().unwrap();
-        q.push(LanClientObservation {
+        q.observations.push(LanClientObservation {
+            peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_002_000,
             scope: "br-lan".into(),
             ip: "10.202.1.10".into(),
@@ -222,7 +226,8 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             packets_delta: 8,
             fwmark: None,
         });
-        q.push(LanClientObservation {
+        q.observations.push(LanClientObservation {
+            peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_002_000,
             scope: "br-lan".into(),
             ip: "fd00:202:1::abcd".into(),
@@ -296,4 +301,53 @@ fn unauthorized_dhcp_and_disabled_tc_never_read_files_or_fallback_to_conntrack()
     assert_eq!(out.state, ModuleState::Unauthorized);
     assert_eq!(out.coverage, CoverageState::Unavailable);
     assert!(out.samples.is_empty());
+}
+
+#[test]
+fn peer_pairs_merge_policies_and_directions_and_respect_local_policy() {
+    for allowed in [true, false] {
+        let queue = new_shared_lan_obs_queue();
+        let mut collector =
+            LanClientsCollector::new(5000, true, false, None, "lan".into(), queue.clone())
+                .with_peers(allowed);
+        let at = 1_750_000_001_000;
+        {
+            let mut q = queue.lock().unwrap();
+            q.windows.push(pilotd_proto::v1::LanPeerWindow {
+                scope: "lan".into(),
+                collected_at_ms: at,
+                duration_ms: 4782,
+                parts: 1,
+                ..Default::default()
+            });
+            for (mark, direction, bytes) in [
+                (1, TrafficDirection::Upload, 250),
+                (2, TrafficDirection::Upload, 500),
+                (3, TrafficDirection::Download, 1500),
+            ] {
+                q.observations.push(LanClientObservation {
+                    scope: "lan".into(),
+                    collected_at_ms: at,
+                    ip: "192.0.2.1".into(),
+                    peer: "198.51.100.1".into(),
+                    ip_version: 4,
+                    direction,
+                    bytes_delta: bytes,
+                    packets_delta: 1,
+                    fwmark: Some(mark),
+                });
+            }
+        }
+        let out = collector.collect(&cctx(at)).unwrap();
+        assert_eq!(out.samples.len(), 3);
+        assert_eq!(out.peer_windows.len(), usize::from(allowed));
+        if allowed {
+            let window = &out.peer_windows[0];
+            assert_eq!(window.duration_ms, 4782);
+            assert_eq!(window.rows.len(), 1);
+            let row = &window.rows[0];
+            assert_eq!((row.upload, row.download), (750, 1500));
+            assert_eq!(row.mac, "unknown");
+        }
+    }
 }

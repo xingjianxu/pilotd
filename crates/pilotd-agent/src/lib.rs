@@ -239,7 +239,8 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         cfg.policy.dhcp_lease_file.clone(),
         lan_scope,
         lan_obs_queue,
-    );
+    )
+    .with_peers(cfg.policy.allow_lan_peers);
     let domain_obs_available = cfg.policy.allow_ebpf_tc && !ebpf.tc_lan_ifaces.is_empty();
     let domain_attr_collector = DomainAttrCollector::new(
         cfg.node.node_id.clone(),

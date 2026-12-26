@@ -347,6 +347,27 @@ message MetricBatch {
   int64 created_at_ms = 1;
   repeated MetricSample samples = 2;
   repeated TopologySnapshot topologies = 3;
+  repeated LanPeerWindow peer_windows = 4;
+}
+
+// One LAN interface and TC measurement interval. Empty rows indicate observed idle time.
+message LanPeerWindow {
+  string scope = 1;
+  int64 collected_at_ms = 2;
+  uint64 duration_ms = 3;
+  bool partial = 4;
+  repeated LanPeerDelta rows = 5;
+  uint32 part = 6;
+  uint32 parts = 7;
+}
+
+message LanPeerDelta {
+  string ip = 1;
+  string mac = 2;
+  string hostname = 3;
+  string peer = 4;
+  uint64 upload = 5;
+  uint64 download = 6;
 }
 
 message Label {

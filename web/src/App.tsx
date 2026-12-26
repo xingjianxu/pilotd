@@ -220,6 +220,11 @@ export default function App() {
       if (detailSubTab === "clients" && !clientsHistoryMode) {
         requests.push({
           node_id: detailNodeId,
+          module_id: "ebpf_net",
+          interval_ms: 5000,
+          include_details: false,
+        }, {
+          node_id: detailNodeId,
           module_id: "lan_clients",
           interval_ms: 2000,
           include_details: false,

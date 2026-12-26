@@ -191,6 +191,7 @@ async fn monitoring_stream_binding_ack_and_cpu_detail_lifecycle() {
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 1,
                 batch: Some(MetricBatch {
+                    peer_windows: Vec::new(),
                     created_at_ms: now,
                     samples: vec![MetricSample {
                         collected_at_ms: now,

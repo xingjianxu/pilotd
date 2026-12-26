@@ -838,6 +838,7 @@ pub fn query_rtnetlink_neighbors(
             let iface = ifnames
                 .get(&(ndm.ndm_ifindex.max(0) as u32))
                 .cloned()
+                .or_else(|| super::ebpf::interface_name(ndm.ndm_ifindex.max(0) as u32))
                 .unwrap_or_default();
             let mut ip = Vec::new();
             let mut mac = Vec::new();

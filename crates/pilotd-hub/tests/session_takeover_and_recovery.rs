@@ -136,6 +136,7 @@ fn counter_frame(session_id: &[u8], seq: u64, ts_ms: i64, delta: u64) -> Telemet
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![MetricSample {
                     collected_at_ms: ts_ms,
@@ -163,6 +164,7 @@ fn gauge_frame(session_id: &[u8], seq: u64, ts_ms: i64, val: f64) -> TelemetryFr
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![MetricSample {
                     collected_at_ms: ts_ms,

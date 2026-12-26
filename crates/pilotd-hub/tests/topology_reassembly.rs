@@ -188,6 +188,7 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: 1_700_000_000_000,
                 samples: vec![],
                 topologies: vec![topo],

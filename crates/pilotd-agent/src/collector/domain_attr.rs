@@ -197,6 +197,7 @@ impl Collector for DomainAttrCollector {
         if !self.allow_domain_tracking {
             self.release_resources();
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
@@ -211,6 +212,7 @@ impl Collector for DomainAttrCollector {
         if !self.obs_point_available {
             self.release_resources();
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Unsupported,
@@ -224,6 +226,7 @@ impl Collector for DomainAttrCollector {
         }
         if !self.enabled {
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
@@ -418,6 +421,7 @@ impl Collector for DomainAttrCollector {
 
         let empty = samples.is_empty();
         Ok(CollectOutput {
+            peer_windows: Vec::new(),
             samples,
             topologies: Vec::new(),
             state: if !capture_ok || (!empty && coverage != CoverageState::Full) {

@@ -1229,6 +1229,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeProbesResponseDto::export_all_to(out_dir)?;
     TrafficSourceBucketDto::export_all_to(out_dir)?;
     NodeTrafficSummaryDto::export_all_to(out_dir)?;
+    LanPeersDto::export_all_to(out_dir)?;
     LanClientRankDto::export_all_to(out_dir)?;
     NodeLanClientsResponseDto::export_all_to(out_dir)?;
     LanClientHourlyRankDto::export_all_to(out_dir)?;
@@ -1286,4 +1287,42 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     }
     fs::write(out_dir.join("index.ts"), index)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+pub struct LanPeerRowDto {
+    pub scope: String,
+    pub ip: String,
+    pub mac: String,
+    pub hostname: String,
+    pub peer: String,
+    #[ts(type = "number")]
+    pub upload: u64,
+    #[ts(type = "number")]
+    pub download: u64,
+    pub up_bps: Option<f64>,
+    pub down_bps: Option<f64>,
+    #[ts(type = "number")]
+    pub merged: u64,
+    #[ts(type = "number")]
+    pub last_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct LanPeerPointDto {
+    #[ts(type = "number")]
+    pub ts: i64,
+    pub up_bps: Option<f64>,
+    pub down_bps: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, TS)]
+pub struct LanPeersDto {
+    pub rows: Vec<LanPeerRowDto>,
+    pub total: usize,
+    pub points: Vec<LanPeerPointDto>,
+    pub partial: bool,
+    #[ts(type = "number")]
+    pub last_ms: i64,
+    pub offline: bool,
 }

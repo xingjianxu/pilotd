@@ -105,6 +105,7 @@ fn make_frame(session_id: &[u8], seq: u64, samples: Vec<MetricSample>) -> Teleme
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: samples.first().map(|s| s.collected_at_ms).unwrap_or(0),
                 samples,
                 topologies: Vec::new(),
@@ -251,6 +252,9 @@ fn cross_hour_split_conservation_and_source_filtering() {
             vlan_tagged: false,
         })),
     };
+    let mut raw = s_lan_td.clone();
+    raw.labels = vec![lbl("iface", "br-lan")];
+    assert!(!aggregate_lan_client_sample(&mut map, "r1", &raw));
     assert!(aggregate_lan_client_sample(&mut map, "r1", &s_lan_td));
 
     // Verify exact cross-hour byte conservation for s_cross.
@@ -312,7 +316,7 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
 
     let sid = vec![7u8; 16];
     // Batch 1: DHCP identity A on 10.0.0.10 + gap marker + unknown identity + conntrack (must be ignored).
-    let f1 = make_frame(
+    let mut f1 = make_frame(
         &sid,
         1,
         vec![
@@ -382,6 +386,27 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
             },
         ],
     );
+    if let Some(TelBody::Batch(frame)) = &mut f1.body {
+        frame
+            .batch
+            .as_mut()
+            .unwrap()
+            .peer_windows
+            .push(pilotd_proto::v1::LanPeerWindow {
+                scope: "br-lan".into(),
+                collected_at_ms: base_now,
+                duration_ms: 5000,
+                parts: 1,
+                rows: vec![pilotd_proto::v1::LanPeerDelta {
+                    ip: "10.0.0.10".into(),
+                    peer: "192.0.2.1".into(),
+                    upload: 730,
+                    download: 120,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+    }
     let EnqueueOutcome::PendingCommit(rx1) = ingest.enqueue_frame("router-1", f1.clone()).unwrap()
     else {
         panic!("expected pending commit for seq 1");
@@ -510,6 +535,16 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
         })
         .unwrap();
     assert_eq!(sql_total, 3_900);
+    let observed: u64 = db
+        .with_read_conn(|c| {
+            c.query_row(
+                "SELECT SUM(up+down) FROM lan_peer_buckets WHERE step=60000",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(observed, 850, "replay must not add traffic twice");
 
     // REST check: 401 without session, 200 with session, and ZERO leases emitted.
     let sessions = SessionStore::new(3600);

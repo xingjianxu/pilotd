@@ -3,8 +3,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::v1::telemetry_frame::Body as TelBody;
 use pilotd_proto::v1::{
-    BufferStats, MetricBatch, MetricBatchFrame, MetricSample, SequenceGap, TelemetryFrame,
-    TopologySnapshot,
+    BufferStats, LanPeerWindow, MetricBatch, MetricBatchFrame, MetricSample, SequenceGap,
+    TelemetryFrame, TopologySnapshot,
 };
 use prost::Message;
 use tracing::warn;
@@ -151,6 +151,51 @@ impl BatchAggregator {
         ready
     }
 
+    // Split only between complete IP pairs. Keep coverage metadata on every part so
+    // a gap in the sequence can be distinguished from an observed idle interval.
+    pub fn push_peers(&mut self, windows: Vec<LanPeerWindow>) -> Vec<MetricBatch> {
+        if windows.is_empty() {
+            return vec![];
+        }
+        let mut ready: Vec<_> = self.seal_batch().into_iter().collect();
+        for mut window in windows {
+            let rows = std::mem::take(&mut window.rows);
+            let mut chunks = Vec::new();
+            let header = window.encoded_len() + BATCH_ENVELOPE_OVERHEAD + 24;
+            let mut len = header;
+            let mut chunk = Vec::new();
+            for row in rows {
+                let size = row.encoded_len() + 6;
+                if header + size > self.max_batch_bytes {
+                    window.partial = true;
+                    self.dropped_oversize_samples += 1;
+                    continue;
+                }
+                if len + size > self.max_batch_bytes {
+                    chunks.push(std::mem::take(&mut chunk));
+                    len = header;
+                }
+                chunk.push(row);
+                len += size;
+            }
+            chunks.push(chunk);
+            let parts = chunks.len() as u32;
+            for (part, rows) in chunks.into_iter().enumerate() {
+                ready.push(MetricBatch {
+                    created_at_ms: now_ms(),
+                    peer_windows: vec![LanPeerWindow {
+                        part: part as u32,
+                        parts,
+                        rows,
+                        ..window.clone()
+                    }],
+                    ..Default::default()
+                });
+            }
+        }
+        ready
+    }
+
     pub fn flush_if_due(&mut self, now: tokio::time::Instant) -> Option<MetricBatch> {
         if let Some(dl) = self.deadline() {
             if now >= dl {
@@ -171,6 +216,7 @@ impl BatchAggregator {
             return None;
         }
         let batch = MetricBatch {
+            peer_windows: Vec::new(),
             created_at_ms: now_ms(),
             samples: std::mem::take(&mut self.staged_samples),
             topologies: std::mem::take(&mut self.staged_topologies),
@@ -405,7 +451,12 @@ impl TelemetryRingBuffer {
             };
         }
 
-        let oldest_sample_at_ms = batch.samples.iter().map(|s| s.collected_at_ms).min();
+        let oldest_sample_at_ms = batch
+            .samples
+            .iter()
+            .map(|s| s.collected_at_ms)
+            .chain(batch.peer_windows.iter().map(|s| s.collected_at_ms))
+            .min();
         let mut evicted_count = 0u64;
         let mut evicted_in_flight = false;
 

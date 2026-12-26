@@ -21,6 +21,22 @@ pub enum ProtocolError {
     MissingMetadata(&'static str),
 }
 
+impl crate::v1::SystemLogFilter {
+    pub fn valid(&self) -> bool {
+        matches!(
+            self.category.as_str(),
+            "" | "alert" | "host" | "login" | "oom" | "service"
+        ) && self.max_priority.is_none_or(|p| p <= 7)
+    }
+
+    pub fn accepts(&self, category: &str, priority: u32) -> bool {
+        (self.category.is_empty()
+            || self.category == category
+            || (self.category == "alert" && priority <= 4))
+            && priority <= self.max_priority.unwrap_or(7)
+    }
+}
+
 /// Accept only a complete system service name, with optional escaped bytes.
 /// Uninstantiated templates are for listing only.
 pub fn valid_systemd_service_name(name: &str, allow_template: bool) -> bool {

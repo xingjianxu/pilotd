@@ -3,9 +3,10 @@ import type { WsClientMessage, WsServerMessage } from "../generated";
 export type WsConnectionState = "connecting" | "connected" | "reconnecting" | "closed";
 export type SubscribeMessage = Extract<WsClientMessage, { type: "subscribe" }>;
 type JournalRequest = Extract<WsClientMessage, { type: "journal_follow" }>;
-type JournalMessage = Extract<WsServerMessage, { type: "journal" }>;
+type SystemJournalRequest = Extract<WsClientMessage, { type: "system_journal_follow" }>;
+type JournalMessage = Extract<WsServerMessage, { type: "journal" | "system_journal" }>;
 export type FollowJournal = (
-  request: Omit<JournalRequest, "type">,
+  request: Omit<JournalRequest, "type"> | Omit<SystemJournalRequest, "type" | "subscription_id">,
   onMessage: (message: JournalMessage) => void,
 ) => (() => void) | null;
 
@@ -29,6 +30,7 @@ export class PilotdWsClient {
   private retryMs = 500;
   private timer: number | null = null;
   private lastSub: SubscribeMessage = DEFAULT_SUBSCRIBE_MSG;
+  private nextJournalId = 0;
   private journalListener: ((message: JournalMessage) => void) | null = null;
 
   constructor(handlers: Handlers) {
@@ -54,11 +56,16 @@ export class PilotdWsClient {
   followJournal: FollowJournal = (request, onMessage) => {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return null;
+    const follow: JournalRequest | SystemJournalRequest = "unit" in request
+      ? { type: "journal_follow", ...request }
+      : { type: "system_journal_follow", subscription_id: ++this.nextJournalId, ...request };
     const listen = (message: JournalMessage) => {
-      if (message.node_id === request.node_id && message.unit === request.unit) onMessage(message);
+      if (message.node_id !== request.node_id) return;
+      if (follow.type === "journal_follow" && message.type === "journal" && message.unit === follow.unit) onMessage(message);
+      if (follow.type === "system_journal_follow" && message.type === "system_journal"
+          && message.subscription_id === follow.subscription_id) onMessage(message);
     };
     this.journalListener = listen;
-    const follow: JournalRequest = { type: "journal_follow", ...request };
     ws.send(JSON.stringify(follow));
     return () => {
       if (this.journalListener !== listen) return;
@@ -121,7 +128,7 @@ export class PilotdWsClient {
       if (this.ws !== ws || typeof ev.data !== "string") return;
       try {
         const parsed = JSON.parse(ev.data) as WsServerMessage;
-        if (parsed.type === "journal") {
+        if (parsed.type === "journal" || parsed.type === "system_journal") {
           this.journalListener?.(parsed);
         } else {
           this.handlers.onMessage(parsed);

@@ -192,6 +192,11 @@ body {
   min-height: 0;
 }
 
+.system-logs .journal-entries {
+  flex: none;
+  height: clamp(280px, 55vh, 760px);
+}
+
 .journal-entries {
   flex: 1;
   min-height: 0;

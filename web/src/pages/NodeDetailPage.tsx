@@ -59,12 +59,13 @@ import {
 } from "../stores/overviewStore";
 import { DhcpLeases } from "./DhcpLeases";
 import { DiskUsage } from "./DiskUsage";
+import { SystemLogs } from "../components/SystemdJournal";
 import { SystemdServices } from "./SystemdServices";
 
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "dhcp" | "disks";
+export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -1838,6 +1839,13 @@ export function NodeDetailPage({
             >
               系统服务
             </Button>
+            <Button
+              size="small"
+              aria-pressed={subTab === "systemLogs"}
+              onClick={() => onSubTabChange("systemLogs")}
+            >
+              系统日志
+            </Button>
           </div>
           {subTab === "flows" && (
             <div className="topbar-group">
@@ -2209,6 +2217,15 @@ export function NodeDetailPage({
           <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
         ) : subTab === "disks" ? (
           <DiskUsage key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
+        ) : subTab === "systemLogs" ? (
+          <SystemLogs
+            key={nodeId}
+            nodeId={nodeId}
+            online={node?.online === true}
+            pageHidden={pageHidden}
+            wsState={wsState}
+            followJournal={followJournal}
+          />
         ) : subTab === "systemd" ? (
           <SystemdServices
             key={nodeId}

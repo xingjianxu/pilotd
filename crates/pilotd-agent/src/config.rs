@@ -225,6 +225,7 @@ pub struct SystemdConfig {
     pub exclude: Vec<String>,
     pub control_allowlist: Vec<String>,
     pub log_allowlist: Vec<String>,
+    pub system_logs_enabled: bool,
 }
 
 impl Default for SystemdConfig {
@@ -233,6 +234,7 @@ impl Default for SystemdConfig {
             exclude: Vec::new(),
             control_allowlist: vec!["*.service".into()],
             log_allowlist: vec!["*.service".into()],
+            system_logs_enabled: true,
         }
     }
 }

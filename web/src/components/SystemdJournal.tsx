@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, Button, Drawer } from "@bixlab/mtone";
-import { fetchSystemdLogs, systemdErrorLabel } from "../api/client";
+import { Alert, Button, Drawer, Input, Tag } from "@bixlab/mtone";
+import { fetchSystemdLogs, fetchSystemLogs, systemdErrorLabel, type SystemLogFilter } from "../api/client";
 import type { FollowJournal, WsConnectionState } from "../api/ws";
 import type { JournalEntryDto } from "../generated";
 
@@ -19,18 +19,18 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
 
 type JournalPage = {
   entries: JournalEntryDto[];
+  olderCursor?: string;
+  newestCursor?: string;
   hasOlder: boolean;
   containsNewest: boolean;
 };
 
-type Props = {
+type CommonProps = {
   nodeId: string;
-  unit: string;
   online: boolean;
   pageHidden: boolean;
   wsState: WsConnectionState;
   followJournal: FollowJournal;
-  onClose: () => void;
 };
 
 function joinEntries(first: JournalEntryDto[], next: JournalEntryDto[]) {
@@ -47,7 +47,78 @@ function formatTimestamp(timestampMs: number) {
   return Number.isFinite(time.getTime()) ? timeFormat.format(time) : "时间未知";
 }
 
-export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, followJournal, onClose }: Props) {
+const CATEGORIES: Record<string, string> = {
+  alert: "系统告警", host: "主机启停", login: "登录认证", oom: "内存异常", service: "服务变更",
+};
+
+export function SystemdJournal({ unit, onClose, ...props }: CommonProps & { unit: string; onClose: () => void }) {
+  return (
+    <Drawer
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          onClose();
+        }
+      }}
+      title="服务日志"
+      description={<span className="systemd-wrap">节点 {props.nodeId} · {unit}</span>}
+      placement="right"
+      size="lg"
+      closeButton={{ label: "关闭服务日志" }}
+      styles={{ body: { display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden" } }}
+    >
+      <JournalView {...props} unit={unit} />
+    </Drawer>
+  );
+}
+
+export function SystemLogs(props: CommonProps) {
+  const [filter, setFilter] = useState<SystemLogFilter>({ category: "", max_priority: null });
+  const [search, setSearch] = useState("");
+  return (
+    <section className="systemd-stack system-logs" aria-label="节点系统日志">
+      <div className="topbar">
+        <div className="topbar-group">
+          <select
+            aria-label="筛选事件分类"
+            className="detail-select"
+            value={filter.category}
+            onChange={(event) => setFilter({ ...filter, category: event.target.value })}
+          >
+            <option value="">全部精选事件</option>
+            {Object.entries(CATEGORIES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+          <select
+            aria-label="筛选日志级别"
+            className="detail-select"
+            value={filter.max_priority ?? ""}
+            onChange={(event) => setFilter({ ...filter, max_priority: event.target.value ? Number(event.target.value) : null })}
+          >
+            <option value="">全部级别</option>
+            {LEVELS.slice(0, 7).map((name, index) => (
+              <option key={index} value={index}>{name}{index > 0 ? "及以上" : ""}</option>
+            ))}
+          </select>
+          <Input
+            aria-label="搜索已加载日志"
+            placeholder="搜索已加载的来源或正文"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <span className="muted">警告及以上，以及主机启停、登录、内存异常和服务变更</span>
+      </div>
+      <JournalView key={`${filter.category}:${filter.max_priority}`} {...props} filter={filter} search={search} />
+    </section>
+  );
+}
+
+type ViewProps = CommonProps & (
+  | { unit: string; filter?: never; search?: never }
+  | { unit?: never; filter: SystemLogFilter; search: string }
+);
+
+function JournalView({ nodeId, unit, online, pageHidden, wsState, followJournal, filter, search }: ViewProps) {
   const [page, setPage] = useState<JournalPage>({ entries: [], hasOlder: false, containsNewest: true });
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -72,12 +143,16 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchSystemdLogs(nodeId, unit, before, request.signal);
+      const result = filter
+        ? await fetchSystemLogs(nodeId, filter, before, request.signal)
+        : await fetchSystemdLogs(nodeId, unit, before, request.signal);
       if (request.signal.aborted) return;
       nextScroll.current = before ? "top" : "bottom";
       setPage((previous) => {
         if (!before) {
           return {
+            olderCursor: result.scan_cursor,
+            newestCursor: result.newest_cursor,
             entries: result.entries.slice(-MAX_ENTRIES),
             hasOlder: result.has_more || result.entries.length > MAX_ENTRIES,
             containsNewest: true,
@@ -85,6 +160,8 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
         }
         const entries = joinEntries(result.entries, previous.entries);
         return {
+          olderCursor: result.scan_cursor,
+          newestCursor: previous.newestCursor,
           entries: entries.slice(0, MAX_ENTRIES),
           hasOlder: result.has_more,
           containsNewest: previous.containsNewest && entries.length <= MAX_ENTRIES,
@@ -99,17 +176,18 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
         setLoading(false);
       }
     }
-  }, [nodeId, unit, pause]);
+  }, [nodeId, unit, filter, pause]);
 
   useEffect(() => {
-    void load();
+    if (online && !pageHidden && !loaded) void load();
+    if (!online || pageHidden) setLoading(false);
     return () => {
       logRequest.current?.abort();
       logRequest.current = null;
       unsubscribe.current?.();
       unsubscribe.current = null;
     };
-  }, [load]);
+  }, [load, online, pageHidden, loaded]);
 
   useEffect(() => {
     if (!online || pageHidden || wsState !== "connected") pause();
@@ -125,8 +203,9 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
   function startFollowing() {
     if (unsubscribe.current || !page.containsNewest || !online || document.hidden) return;
     setError(null);
+    const cursor = page.newestCursor || page.entries.at(-1)?.cursor || "";
     const cancel = followJournal(
-      { node_id: nodeId, unit, cursor: page.entries.at(-1)?.cursor ?? "" },
+      filter ? { node_id: nodeId, ...filter, cursor } : { node_id: nodeId, unit, cursor },
       (message) => {
         if (document.hidden) {
           pause();
@@ -143,6 +222,8 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
         setPage((previous) => {
           const entries = joinEntries(previous.entries, message.entries);
           return {
+            olderCursor: entries.length > MAX_ENTRIES ? undefined : previous.olderCursor,
+            newestCursor: message.entries.at(-1)?.cursor,
             entries: entries.slice(-MAX_ENTRIES),
             hasOlder: previous.hasOlder || entries.length > MAX_ENTRIES,
             containsNewest: true,
@@ -158,80 +239,78 @@ export function SystemdJournal({ nodeId, unit, online, pageHidden, wsState, foll
     setFollowState("following");
   }
 
-  const oldest = page.entries[0]?.cursor;
+  const oldest = page.olderCursor || page.entries[0]?.cursor;
+  const keyword = search?.trim().toLowerCase();
+  const visible = keyword
+    ? page.entries.filter((entry) => entry.message.toLowerCase().includes(keyword) || entry.source.toLowerCase().includes(keyword))
+    : page.entries;
   const canRead = online && !pageHidden && !loading;
 
   return (
-    <Drawer
-      open
-      onOpenChange={(open) => {
-        if (!open) {
-          pause();
-          onClose();
-        }
-      }}
-      title="服务日志"
-      description={<span className="systemd-wrap">节点 {nodeId} · {unit}</span>}
-      placement="right"
-      size="lg"
-      closeButton={{ label: "关闭服务日志" }}
-      styles={{ body: { display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden" } }}
-    >
-      <div className="journal-view">
-        <div className="form-row">
+    <div className="journal-view">
+      <div className="form-row">
+        <Button
+          size="small"
+          disabled={!canRead || !page.hasOlder || !oldest}
+          onClick={() => void load(oldest)}
+        >
+          加载更早日志
+        </Button>
+        <Button size="small" disabled={!canRead} onClick={() => void load()}>
+          查看最新
+        </Button>
+        {followState === "following" ? (
+          <Button size="small" onClick={pause}>暂停跟随</Button>
+        ) : (
           <Button
             size="small"
-            disabled={!canRead || !page.hasOlder || !oldest}
-            onClick={() => void load(oldest)}
+            disabled={!canRead || !loaded || !page.containsNewest || wsState !== "connected"}
+            onClick={startFollowing}
           >
-            加载更早日志
+            {followState === "paused" ? "恢复跟随" : "实时跟随"}
           </Button>
-          <Button size="small" disabled={!canRead} onClick={() => void load()}>
-            查看最新
-          </Button>
-          {followState === "following" ? (
-            <Button size="small" onClick={pause}>暂停跟随</Button>
-          ) : (
-            <Button
-              size="small"
-              disabled={!canRead || !loaded || !page.containsNewest || wsState !== "connected"}
-              onClick={startFollowing}
-            >
-              {followState === "paused" ? "恢复跟随" : "实时跟随"}
-            </Button>
-          )}
-          <Button
-            size="small"
-            disabled={!page.entries.length}
-            onClick={() => {
-              if (scrollBox.current) scrollBox.current.scrollTop = scrollBox.current.scrollHeight;
-            }}
-          >
-            滚动到底部
-          </Button>
-        </div>
-        <div className="topbar-group muted tabular" role="status">
-          <span>{loading ? "读取日志中…" : `当前 ${page.entries.length} 条`}</span>
-          {followState === "following" && <span>正在实时跟随</span>}
-          {followState === "paused" && <span>跟随已暂停</span>}
-          {!page.containsNewest && <span>正在查看较早的日志</span>}
-          {!online && <span>节点离线</span>}
-          {online && wsState !== "connected" && <span>实时连接未就绪</span>}
-        </div>
-        {error && <Alert tone="warning" title={error} />}
-        <div ref={scrollBox} className="journal-entries" role="region" aria-label="服务日志记录" tabIndex={0}>
-          {loaded && !loading && !page.entries.length && <p className="journal-empty muted">暂无服务日志。</p>}
-          {page.entries.map((entry) => (
-            <div className="journal-entry" key={entry.cursor}>
-              <div className="journal-entry-meta muted tabular">
-                <span>{formatTimestamp(entry.timestamp_ms)}</span>
-                <span>{LEVELS[entry.priority] ?? "未知级别"}</span>
-              </div>
-              <div className="journal-message">{entry.message}</div>
-            </div>
-          ))}
-        </div>
+        )}
+        <Button
+          size="small"
+          disabled={!page.entries.length}
+          onClick={() => {
+            if (scrollBox.current) scrollBox.current.scrollTop = scrollBox.current.scrollHeight;
+          }}
+        >
+          滚动到底部
+        </Button>
       </div>
-    </Drawer>
+      <div className="topbar-group muted tabular" role="status">
+        <span>{loading ? "读取日志中…" : `当前 ${page.entries.length} 条`}</span>
+        {keyword && <span>匹配 {visible.length} 条</span>}
+        {followState === "following" && <span>正在实时跟随</span>}
+        {followState === "paused" && <span>跟随已暂停</span>}
+        {!page.containsNewest && <span>正在查看较早的日志</span>}
+        {!online && <span>节点离线</span>}
+        {online && wsState !== "connected" && <span>实时连接未就绪</span>}
+      </div>
+      {error && <Alert tone="warning" title={error} />}
+      <div ref={scrollBox} className="journal-entries" role="region" aria-label={filter ? "系统日志记录" : "服务日志记录"} tabIndex={0}>
+        {loaded && !loading && !visible.length && (
+          <p className="journal-empty muted">
+            {keyword ? "已加载的日志中没有匹配项。" : filter
+              ? page.hasOlder ? "本页没有匹配项，可继续加载更早日志。" : "暂无符合条件的系统日志。"
+              : "暂无服务日志。"}
+          </p>
+        )}
+        {visible.map((entry) => (
+          <div className="journal-entry" key={entry.cursor}>
+            <div className="journal-entry-meta muted tabular">
+              <span>{formatTimestamp(entry.timestamp_ms)}</span>
+              {filter && <span className="systemd-wrap">{CATEGORIES[entry.category]} · {entry.source}</span>}
+              <Tag tone={entry.priority <= 3 ? "error" : entry.priority === 4 ? "warning" : undefined}>
+                {LEVELS[entry.priority] ?? "未知级别"}
+              </Tag>
+            </div>
+            <div className="journal-message">{entry.message}</div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

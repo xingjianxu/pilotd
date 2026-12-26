@@ -220,6 +220,10 @@ pub fn build_router(state: WebState) -> Router {
             "/api/v1/nodes/{node_id}/systemd/logs",
             get(systemd::query_logs),
         )
+        .route(
+            "/api/v1/nodes/{node_id}/systemd/system-logs",
+            get(systemd::query_system_logs),
+        )
         .route("/api/v1/ws", get(ws_upgrade))
         .route("/", get(serve_index))
         .fallback(serve_static)
@@ -1901,12 +1905,22 @@ async fn handle_ws(
                                     }
                                 }
                             }
-                            Ok(WsClientMessage::JournalFollow { node_id, unit, cursor }) => {
+                            Ok(request @ (WsClientMessage::SystemJournalFollow { .. } | WsClientMessage::JournalFollow { .. })) => {
+                                let (node_id, target, cursor) = match request {
+                                    WsClientMessage::SystemJournalFollow { node_id, subscription_id, cursor, category, max_priority } => {
+                                        let filter = pilotd_proto::v1::SystemLogFilter { category, max_priority };
+                                        (node_id, systemd::JournalTarget::System { subscription_id, filter }, cursor)
+                                    }
+                                    WsClientMessage::JournalFollow { node_id, unit, cursor } => {
+                                        (node_id, systemd::JournalTarget::Unit(unit), cursor)
+                                    }
+                                    _ => unreachable!(),
+                                };
                                 journal = None;
-                                match JournalFollow::start(&state, &node_id, &unit, cursor) {
+                                match JournalFollow::start(&state, &node_id, &target, cursor) {
                                     Ok(follow) => journal = Some(follow),
                                     Err(error) => {
-                                        let frame = journal_error(&node_id, &unit, error);
+                                        let frame = journal_error(&node_id, &target, error);
                                         if !buf.enqueue_p1(frame, &state.realtime) {
                                             state.realtime.record_slow_client_disconnect();
                                             break;

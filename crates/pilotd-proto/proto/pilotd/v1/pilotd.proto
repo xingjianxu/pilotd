@@ -187,6 +187,7 @@ message HelloReq {
   bool supports_systemd = 15;
   bool supports_dhcp = 16;
   bool supports_disk = 17;
+  bool supports_system_logs = 18;
 }
 
 message HelloAck {
@@ -200,6 +201,7 @@ message HelloAck {
   bool supports_systemd = 8;
   bool supports_dhcp = 9;
   bool supports_disk = 10;
+  bool supports_system_logs = 11;
 }
 
 message ErrorNotice {
@@ -504,6 +506,13 @@ enum SystemdOperation {
   SYSTEMD_OPERATION_LOGS = 4;
   SYSTEMD_OPERATION_FOLLOW = 5;
   SYSTEMD_OPERATION_CANCEL = 6;
+  SYSTEMD_OPERATION_SYSTEM_LOGS = 7;
+  SYSTEMD_OPERATION_SYSTEM_FOLLOW = 8;
+}
+
+message SystemLogFilter {
+  string category = 1; // empty (all), alert, host, login, oom, service
+  optional uint32 max_priority = 2;
 }
 
 message SystemdRequest {
@@ -512,6 +521,7 @@ message SystemdRequest {
   string unit = 3;
   // Exclusive journal boundary. Empty requests the newest page.
   string cursor = 4;
+  SystemLogFilter system_filter = 5;
 }
 
 message SystemdResponse {
@@ -520,6 +530,9 @@ message SystemdResponse {
   repeated SystemdService services = 3;
   repeated JournalEntry entries = 4;
   bool has_more = 5;
+  // System journal scan boundaries can advance past filtered entries.
+  string scan_cursor = 6;
+  string newest_cursor = 7;
 }
 
 message SystemdService {
@@ -537,6 +550,8 @@ message JournalEntry {
   int64 timestamp_ms = 2;
   uint32 priority = 3;
   string message = 4;
+  string source = 5;
+  string category = 6;
 }
 
 // On-demand IPv4 lease snapshot. No paths, configuration or actions on the wire.

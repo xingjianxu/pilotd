@@ -238,6 +238,24 @@ export function fetchSystemdLogs(
   );
 }
 
+export type SystemLogFilter = { category: string; max_priority: number | null };
+
+export function fetchSystemLogs(
+  nodeId: string,
+  filter: SystemLogFilter,
+  cursor: string | undefined,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams();
+  if (filter.category) params.set("category", filter.category);
+  if (filter.max_priority !== null) params.set("max_priority", String(filter.max_priority));
+  if (cursor) params.set("cursor", cursor);
+  return requestJson<SystemdLogsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/systemd/system-logs?${params}`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
 export function systemdErrorLabel(error: unknown): string {
   if (error instanceof ApiError && error.status === 401) return "会话已失效，请重新登录。";
   const code = error instanceof ApiError ? error.message : error;
@@ -245,7 +263,7 @@ export function systemdErrorLabel(error: unknown): string {
     case "denied":
       return "Agent 本机未授权此操作。";
     case "invalid":
-      return "服务名称或日志游标无效。";
+      return "服务名称、筛选条件或日志游标无效。";
     case "unsupported":
       return "该节点不支持此功能，或 systemd 与 journald 不可用。";
     case "permission_denied":

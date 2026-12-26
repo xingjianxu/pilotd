@@ -147,3 +147,58 @@ log_allowlist = ["*.service"]"#,
     assert!(!cfg.systemd.can_log("api-test.service"));
     assert!(cfg.systemd.can_log("api-1.service"));
 }
+
+#[test]
+fn system_journal_requires_valid_request_and_local_permission() {
+    use pilotd_proto::v1::SystemLogFilter;
+    let cfg = config("");
+    assert!(cfg.systemd.system_logs_enabled);
+    for op in [Op::SystemLogs, Op::SystemFollow] {
+        let request = SystemdRequest {
+            request_id: 1,
+            operation: op.into(),
+            system_filter: Some(SystemLogFilter::default()),
+            ..Default::default()
+        };
+        for policy in ["system_logs_enabled=false", "log_allowlist=[]"] {
+            let disabled = config(&format!("[systemd]\n{policy}"));
+            let reply = execute(&disabled, &request);
+            assert_eq!(reply.error, "denied");
+            assert!(reply.entries.is_empty());
+        }
+        for invalid in [
+            SystemdRequest {
+                unit: "x.service".into(),
+                ..request.clone()
+            },
+            SystemdRequest {
+                cursor: "bad cursor".into(),
+                ..request.clone()
+            },
+            SystemdRequest {
+                system_filter: None,
+                ..request.clone()
+            },
+            SystemdRequest {
+                system_filter: Some(SystemLogFilter {
+                    category: "all".into(),
+                    max_priority: None,
+                }),
+                ..request.clone()
+            },
+            SystemdRequest {
+                system_filter: Some(SystemLogFilter {
+                    category: "".into(),
+                    max_priority: Some(8),
+                }),
+                ..request.clone()
+            },
+            SystemdRequest {
+                operation: Op::List.into(),
+                ..request.clone()
+            },
+        ] {
+            assert_eq!(execute(&cfg, &invalid).error, "invalid");
+        }
+    }
+}

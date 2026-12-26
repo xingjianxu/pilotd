@@ -56,6 +56,7 @@ fn sample_hello() -> HelloReq {
         arch: "x86_64".into(),
         supports_systemd: false,
         supports_dhcp: false,
+        supports_system_logs: false,
         supports_disk: false,
     }
 }

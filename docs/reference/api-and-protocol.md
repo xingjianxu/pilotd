@@ -37,7 +37,7 @@ service PilotdService {
 
 双方协商 `supports_dhcp` 后，Agent 在当前连接上开启 `DhcpStream`。Hub 按节点最多同时查询一次，全局最多 16 次，每次超时 8 秒。旧版本不协商此能力，其他监控流照常运行。
 
-仅当 `HelloReq` 与 `HelloAck` 均设置 `supports_systemd` 时开启服务流，沿用当前节点、Token 及 `x-conn-id` 校验。操作限定为 List、Start、Stop、Logs、Follow 和 Cancel。按请求 ID 关联响应，连接切换即丢弃旧请求，严禁补传。Logs 返回游标之前的记录，Follow 返回之后的记录，均不含游标本身。空游标读取最新一页。每页按时间升序，最多 200 条，内容受 256 KiB 预算限制。
+仅当 `HelloReq` 与 `HelloAck` 均设置 `supports_systemd` 时开启服务流，沿用当前节点、Token 及 `x-conn-id` 校验。基础操作为 List、Start、Stop、Logs、Follow 和 Cancel。双方协商 `supports_system_logs` 后增加 SystemLogs 和 SystemFollow，使用 `system_filter` 并保持 `unit` 为空。按请求 ID 关联响应，连接切换即丢弃旧请求，严禁补传。Logs 返回游标之前的记录，Follow 返回之后的记录，均不含游标本身。空游标读取最新一页。每页按时间升序，最多 200 条，内容受 256 KiB 预算限制。
 
 编码约定：IPv4/IPv6/MAC/WireGuard 公钥采用紧凑原始 `bytes`（4/16/6/32 字节）；丢包率使用百万分比整数 `loss_ppm`；温度使用毫摄氏度 `temp_millicelsius`；真实零值设置 `DATA_QUALITY_OK` 与显式零值，无数据设置 `DATA_QUALITY_NO_DATA` 且省略数值字段。
 
@@ -65,6 +65,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
+| `GET /api/v1/nodes/{node_id}/systemd/system-logs` | 会话 | 可选 `category`、`max_priority`、`cursor`，只读精选系统日志，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/logs` | 会话 | 必填 `unit`，可选 `cursor`，返回 `entries` 和 `has_more`，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |
 | `GET /api/v1/nodes/{node_id}/history` | 会话 | 参数：`metric_ids`（逗号分隔，最多 `16` 个）、`labels_json`、`start_ms`、`end_ms`（跨度上限 `366` 天）、`max_points`（默认 `300`，上限 `2000`） |
@@ -82,6 +83,12 @@ service PilotdService {
 | `POST /api/v1/tokens/{token_id}/rotate` | 会话 + CSRF | 轮换 Token 并支持短期宽限期共存 |
 | `POST /api/v1/tokens/{token_id}/revoke` | 会话 + CSRF | 吊销 Token 并关闭关联的存量 gRPC 流 |
 | `DELETE /api/v1/tokens/{token_id}` | 会话 + CSRF | 同 `revoke` 吊销语义 |
+
+### 系统日志
+
+`category` 为空时返回全部精选事件，也可使用 `alert`（全部警告及以上）、`host`、`login`、`oom` 或 `service`。`max_priority` 限制级别数值上限（0–7）。每条记录包含 `cursor`、`timestamp_ms`、`priority`、`source`、`category` 和最多 4 KiB 的 `message`。
+
+每次最多检查 4096 条候选记录。返回 `entries` 和 `has_more`。向前翻页传入上一页的 `scan_cursor`，即使空页也能前进。跟随从最新一页的 `newest_cursor` 开始。切换条件应清空游标。过期返回 HTTP 410，旧 Agent 返回 501，本机关闭或权限不足返回 403。
 
 ### 磁盘快照
 
@@ -120,7 +127,7 @@ service PilotdService {
 }
 ```
 
-服务日志独立使用 `{"type":"journal_follow","node_id":"router-main","unit":"nginx.service","cursor":""}` 跟随，每条连接最多跟随一个服务。发送 `{"type":"journal_cancel"}` 取消。游标失效时重新查询。
+服务日志独立使用 `{"type":"journal_follow","node_id":"router-main","unit":"nginx.service","cursor":""}` 跟随，系统日志使用 `{"type":"system_journal_follow","node_id":"router-main","subscription_id":1,"category":"","max_priority":null,"cursor":""}`。每次跟随使用新的无符号 32 位订阅编号。每条连接同时跟随一个日志目标，后者替换前者。发送 `{"type":"journal_cancel"}` 取消。游标失效时重新查询。
 
 也支持心跳消息：`{ "type": "ping", "id": "req-1" }`。
 
@@ -134,6 +141,7 @@ service PilotdService {
 | `flow_cleared` | `node_id`，最后一个订阅释放或授权撤销时清空前端明细视图 |
 | `topology` | `topology`（`NodeTopologyDto`），最新拓扑快照 |
 | `lease_status` | `node_id`、`leases`（`ActiveLeaseDto[]`），当前生效的提频租约 |
+| `system_journal` | `node_id`、`subscription_id`、`entries` 和 `error`，仅发送给请求方 |
 | `journal` | `node_id`、`unit`、`entries` 和 `error`，仅发送给请求方 |
 | `pong` | `id`、`server_time_ms`，心跳应答 |
 | `error` | `message`，订阅参数或权限错误提示 |

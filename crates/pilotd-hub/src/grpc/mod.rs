@@ -453,6 +453,8 @@ impl PilotdService for PilotdGrpcService {
                                 resync_required,
                                 supports_systemd: hello.supports_systemd,
                                 supports_dhcp: hello.supports_dhcp,
+                                supports_system_logs: hello.supports_systemd
+                                    && hello.supports_system_logs,
                                 supports_disk: hello.supports_disk,
                             })),
                         };

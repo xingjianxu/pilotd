@@ -535,6 +535,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 session_id: vec![0xAA; 16],
                 supports_systemd: true,
                 supports_dhcp: true,
+                supports_system_logs: true,
                 supports_disk: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
@@ -545,7 +546,9 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let mut a_ctrl_in = client_a.open_control_stream(a_ctrl_rx).await.unwrap();
     let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
         Some(HubCtrlBody::HelloAck(a)) => {
-            assert!(a.supports_systemd && a.supports_dhcp && a.supports_disk);
+            assert!(
+                a.supports_systemd && a.supports_system_logs && a.supports_dhcp && a.supports_disk
+            );
             a.conn_id
         }
         other => panic!("expected HelloAck, got {other:?}"),
@@ -776,6 +779,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 message: "journal-test-marker".into(),
                 priority: 6,
                 timestamp_ms: 123456,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -789,6 +793,53 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let page: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(page["entries"][0]["message"], "journal-test-marker");
     assert_eq!(page["entries"][0]["timestamp_ms"], 123456);
+
+    let system_url = format!("{path}/system-logs");
+    for suffix in ["?category=unknown", "?max_priority=8", "?unit=test.service"] {
+        let (status, ..) = https_h1_request(
+            port,
+            &ca_pem,
+            "GET",
+            &format!("{system_url}{suffix}"),
+            cookie(),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, ..) = https_h1_request(port, &ca_pem, "GET", &system_url, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let filtered = format!("{system_url}?category=login&max_priority=6&cursor=boundary");
+    let agent = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), services_in.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.operation(), SystemdOperation::SystemLogs);
+        assert!(req.unit.is_empty());
+        assert_eq!(req.cursor, "boundary");
+        let filter = req.system_filter.unwrap();
+        assert_eq!(filter.category, "login");
+        assert_eq!(filter.max_priority, Some(6));
+        services_tx
+            .send(SystemdResponse {
+                request_id: req.request_id,
+                scan_cursor: "earlier".into(),
+                has_more: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let read = https_h1_request(port, &ca_pem, "GET", &filtered, cookie(), None);
+    let ((), (status, headers, body, _)) = tokio::join!(agent, read);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["scan_cursor"], "earlier");
+    assert_eq!(page["has_more"], true);
+    assert_eq!(page["entries"], json!([]));
 
     // 7. Rotate node-a token: both old and new tokens authenticate during grace window.
     let (st_rot, _, rot_body, _) = https_h1_request(

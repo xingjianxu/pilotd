@@ -39,37 +39,41 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `http2_keepalive_secs` | u64 | `20` | HTTP/2 保活探测间隔（秒） |
 | `http2_keepalive_timeout_secs` | u64 | `45` | HTTP/2 保活超时（秒） |
 
-## `[policy]`（本地最小权限策略）
+## `[policy]`（本机授权）
 
-Hub 无法扩大 `[policy]` 定义的任何授权范围：
+监测开关默认允许，省略配置节、保留空节或仅配置部分字段均适用。`[node]` 和 `[hub]` 仍为必填。Hub 不能覆盖本机限制。
+
+**升级前请核对现有配置和 `.pacnew`。** 旧模板写入的 `false` 仍会禁用相应监测。删除该行或改为 `true`，检查配置并重启 Agent 即可恢复默认值。请限制 Hub 登录来源。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `allow_ebpf_tc` | bool | `false` | 允许 eBPF TC 流量计量与 `lan_clients` 归属 |
-| `allow_ebpf_cgroup` | bool | `false` | 允许 `cgroup_skb` 本机服务流量计量 |
-| `allow_conntrack_details` | bool | `false` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
-| `allow_domain_tracking` | bool | `false` | 允许单独授权的 DNS/TLS SNI 域名归属估算 |
-| `allow_users_query` | bool | `false` | 在可信管理网络中按需开启[用户与登录](../guide/web-console.md#用户与登录)，修改后重启 Agent。读取 journal 还受系统日志开关、白名单和排除规则限制 |
+| `allow_ebpf_tc` | bool | `true` | 允许 eBPF TC 流量计量与 `lan_clients` 归属 |
+| `allow_ebpf_cgroup` | bool | `true` | 允许 `cgroup_skb` 本机服务流量计量 |
+| `allow_conntrack_details` | bool | `true` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
+| `allow_domain_tracking` | bool | `true` | 允许 DNS/TLS SNI 域名归属估算 |
+| `allow_users_query` | bool | `true` | 在可信管理网络中按需查看[用户与登录](../guide/web-console.md#用户与登录)，修改后重启 Agent。读取 journal 还受系统日志开关、白名单和排除规则限制 |
 | `allow_shell` | bool | `true` | 允许接通[本机 Zellij 服务](../guide/shell.md)，Agent 连接 Hub 时检查套接字，显式设为 `false` 可禁用 |
 | `shell_socket` | 绝对路径 | `/run/pilotd-shell.sock` | 仅对接本机受限的 pilotd-shell Unix 套接字 |
 | `terminal_ssh_port` | 1–65535 | 未设置，关闭 | 仅允许对接本机回环 SSH 服务，需配合 [Hub 指纹与账号设置](../guide/remote-terminal.md) |
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
-| `allow_dhcp_leases` | bool | `false` | 允许读取本地 DHCP 租约文件关联终端主机名 |
-| `allow_dhcp_query` | bool | `false` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
+| `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
+| `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
 | `dhcp_lease_file` | path \| none | 无 | 本地 dnsmasq 租约文件路径，两项租约授权共用 |
 | `probe_targets` | string[] | `[]` | 主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
 
 ### 在 Hub 查看 IPv4 租约
 
-本机管理员可在 `[policy]` 中设置 `allow_dhcp_query = true`，将 `dhcp_lease_file` 指向 dnsmasq 实际使用的租约文件，然后重启 Agent。请确认 `pilotd-agent` 运行账户能遍历租约目录并读取该文件。授权查询后，登录 Hub 的用户可查看该节点的租约。终端流量关联仍由独立的 `allow_dhcp_leases` 控制。
+查询默认允许。请在 `[policy]` 中将 `dhcp_lease_file` 指向 dnsmasq 实际使用的租约文件，然后重启 Agent。请确认 `pilotd-agent` 运行账户能遍历租约目录并读取该文件。配置文件路径后，登录 Hub 的用户可查看该节点的租约。终端流量关联仍由独立的 `allow_dhcp_leases` 控制。
 
 读取结果来自租约文件的快照。Agent 按本机时钟排除已到期的租约，保留无限租期的条目。单次最多显示 4096 条，文件和响应分别限制为 4 MiB 和 3 MiB。页面会提示损坏记录和未完整显示的结果。首版展示具有以太网 MAC 地址的 IPv4 分配。
 
 ### 档位自动推导（`profile_name()`）
 
+默认策略对应 `router-ebpf`。该档位只影响采集策略和周期，系统服务默认仍不授予额外 Linux Capabilities。
+
 - `router-ebpf`：`allow_ebpf_tc`、`allow_ebpf_cgroup` 或 `allow_domain_tracking` 任一为 `true`。
 - `router`：未启用 eBPF，但 `allow_conntrack_details = true` 或 `probe_targets` 非空。
-- `basic`：其余全部默认场景。
+- `basic`：其余场景。
 
 ### Hub 下发配置策略校验矩阵（`validate_module_policy()`）
 
@@ -118,7 +122,7 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `enable_all_by_default` | bool | `false`，Arch 包配置设为 `true` | 对有效快照中未记录的模块请求启用，仍须通过本机策略和能力检查 |
+| `enable_all_by_default` | bool | `true` | 对有效快照中未记录的模块请求启用，仍须通过本机策略和能力检查 |
 | `default_interval_ms` | u32 \| none | 按档位推导（`basic` `15000` / 其他 `5000`） | 实际生效不低于 `max(limits.min_interval_ms, 1000)` |
 | `systemd_units` | string[] | `["*.service"]` | 周期采集状态与重启次数的系统服务，支持通配符。设为 `[]` 仅关闭周期采集 |
 | `dbus_socket` | path \| none | `"/run/dbus/system_bus_socket"` | 可选 D-Bus 套接字路径 |
@@ -182,7 +186,7 @@ Arch 包将 Agent 加入 `systemd-journal` 附加组，并配套安装系统总�
 
 ## 进程查看
 
-编辑 Agent 本机配置中已有的 `[process]` 段，检查配置并重启 Agent。旧配置默认关闭整机列表。示例允许查看进程并保持全表 I/O 关闭。
+整机列表、全表 I/O、自身诊断和两类精查默认允许。要关闭其中几项，修改 Agent 本机 `[process]` 段，检查配置并重启。示例关闭全表 I/O 和两类精查。
 
 ```toml
 [process]
@@ -195,11 +199,11 @@ min_interval_ms = 1000
 max_rows = 2000
 ```
 
-`min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。开启 `allow_io_table` 后，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。无需为此授予额外的内核权限。
+`min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。允许 `allow_io_table` 时，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。无需为此授予额外的内核权限。
 
-`allow_agent_diagnostics` 默认开启，允许实时查看 Agent 自身，不依赖 `allow_list`。若 `systemd.exclude` 排除 Agent 则拒绝查询。手动精查由 `allow_memory_inspect` 和 `allow_fd_summary` 分别授权，默认都关闭。详见[自身诊断](../guide/agent-diagnostics.md)。
+`allow_agent_diagnostics` 默认开启，允许实时查看 Agent 自身，不依赖 `allow_list`。若 `systemd.exclude` 排除 Agent 则拒绝查询。详见[自身诊断](../guide/agent-diagnostics.md)。
 
-启用 `allow_list` 后可以查看可读取的单进程资源和线程。内存精查和文件描述符分类分别需要 `allow_memory_inspect` 和 `allow_fd_summary`，两项默认关闭。精查仅响应显式点击，每节点对同类读取执行 30 秒冷却。诊断数据在普通与实时刷新档均不保存。文件描述符只返回计数和类别。参见[深入查看进程](../guide/process-details.md)。
+启用 `allow_list` 后可以查看可读取的单进程资源和线程。内存精查和文件描述符分类分别需要 `allow_memory_inspect` 和 `allow_fd_summary`，两项默认允许。精查仅响应显式点击，每节点对同类读取执行 30 秒冷却。诊断数据在普通与实时刷新档均不保存。文件描述符只返回计数和类别。参见[深入查看进程](../guide/process-details.md)。
 
 ### 进程操作授权
 

@@ -57,7 +57,7 @@ impl Default for SchedulerConfig {
             policy: PolicyConfig::default(),
             state_dir: PathBuf::new(),
             default_interval_ms: 15_000,
-            enable_all_by_default: false,
+            enable_all_by_default: true,
             collect_timeout_ms: 5_000,
             shutdown_timeout_ms: 3_000,
             sample_channel_capacity: 64,
@@ -760,7 +760,8 @@ impl CollectorScheduler {
                 ModuleState::try_from(capability.state).unwrap_or(ModuleState::Unspecified);
 
             // 2. Use the saved module settings or local startup defaults, then apply local policy.
-            let default_enabled = cfg.enable_all_by_default
+            let default_enabled = (cfg.enable_all_by_default
+                && (meta.module_id != "probe" || !cfg.policy.probe_targets.is_empty()))
                 || matches!(meta.module_id, "sys" | "net_if")
                 || (meta.module_id == "conntrack" && cfg.policy.allow_conntrack_details);
             let default_details =

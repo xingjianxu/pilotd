@@ -90,11 +90,12 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 
 1. 编辑 `/etc/pilotd/agent.toml`（设置 `node_id` 及 Hub 连接方式：本机 UDS 或远端 TLS）。
 2. 写入节点 Token 到 `/etc/pilotd/agent.token`（建议权限 `0640 root:pilotd-agent`）。
-3. 包内配置通过 `collector.enable_all_by_default = true` 默认请求运行 `sys`、`net_if`、`conntrack`、`probe`、`ebpf_net`、`lan_clients` 和 `domain_attr`。已有有效快照中的模块设置优先。Hub 显示 Agent 上报的实际状态。
+3. Agent 和包内配置均通过 `collector.enable_all_by_default = true` 默认请求运行 `sys`、`net_if`、`conntrack`、`probe`、`ebpf_net`、`lan_clients` 和 `domain_attr`。已有有效快照中的模块设置优先。Hub 显示 Agent 上报的实际状态。
+   - 省略监测开关时默认允许，包括用户与登录、进程列表、I/O 与精查。升级前核对 `/etc/pilotd/agent.toml` 和 `.pacnew`，旧配置中的 `false` 继续生效。删除相应禁用行并重启即可恢复默认授权。
    - Conntrack 基础统计取决于内核数据源。连接明细还需要本机授权、系统权限和获准订阅。
    - 主动探测需要在 `policy.probe_targets` 配置获准目标。原始 ICMP 另需 `CAP_NET_RAW`。
    - eBPF 计量需要启用 eBPF 特性的 Agent、字节码、本机授权、权限和观测点。默认 Arch 构建提供基础 Agent。LAN 流量和域名归属依赖可用的观测数据。域名分析及 DHCP 租约读取分别需要本机授权。
-   - 默认服务使用 `basic` 权限。需要额外权限时，可从 `/usr/share/doc/pilotd-agent/systemd/` 选择对应示例放入 `/etc/systemd/system/pilotd-agent.service.d/`。
+   - 默认策略档位为 `router-ebpf`，systemd 服务仍使用 `basic` 权限。需要额外权限时，可从 `/usr/share/doc/pilotd-agent/systemd/` 选择对应示例放入 `/etc/systemd/system/pilotd-agent.service.d/`。
 4. 校验配置并启动：
    ```bash
    sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml

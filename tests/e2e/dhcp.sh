@@ -69,9 +69,13 @@ wait_for() {
   return 1
 }
 start_agent
+wait_for '.error == "unconfigured"'
+stop_agent
+sed -i '/^\[policy\]/a allow_dhcp_query = false' "$root/etc/agent.toml"
+start_agent
 wait_for '.error == "denied"'
 stop_agent
-sed -i "/^\[policy\]/a allow_dhcp_query = true\ndhcp_lease_file = \"$root/leases\"" "$root/etc/agent.toml"
+sed -i "/^allow_dhcp_query = false/c dhcp_lease_file = \"$root/leases\"" "$root/etc/agent.toml"
 start_agent
 wait_for '.leases | length == 1'
 api "$snapshot" | jq -e --arg ip "$ip" --arg mac "$mac" --arg name "$name" \

@@ -163,10 +163,6 @@ http2_keepalive_secs = 20
 http2_keepalive_timeout_secs = 45
 
 [policy]
-allow_ebpf_tc = false
-allow_ebpf_cgroup = false
-allow_conntrack_details = false
-allow_domain_tracking = false
 probe_targets = []
 
 [limits]

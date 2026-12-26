@@ -298,6 +298,9 @@ uds_path = "/run/pilotd/hub.sock""#,
         let worker = |cfg| ProcessWorker::new(cfg, Default::default(), None);
         let mut view = View::default();
         let mut cfg = config();
+        cfg.process.allow_list = false;
+        cfg.process.allow_memory_inspect = false;
+        cfg.process.allow_fd_summary = false;
         let agent = worker(cfg.clone());
         let frame = view.agent(&agent, &req).unwrap();
         assert_eq!(view.agent(&agent, &req).unwrap(), frame);
@@ -323,13 +326,14 @@ uds_path = "/run/pilotd/hub.sock""#,
     }
 
     #[test]
-    fn defaults_deny_list_and_invalid_local_limits() {
+    fn rejects_disabled_list_and_invalid_local_limits() {
         let mut cfg = config();
         let mut view = View::default();
         let request = ProcessRequest {
             scope: "list".into(),
             ..Default::default()
         };
+        cfg.process.allow_list = false;
         assert_eq!(view.read(&cfg, &request), Err("denied"));
         assert!(view.next_expiry().is_none());
         cfg.validate(true).unwrap();
@@ -342,9 +346,7 @@ uds_path = "/run/pilotd/hub.sock""#,
 
     #[test]
     fn different_column_sets_share_a_scan_and_expire_without_a_reader() {
-        let mut cfg = config();
-        cfg.process.allow_list = true;
-        cfg.process.allow_io_table = true;
+        let cfg = config();
         let mut view = View {
             latest: Some((Instant::now(), Ok(vec![1]))),
             ..Default::default()

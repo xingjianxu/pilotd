@@ -1,5 +1,6 @@
 # pilotd-agent configuration template (Linux system deployment: /etc/pilotd/agent.toml)
-# Default profile is "basic": no extra capabilities, no listening ports, Hub cannot widen local policy.
+# Monitoring is allowed by default. Set individual switches to false to deny access.
+# The systemd unit grants no extra capabilities. Restrict Hub access to trusted users.
 
 [node]
 node_id = "node-example-1"
@@ -25,16 +26,21 @@ allow_shell = true
 # terminal_ssh_port = 2222
 # Read-only device, mount path and Btrfs subvolume snapshots for signed-in Hub users.
 allow_disk_query = true
-# Local accounts, login sources and session history. Enable only on trusted networks.
-allow_users_query = false
-allow_ebpf_tc = false
-allow_ebpf_cgroup = false
-allow_conntrack_details = false
-allow_domain_tracking = false
-# Enable only for a dnsmasq server whose local lease file the Agent may expose to the Hub.
-allow_dhcp_query = false
+# Local accounts, login sources and session history. Restrict the Hub to trusted networks.
+allow_users_query = true
+allow_ebpf_tc = true
+allow_ebpf_cgroup = true
+allow_conntrack_details = true
+allow_domain_tracking = true
+# Set dhcp_lease_file for dnsmasq. Hostname association and on-demand queries are independent.
+allow_dhcp_leases = true
+allow_dhcp_query = true
 # dhcp_lease_file = "/var/lib/misc/dnsmasq.leases"
 probe_targets = []
+
+[collector]
+# Request all modules with configured sources, subject to local policy and saved settings.
+enable_all_by_default = true
 
 [limits]
 min_interval_ms = 1000
@@ -55,13 +61,13 @@ log_allowlist = ["*.service"]
 # Important host events also honor exclude and log_allowlist.
 system_logs_enabled = true
 
-# Process information can expose usernames and service names. Enable locally only.
+# Process information can expose usernames and service names.
 [process]
-allow_list = false
-allow_io_table = false
+allow_list = true
+allow_io_table = true
 allow_agent_diagnostics = true
-allow_memory_inspect = false
-allow_fd_summary = false
+allow_memory_inspect = true
+allow_fd_summary = true
 # Direct signals require an approved non-root UID and explicit signal names.
 allow_actions = false
 allowed_target_uids = []

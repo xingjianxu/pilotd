@@ -6,7 +6,7 @@ use std::fs;
 fn query_authorization_is_independent_and_lease_file_is_read_only() {
     let path = std::env::temp_dir().join(format!("dhcp-query-{}", std::process::id()));
     let mut policy = PolicyConfig {
-        allow_dhcp_leases: true,
+        allow_dhcp_query: false,
         dhcp_lease_file: Some(path.clone()),
         ..Default::default()
     };

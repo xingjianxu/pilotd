@@ -52,10 +52,6 @@ wait_for() {
   return 1
 }
 start_agent
-wait_for '.error == "denied"'
-stop_agent
-sed -i '/^\[policy\]/a allow_users_query = true' "$root/etc/agent.toml"
-start_agent
 wait_for '.collected_at_secs > 0'
 api "$snapshot" | jq -e '
   .view == "accounts" and any(.accounts[]; .uid==0 and .user=="root")
@@ -71,7 +67,7 @@ if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
 fi
 stop_agent
 wait_for '.error == "offline"'
-sed -i 's/^allow_users_query = true/allow_users_query = false/' "$root/etc/agent.toml"
+sed -i '/^\[policy\]/a allow_users_query = false' "$root/etc/agent.toml"
 start_agent
 wait_for '.error == "denied"'
 echo "Users snapshot and local policy E2E PASS"

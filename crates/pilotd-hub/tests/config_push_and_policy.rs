@@ -128,7 +128,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     let issued = hub.tokens.issue("node-cfg", "test", None).unwrap();
     std::fs::write(&tok_path, format!("{}\n", issued.token)).unwrap();
 
-    // Start real Agent with local min_interval_ms=4000 and basic policy (no ebpf_net).
+    // Start real Agent with local min_interval_ms=4000 and an explicit ban on ebpf_net.
     let agent_cfg = AgentConfig {
         systemd: Default::default(),
         process: Default::default(),
@@ -146,7 +146,11 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
-        policy: PolicyConfig::default(),
+        policy: PolicyConfig {
+            allow_ebpf_tc: false,
+            allow_ebpf_cgroup: false,
+            ..Default::default()
+        },
         probe: Default::default(),
         ebpf: Default::default(),
         limits: LimitsConfig {

@@ -6,7 +6,7 @@
 
 - **空闲低频模式**：Agent 仅读取 `nf_conntrack_count` / `nf_conntrack_max` 与 ctnetlink 每 CPU 统计（`IPCTNL_MSG_CT_GET_STATS_CPU`），报告 `insert_failed`、`drop`、`early_drop`。无需开启 `nf_conntrack_acct`。
 - **按需连接明细**：必须同时满足以下条件才会执行有超时与并发限制的 ctnetlink 扫描：
-  1. Agent 配置 `[policy].allow_conntrack_details = true` 且持有 `CAP_NET_ADMIN`。
+  1. Agent 允许连接明细（`policy.allow_conntrack_details` 默认为 `true`） 且持有 `CAP_NET_ADMIN`。
   2. 至少有一个 Web 订阅者打开连接流标签页且未暂停。
 - **限制与零落盘**：默认最多展示 `limits.max_flow_entries`（`2000`）条且编码不超过 `512 KiB`。截断或扫描中断会分别标记 `display_truncated` 与 `scan_incomplete`。最后一个订阅结束后立即停止扫描并释放各端快照，连接明细全程不写入 SQLite 或日志。
 
@@ -58,7 +58,7 @@ max_map_bytes = 16777216
 
 ## 域名归属估算
 
-域名分析由 `[policy].allow_domain_tracking = true` 单独授权（并需要可用的观测点）：
+域名分析默认允许，仍需可用的观测点。可用 `policy.allow_domain_tracking = false` 单独关闭。
 
 - 仅提取可见 DNS 应答（含 CNAME 链路）与 TLS ClientHello SNI 证据，按节点、客户端及观测点严格隔离并遵循 TTL 有效期。
 - 遇到共享 IP、TTL 过期、加密 DNS（DoH/DoT）、TLS ECH（`0xfe0d`）、QUIC、代理复用或无证据流量时，一律归入 `unknown`。

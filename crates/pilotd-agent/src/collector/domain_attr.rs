@@ -275,7 +275,7 @@ impl Collector for DomainAttrCollector {
 
         type AggKey = (String, String, String, String, String, String);
         let mut agg: BTreeMap<AggKey, u64> = BTreeMap::new();
-        let mut obs_totals: BTreeMap<(String, String), (u64, u64)> = BTreeMap::new();
+        let mut obs_totals: BTreeMap<(String, String), (u64, u64, CoverageState)> = BTreeMap::new();
         let mut any_unknown = false;
 
         for obs in observations {
@@ -304,17 +304,27 @@ impl Collector for DomainAttrCollector {
                 evidence,
                 cov_str,
             );
-            *agg.entry(key).or_insert(0) += obs.bytes_delta;
+            let bytes = agg.entry(key).or_insert(0);
+            *bytes = bytes.saturating_add(obs.bytes_delta);
 
             let tot = obs_totals
                 .entry((obs.scope.network_scope, obs.scope.observation_point))
-                .or_insert((0, 0));
+                .or_insert((0, 0, obs.metering_coverage));
+            if tot.2 != obs.metering_coverage {
+                tot.2 = CoverageState::Partial;
+            }
             tot.1 = tot.1.saturating_add(obs.bytes_delta);
             if decision.domain != "unknown" {
                 tot.0 = tot.0.saturating_add(obs.bytes_delta);
             }
         }
 
+        // Attribution can be zero even when every byte was metered.
+        let coverage = obs_totals
+            .values()
+            .map(|t| t.2)
+            .reduce(|a, b| if a == b { a } else { CoverageState::Partial })
+            .unwrap_or(CoverageState::Unknown);
         let raw_rows: Vec<DomainRollupEntry> = agg
             .into_iter()
             .map(
@@ -342,10 +352,11 @@ impl Collector for DomainAttrCollector {
             } else {
                 DataQuality::Ok
             };
-            let cov = if row.domain == "unknown" || row.metering_coverage != "full" {
-                CoverageState::Partial
-            } else {
-                CoverageState::Full
+            let cov = match row.metering_coverage.as_str() {
+                "full" => CoverageState::Full,
+                "partial" => CoverageState::Partial,
+                "unavailable" => CoverageState::Unavailable,
+                _ => CoverageState::Unknown,
             };
             samples.push(make_sample(
                 ctx.collected_at_ms,
@@ -368,7 +379,7 @@ impl Collector for DomainAttrCollector {
             ));
         }
 
-        for ((scope, obs_point), (attributed_bytes, observed_bytes)) in obs_totals {
+        for ((scope, obs_point), (attributed_bytes, observed_bytes, metering)) in obs_totals {
             let (quality, value) = if observed_bytes == 0 {
                 (DataQuality::NoData, None)
             } else {
@@ -399,7 +410,7 @@ impl Collector for DomainAttrCollector {
                 if observed_bytes == 0 {
                     CoverageState::Unknown
                 } else {
-                    CoverageState::Full
+                    metering
                 },
                 value,
             ));
@@ -409,18 +420,12 @@ impl Collector for DomainAttrCollector {
         Ok(CollectOutput {
             samples,
             topologies: Vec::new(),
-            state: if any_unknown || !capture_ok {
+            state: if !capture_ok || (!empty && coverage != CoverageState::Full) {
                 ModuleState::Degraded
             } else {
                 ModuleState::Ok
             },
-            coverage: if empty {
-                CoverageState::Unknown
-            } else if any_unknown || !capture_ok {
-                CoverageState::Partial
-            } else {
-                CoverageState::Full
-            },
+            coverage,
             reason: if !capture_ok {
                 "DNS/TLS 证据通道不可用，请检查 eBPF 程序版本".into()
             } else if empty {

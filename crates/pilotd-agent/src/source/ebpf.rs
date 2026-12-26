@@ -658,7 +658,9 @@ pub mod aya_backend {
                 .map_err(|e| Self::map_aya_err("open FLOW_MAP", e))?;
 
             let mut flows = Vec::new();
-            for item in flow_map.iter() {
+            // LRU eviction can restart get_next_key while walking a busy map.
+            // Bound work even when packet traffic continuously replaces keys.
+            for item in flow_map.iter().take(self.entries_max as usize) {
                 let (k, per_cpu) = item.map_err(|e| Self::map_aya_err("iterate FLOW_MAP", e))?;
                 let mut total = FlowStats::default();
                 for val in per_cpu.iter() {

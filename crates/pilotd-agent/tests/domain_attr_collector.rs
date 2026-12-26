@@ -462,3 +462,40 @@ fn truncated_client_hello_before_session_id_is_ignored() {
         TlsHelloOutcome::NotApplicable
     );
 }
+
+#[test]
+fn no_evidence_does_not_mean_missing_bytes() {
+    let queue = new_shared_domain_obs_queue();
+    let mut collector = DomainAttrCollector::new("node-a".into(), 3000, true, true, queue.clone());
+    queue.lock().unwrap().push(DomainTrafficObservation {
+        scope: EvidenceScope {
+            node_id: "node-a".into(),
+            network_scope: "lan0".into(),
+            client_ip: "192.0.2.1".into(),
+            observation_point: "lan".into(),
+        },
+        collected_at_ms: 1000,
+        dst_ip: "192.0.2.2".parse().unwrap(),
+        direction: TrafficDirection::Download,
+        bytes_delta: 1024,
+        metering_coverage: CoverageState::Full,
+        flags: Default::default(),
+    });
+    let out = collector
+        .collect(&CollectContext {
+            collected_at_ms: 2000,
+            now: Instant::now(),
+            expected_interval_ms: 3000,
+            include_details: false,
+        })
+        .unwrap();
+    assert_eq!(out.state, ModuleState::Ok);
+    assert_eq!(out.coverage, CoverageState::Full);
+    assert!(out
+        .samples
+        .iter()
+        .all(|s| s.coverage == CoverageState::Full as i32));
+    assert!(out.samples.iter().any(
+        |s| matches!(&s.value,Some(Value::RatioValue(r)) if r.numerator==0 && r.denominator==1024)
+    ));
+}

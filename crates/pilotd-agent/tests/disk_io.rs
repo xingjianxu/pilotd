@@ -120,6 +120,10 @@ fn disk_io_reports_completed_ops_with_monotonic_coverage_and_preserves_zero() {
     let mut fixture = Fixture::new("rates");
     let disk = fixture.disk("sda", 0, 1024, Some(42), INITIAL);
     let first = fixture.tick(0);
+    assert_eq!(
+        metric(&first, "sda", "in_flight").covered_duration_ms,
+        Some(1)
+    );
     assert_eq!(disk_samples(&first).count(), 9);
     assert_eq!(metric(&first, "sda", "read_bytes_rate").value, None);
     assert_eq!(
@@ -169,6 +173,10 @@ fn disk_io_rebuilds_baseline_after_reset_device_change_disappearance_and_disable
     write(&disk, "stat", BUSY);
     let replaced = fixture.tick(2000);
     assert_eq!(
+        metric(&replaced, "sda", "in_flight").covered_duration_ms,
+        Some(1)
+    );
+    assert_eq!(
         metric(&replaced, "sda", "write_ops_rate").quality,
         DataQuality::CounterReset as i32
     );
@@ -184,6 +192,10 @@ fn disk_io_rebuilds_baseline_after_reset_device_change_disappearance_and_disable
     assert_eq!(disk_samples(&fixture.tick(4000)).count(), 0);
     fixture.disk("sda", 0, 1024, None, INITIAL);
     let restored = fixture.tick(5000);
+    assert_eq!(
+        metric(&restored, "sda", "in_flight").covered_duration_ms,
+        Some(1)
+    );
     assert_eq!(metric(&restored, "sda", "read_ops_rate").value, None);
     write(&disk, "stat", BUSY);
     assert!(metric(&fixture.tick(6000), "sda", "read_ops_rate")

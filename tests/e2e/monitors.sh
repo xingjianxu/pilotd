@@ -44,6 +44,8 @@ echo 100000 >"$disk/size"
 echo 8:0 >"$disk/dev"
 echo 1 >"$disk/diskseq"
 echo "0 0 0 0 0 0 0 0 0 0 0" >"$disk/stat"
+cp -r "$disk" "$root/sys/block/vdb"
+echo 8:16 >"$root/sys/block/vdb/dev"
 cat >>"$root/etc/agent.toml" <<CONF
 
 [collector]

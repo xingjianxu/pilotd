@@ -1,18 +1,18 @@
 import { useState } from "react";
 import { MonitorChart, type MonitorProps, type MonitorSeries } from "./SystemMonitor";
 
-function diskKey({ labels }: MonitorSeries) {
+export function diskKey({ labels }: MonitorSeries) {
   return `${labels.device} · ${labels.devno}`;
 }
 
-export function DiskIoPanel({ series, theme, live }: MonitorProps) {
+export function DiskIoPanel({ series, theme, live, historyKey, selectHistory }: MonitorProps) {
   const [selected, setSelected] = useState("");
   const devices = series.filter((row) =>
     row.metricId === "sys.disk_io.in_flight" && row.labels.device && row.labels.devno,
   );
   const keys = devices.map(diskKey).sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
   const current = devices.find((row) => row.points.at(-1)?.value != null);
-  const device = keys.includes(selected) ? selected : current ? diskKey(current) : keys[0];
+  const device = historyKey || (keys.includes(selected) ? selected : current ? diskKey(current) : keys[0]);
   if (!device) return null;
 
   const metrics = new Map(
@@ -27,7 +27,7 @@ export function DiskIoPanel({ series, theme, live }: MonitorProps) {
     <div className="topbar-group">
       <label htmlFor="disk-io-device">块设备</label>
       <select id="disk-io-device" className="detail-select" value={device}
-        onChange={(e) => setSelected(e.target.value)}>
+        onChange={(e) => (selectHistory ?? setSelected)(e.target.value)}>
         {keys.map((key) => <option key={key} value={key}>{key}</option>)}
       </select>
       {live && metrics.get("sys.disk_io.in_flight")?.points.at(-1)?.value == null &&

@@ -7,12 +7,13 @@ import type { HistoryQueryResponseDto, MonitorWindowDto } from "../generated";
 
 type Point = { time: number; value: number | null };
 export type MonitorSeries = { metricId: string; labels: Record<string, string>; points: Point[] };
-export type MonitorProps = { series: MonitorSeries[]; theme: "light" | "dark"; live: boolean };
+export type MonitorProps = { series: MonitorSeries[]; theme: "light" | "dark"; live: boolean; selectHistory?: (key: string) => void; historyKey?: string };
 export type Monitor = {
   id: string;
   title: string;
   metrics: string[];
   Panel: ComponentType<MonitorProps>;
+  historyKey?: (row: MonitorSeries) => string;
 };
 
 type Data = { series: MonitorSeries[]; note: string };
@@ -81,22 +82,45 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
   const [data, setData] = useState<Data>();
   const [error, setError] = useState<string>();
   const [retry, setRetry] = useState(0);
+  const [selection, selectHistory] = useState("");
+  const [historyKey, setHistoryKey] = useState("");
   const live = !spanMs && !range;
   useEffect(() => {
     if (hidden) return;
     const controller = new AbortController();
     const signal = controller.signal;
     let timer: number | undefined;
+    const path = `/api/v1/nodes/${encodeURIComponent(nodeId)}/monitors/${monitor.id}`;
+    async function history(period: Range) {
+      const query = (metricIds: string[], labelsJson?: string) => fetchNodeHistory(nodeId, {
+        metricIds, ...period, labelsJson, maxPoints: 300, signal,
+      });
+      if (!monitor.historyKey) return historical(await query(monitor.metrics));
+      const catalog = await requestJson<MonitorWindowDto>(
+        `${path}/catalog?start_ms=${period.startMs}&end_ms=${period.endMs}`, { signal });
+      const entries = realtime(catalog).series;
+      const keys = entries.map(monitor.historyKey);
+      const key = keys.includes(selection) ? selection : keys[0];
+      const rows = entries.filter((_, i) => keys[i] !== key);
+      const requests = new Map<string, string[]>();
+      catalog.series.forEach((s, i) => {
+        if (keys[i] === key) requests.set(s.labels_json, monitor.metrics);
+      });
+      let note = "历史 · 暂无数据";
+      for (const [labels, ids] of requests) {
+        const result = historical(await query(ids, labels));
+        note = result.note;
+        rows.push(...result.series);
+      }
+      if (!signal.aborted) setHistoryKey(key ?? "");
+      return { series: rows, note: catalog.truncated ? note + " · 序列已截断" : note };
+    }
     async function load() {
       const endMs = Date.now();
       try {
         const result = live
-          ? realtime(await requestJson<MonitorWindowDto>(
-            `/api/v1/nodes/${encodeURIComponent(nodeId)}/monitors/${monitor.id}`, { signal }))
-          : historical(await fetchNodeHistory(nodeId, {
-            metricIds: monitor.metrics, ...(range ?? { startMs: endMs - spanMs, endMs }),
-            maxPoints: 300, signal,
-          }));
+          ? realtime(await requestJson<MonitorWindowDto>(path, { signal }))
+          : await history(range ?? { startMs: endMs - spanMs, endMs });
         if (signal.aborted) return;
         setData(result);
         setError(undefined);
@@ -111,7 +135,7 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [nodeId, hidden, live, online, monitor, spanMs, range, retry]);
+  }, [nodeId, hidden, live, online, monitor, spanMs, range, retry, selection]);
 
   return <section aria-label={monitor.title}>
     <div className="section-header">
@@ -127,7 +151,8 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
     {!data ? !error && "正在加载…" : <>
       {!data.series.some((s) => s.points.some((p) => p.value != null)) &&
         <Alert tone="info" title="暂无数据，请检查时间范围、Agent 版本与 sys 采集状态" />}
-      <monitor.Panel series={data.series} theme={theme} live={live} />
+      <monitor.Panel series={data.series} theme={theme} live={live}
+        historyKey={historyKey} selectHistory={live ? undefined : selectHistory} />
     </>}
   </section>;
 }

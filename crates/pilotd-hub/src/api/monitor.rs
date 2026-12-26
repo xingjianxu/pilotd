@@ -1,6 +1,6 @@
 use super::{dto::MonitorSeriesDto, dto::MonitorWindowDto, require_session, WebState};
 use crate::realtime::RealtimeStore;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -22,6 +22,61 @@ pub(super) async fn query(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     Json(window(&state.realtime, &node, matches)).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Range {
+    start_ms: i64,
+    end_ms: i64,
+}
+
+// Only enumerate the series dictionary and probe its covering indexes. Fetch
+// actual buckets via /history with the exact labels of the selected device.
+pub(super) async fn catalog(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path((node, monitor)): Path<(String, String)>,
+    Query(range): Query<Range>,
+) -> Response {
+    if let Err(resp) = require_session(&state, &headers) {
+        return resp;
+    }
+    let metrics: &[&str] = match monitor.as_str() {
+        "disk-io" => &["sys.disk_io.in_flight"],
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if range.start_ms >= range.end_ms
+        || range.end_ms.saturating_sub(range.start_ms) > super::MAX_HISTORY_SPAN_MS
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let result = state.db.with_read_conn(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT metric_id, labels_json FROM metric_series s
+             WHERE node_id = ?1 AND metric_id IN (SELECT value FROM json_each(?2))
+               AND (EXISTS (SELECT 1 FROM metrics_10s WHERE series_id = s.series_id AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4)
+                 OR EXISTS (SELECT 1 FROM metrics_5m WHERE series_id = s.series_id AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4)
+                 OR EXISTS (SELECT 1 FROM metrics_1h WHERE series_id = s.series_id AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4))
+             ORDER BY s.series_id DESC LIMIT ?5")?;
+        let rows = stmt.query_map(rusqlite::params![node, serde_json::json!(metrics).to_string(), range.start_ms, range.end_ms, MAX_SERIES + 1], |row| {
+            Ok(MonitorSeriesDto { metric_id: row.get(0)?, labels_json: row.get(1)?, values: Vec::new() })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+    });
+    let Ok(mut series) = result else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let truncated = series.len() > MAX_SERIES;
+    series.truncate(MAX_SERIES);
+    Json(MonitorWindowDto {
+        timestamps_ms: vec![],
+        intervals_ms: vec![],
+        series,
+        truncated,
+        provisional: false,
+        server_time_ms: super::now_ms(),
+    })
+    .into_response()
 }
 
 // Use the sys memory gauge as a clock even when a device vanishes. Merge in

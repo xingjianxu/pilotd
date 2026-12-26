@@ -214,6 +214,10 @@ pub fn build_router(state: WebState) -> Router {
             "/api/v1/nodes/{node_id}/monitors/{monitor}",
             get(monitor::query),
         )
+        .route(
+            "/api/v1/nodes/{node_id}/monitors/{monitor}/catalog",
+            get(monitor::catalog),
+        )
         .route("/api/v1/nodes/{node_id}/disks", get(snapshot::query_disks))
         .route("/api/v1/nodes/{node_id}/domains", get(get_node_domains))
         .route(

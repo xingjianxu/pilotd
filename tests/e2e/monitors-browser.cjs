@@ -31,6 +31,17 @@ async function run() {
       await click("1小时");
       await panel.getByText(/历史 · 每/).waitFor();
       await panel.locator(".u-over").first().waitFor();
+      if (id === "disk-io") {
+        const select = panel.getByRole("combobox");
+        const other = (await select.inputValue()).startsWith("vda") ? "vdb" : "vda";
+        const response = page.waitForResponse((res) => {
+          const url = new URL(res.url());
+          return url.pathname.endsWith("/history") && url.searchParams.get("labels_json")?.includes(other);
+        });
+        await select.selectOption({ index: other === "vda" ? 0 : 1 });
+        const data = await (await response).json();
+        assert.ok(data.series.every((s) => JSON.parse(s.labels_json).device === other));
+      }
       await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "history");
       const paused = requests.length;
       await page.waitForTimeout(1200);

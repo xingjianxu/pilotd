@@ -120,10 +120,10 @@ impl DiskIoCollector {
                 ctx,
                 &reading.key,
                 DataQuality::Ok,
-                if interval > 0 {
-                    interval.min(ctx.expected_interval_ms)
+                if quality == DataQuality::Ok {
+                    interval.min(ctx.expected_interval_ms).max(1)
                 } else {
-                    ctx.expected_interval_ms
+                    1
                 },
                 Some(Value::GaugeValue(counters.in_flight as f64)),
             );

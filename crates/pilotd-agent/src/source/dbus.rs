@@ -42,6 +42,15 @@ impl SystemdSource for DbusSystemdSource {
         Ok(())
     }
 
+    fn read_matching(
+        &self,
+        include: &[String],
+        exclude: &[String],
+    ) -> Result<Vec<SystemdUnitSnapshot>, SourceError> {
+        crate::systemd::snapshots(&self.socket_path, self.timeout, include, exclude)
+            .map_err(|code| SourceError::Unavailable(code.into()))
+    }
+
     fn read_unit(&self, unit: &str) -> Result<SystemdUnitSnapshot, SourceError> {
         let mut conn = DbusClient::connect(&self.socket_path, self.timeout)?;
         conn.hello()?;

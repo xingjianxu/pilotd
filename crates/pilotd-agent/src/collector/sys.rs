@@ -23,8 +23,7 @@ pub struct SysCollector {
     systemd_units: Vec<String>,
     hwmon_available: bool,
     hwmon_reason: Option<String>,
-    systemd_available: bool,
-    systemd_reason: Option<String>,
+    systemd_exclude: Vec<String>,
     prev_stat: Option<(CpuTimes, Instant)>,
     prev_softirqs: Option<(SoftirqTotals, Instant)>,
     shutdown_called: bool,
@@ -38,12 +37,16 @@ impl SysCollector {
             systemd_units: Vec::new(),
             hwmon_available: false,
             hwmon_reason: None,
-            systemd_available: false,
-            systemd_reason: None,
+            systemd_exclude: Vec::new(),
             prev_stat: None,
             prev_softirqs: None,
             shutdown_called: false,
         }
+    }
+
+    pub fn with_systemd_exclusions(mut self, exclude: Vec<String>) -> Self {
+        self.systemd_exclude = exclude;
+        self
     }
 
     pub fn is_shutdown(&self) -> bool {
@@ -65,6 +68,8 @@ impl Collector for SysCollector {
     fn init(&mut self, ctx: &InitContext) -> ModuleCapability {
         self.sources = Some(ctx.sources.clone());
         self.systemd_units = ctx.systemd_units.clone();
+        self.systemd_units.sort_unstable();
+        self.systemd_units.dedup();
 
         if let Err(err) = ctx.sources.proc_fs.probe() {
             let state = match err {
@@ -95,21 +100,9 @@ impl Collector for SysCollector {
         }
 
         if !self.systemd_units.is_empty() {
-            match ctx.sources.systemd.probe() {
-                Ok(_) => {
-                    self.systemd_available = true;
-                    self.systemd_reason = None;
-                }
-                Err(err) => {
-                    self.systemd_available = false;
-                    let msg = format!("systemd dbus unavailable: {err}");
-                    self.systemd_reason = Some(msg.clone());
-                    degraded_reasons.push(msg);
-                }
+            if let Err(err) = ctx.sources.systemd.probe() {
+                degraded_reasons.push(format!("systemd dbus unavailable: {err}"));
             }
-        } else {
-            self.systemd_available = false;
-            self.systemd_reason = None;
         }
 
         let (state, reason) = if degraded_reasons.is_empty() {
@@ -308,34 +301,46 @@ impl Collector for SysCollector {
         }
 
         // 6. systemd unit states & restart counts over D-Bus
-        if !self.systemd_units.is_empty() {
-            if self.systemd_available {
-                for unit in &self.systemd_units {
-                    match sources.systemd.read_unit(unit) {
-                        Ok(snap) => {
-                            samples.push(make_sample(
-                                ts,
-                                metrics::SYS_SYSTEMD_UNIT_STATE,
-                                MetricUnit::State,
-                                MetricKind::State,
-                                vec![label("unit", snap.unit)],
-                                carry_ms,
-                                DataQuality::Ok,
-                                CoverageState::Full,
-                                Some(Value::StateValue(StateValue {
-                                    current_state: snap.active_state,
-                                    restart_count: snap.restart_count,
-                                    state_since_ms: snap.state_since_ms,
-                                })),
-                            ));
-                        }
-                        Err(err) => {
-                            degraded_reasons.push(format!("systemd unit {unit}: {err}"));
-                        }
-                    }
+        // Retry a failed probe on the next tick so a late system bus can recover.
+        let mut emit = |snap: crate::source::SystemdUnitSnapshot| {
+            samples.push(make_sample(
+                ts,
+                metrics::SYS_SYSTEMD_UNIT_STATE,
+                MetricUnit::State,
+                MetricKind::State,
+                vec![label("unit", snap.unit)],
+                carry_ms,
+                DataQuality::Ok,
+                CoverageState::Full,
+                Some(Value::StateValue(StateValue {
+                    current_state: snap.active_state,
+                    restart_count: snap.restart_count,
+                    state_since_ms: snap.state_since_ms,
+                })),
+            ));
+        };
+        // Always resolve canonical names before applying exclusions. Preserve the
+        // legacy exact-name reader on hosts without libsystemd when unrestricted.
+        if !self.systemd_units.is_empty()
+            && (!self.systemd_exclude.is_empty()
+                || self
+                    .systemd_units
+                    .iter()
+                    .any(|name| name.contains(['*', '?'])))
+        {
+            match sources
+                .systemd
+                .read_matching(&self.systemd_units, &self.systemd_exclude)
+            {
+                Ok(snapshots) => snapshots.into_iter().for_each(emit),
+                Err(err) => degraded_reasons.push(format!("systemd enumeration: {err}")),
+            }
+        } else {
+            for name in &self.systemd_units {
+                match sources.systemd.read_unit(name) {
+                    Ok(snapshot) => emit(snapshot),
+                    Err(err) => degraded_reasons.push(format!("systemd unit {name}: {err}")),
                 }
-            } else if let Some(ref reason) = self.systemd_reason {
-                degraded_reasons.push(reason.clone());
             }
         }
 

@@ -37,7 +37,7 @@ fn reject(cfg: &AgentConfig, op: Op, unit: &str) {
 
 #[test]
 fn monitoring_does_not_grant_access_and_lists_are_independent() {
-    let original = config("");
+    let original = config("[systemd]\ncontrol_allowlist = []\nlog_allowlist = []");
     original.validate(true).unwrap();
     let limited = config(
         r#"[systemd]
@@ -70,15 +70,80 @@ log_allowlist = ["read@one.service"]"#,
 fn reject_invalid_policy_at_startup() {
     for unit in [
         "",
-        "*",
-        "*.service",
+        "foo[ab].service",
+        "foo*.socket",
+        "bad name.service",
         "foo.target",
         "/tmp/x.service",
         "web.service\nfoo.service",
     ] {
-        for key in ["control_allowlist", "log_allowlist"] {
+        for key in ["control_allowlist", "log_allowlist", "exclude"] {
             let cfg = config(&format!("[systemd]\n{key} = [{unit:?}]"));
             assert!(cfg.validate(true).is_err(), "accepted {key}={unit:?}");
         }
     }
+}
+
+#[test]
+fn defaults_and_explicit_empty_lists_are_distinct() {
+    for extra in ["", "[collector]\n[systemd]"] {
+        let cfg: AgentConfig = toml::from_str(&format!(
+            "[node]\nnode_id='default'\n[hub]\ntransport='uds'\nuds_path='/run/hub.sock'\n{extra}"
+        ))
+        .unwrap();
+        cfg.validate(true).unwrap();
+        assert_eq!(cfg.collector.systemd_units, ["*.service"]);
+        for name in [
+            "sshd.service",
+            "worker@a.service",
+            r"escaped\x2dname.service",
+        ] {
+            assert!(cfg.systemd.can_control(name) && cfg.systemd.can_log(name));
+        }
+        for name in ["*.service", "worker@.service", "foo.socket", "/foo.service"] {
+            assert!(!cfg.systemd.can_control(name) && !cfg.systemd.can_log(name));
+        }
+    }
+    let mut cfg = config("[systemd]\ncontrol_allowlist=[]");
+    assert_eq!(cfg.collector.systemd_units, ["observed.service"]);
+    assert!(!cfg.systemd.can_control("observed.service"));
+    assert!(cfg.systemd.can_log("observed.service"));
+    cfg.collector.systemd_units = vec!["foo.socket".into()];
+    assert!(cfg.validate(true).is_err());
+}
+
+#[test]
+fn exclusion_wins_over_both_allowlists_and_direct_requests() {
+    let cfg = config(
+        r#"[systemd]
+exclude = ["hidden.service", "db-*.service", "job@?.service", "web*part*end.service"]
+control_allowlist = ["*", "hidden.service"]
+log_allowlist = ["*.service"]"#,
+    );
+    cfg.validate(true).unwrap();
+    for name in [
+        "hidden.service",
+        "db-.service",
+        "db-a.service",
+        "job@1.service",
+        "webpartpartend.service",
+    ] {
+        assert!(cfg.systemd.excluded(name));
+        for op in [Op::Start, Op::Stop, Op::Logs, Op::Follow] {
+            reject(&cfg, op, name);
+        }
+    }
+    for name in [
+        "unhidden.service",
+        "DB-a.service",
+        "job@12.service",
+        "webend.service",
+    ] {
+        assert!(cfg.systemd.can_control(name) && cfg.systemd.can_log(name));
+    }
+    let cfg = config("[systemd]\ncontrol_allowlist=['api-*']\nlog_allowlist=['api-?.service']");
+    cfg.validate(true).unwrap();
+    assert!(cfg.systemd.can_control("api-test.service"));
+    assert!(!cfg.systemd.can_log("api-test.service"));
+    assert!(cfg.systemd.can_log("api-1.service"));
 }

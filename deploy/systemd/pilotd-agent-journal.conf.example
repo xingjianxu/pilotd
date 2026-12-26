@@ -1,4 +1,0 @@
-# Optional: grants this local process read access to the system journal.
-# The Agent separately enforces [systemd].log_allowlist for Hub requests.
-[Service]
-SupplementaryGroups=systemd-journal

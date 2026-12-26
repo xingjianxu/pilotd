@@ -63,6 +63,15 @@ pub trait HwmonSource: Send + Sync {
 pub trait SystemdSource: Send + Sync {
     fn probe(&self) -> Result<(), SourceError>;
     fn read_unit(&self, unit: &str) -> Result<SystemdUnitSnapshot, SourceError>;
+    fn read_matching(
+        &self,
+        _include: &[String],
+        _exclude: &[String],
+    ) -> Result<Vec<SystemdUnitSnapshot>, SourceError> {
+        Err(SourceError::Unavailable(
+            "systemd enumeration unavailable".into(),
+        ))
+    }
 }
 
 pub trait NetIfSource: Send + Sync {

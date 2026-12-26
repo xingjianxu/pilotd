@@ -1,6 +1,7 @@
 mod bus;
 mod journal;
 mod native;
+pub(crate) mod pattern;
 
 use std::ffi::CString;
 use std::time::{Duration, Instant};
@@ -26,6 +27,15 @@ fn check_errno(result: libc::c_int) -> Result<libc::c_int> {
         _ if result < 0 => Err("failed"),
         _ => Ok(result),
     }
+}
+
+pub(crate) fn snapshots(
+    socket: &std::path::Path,
+    timeout: Duration,
+    include: &[String],
+    exclude: &[String],
+) -> Result<Vec<crate::source::SystemdUnitSnapshot>> {
+    bus::Bus::open(socket, Instant::now() + timeout)?.snapshots(include, exclude)
 }
 
 pub fn execute(cfg: &AgentConfig, request: &SystemdRequest) -> SystemdResponse {
@@ -55,7 +65,7 @@ fn handle(
         if !(request.unit.is_empty() && request.cursor.is_empty()) {
             return Err("invalid");
         }
-        response.services = bus::Bus::open(cfg, deadline)?.list(&cfg.systemd)?;
+        response.services = bus::Bus::open(&cfg.dbus_socket(), deadline)?.list(&cfg.systemd)?;
         return Ok(());
     }
     if !service_name(&request.unit, false) {
@@ -70,7 +80,7 @@ fn handle(
             if !cfg.systemd.can_control(&request.unit) {
                 return Err("denied");
             }
-            let bus = bus::Bus::open(cfg, deadline)?;
+            let bus = bus::Bus::open(&cfg.dbus_socket(), deadline)?;
             bus.action(&unit, operation)?;
             if let Ok(state) = bus.read_service(&unit, &cfg.systemd) {
                 response.services.push(state);
@@ -84,7 +94,7 @@ fn handle(
             if !cfg.systemd.can_log(&request.unit) {
                 return Err("denied");
             }
-            bus::Bus::open(cfg, deadline)?.canonical_path(&unit)?;
+            bus::Bus::open(&cfg.dbus_socket(), deadline)?.canonical_path(&unit)?;
             let forward = operation == SystemdOperation::Follow && !request.cursor.is_empty();
             (response.entries, response.has_more) =
                 journal::read(&request.unit, &cursor, forward, deadline)?;

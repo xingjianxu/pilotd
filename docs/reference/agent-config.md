@@ -161,6 +161,9 @@ exclude = ["sshd.service", "worker@*.service", "backup-?.service"]
 | `systemd.exclude` | `[]` | 同时排除采集、列表、启停和日志 |
 | `systemd.control_allowlist` | `["*.service"]` | 允许启停的服务，设为 `[]` 禁止全部启停 |
 | `systemd.log_allowlist` | `["*.service"]` | 允许查看和跟随日志的服务，设为 `[]` 禁止全部日志访问 |
+| `systemd.system_logs_enabled` | `true` | 允许查看和跟随精选系统日志，设为 `false` 保留单服务日志入口 |
+
+升级后默认开放精选系统日志。可归属到系统服务的记录和系统管理器代服务发出的记录均受 `exclude` 和 `log_allowlist` 限制。非空白名单不限制内核等非服务来源。需要关闭整个系统日志入口时，将 `system_logs_enabled = false` 写在已有的 `[systemd]` 段内。
 
 规则按完整服务名区分大小写。`*` 匹配零个或多个字符，`?` 匹配一个字符，例如 `worker@*.service` 匹配所有该模板的实例。也可用 `nginx*` 匹配名称前缀。通配符只用于本机配置。Hub 不能下发权限，操作时必须指定具体的主单元名。空模板和别名没有启停或日志入口。
 

@@ -1,4 +1,5 @@
 mod bus;
+mod events;
 mod journal;
 mod native;
 pub(crate) mod pattern;
@@ -44,7 +45,11 @@ pub fn execute(cfg: &AgentConfig, request: &SystemdRequest) -> SystemdResponse {
         ..Default::default()
     };
     if let Err(code) = handle(cfg, request, &mut response) {
-        response.error = code.into();
+        return SystemdResponse {
+            request_id: request.request_id,
+            error: code.into(),
+            ..Default::default()
+        };
     }
     response
 }
@@ -61,6 +66,34 @@ fn handle(
         } else {
             Duration::from_secs(5)
         };
+    if matches!(
+        operation,
+        SystemdOperation::SystemLogs | SystemdOperation::SystemFollow
+    ) {
+        let filter = request.system_filter.as_ref().ok_or("invalid")?;
+        if !filter.valid()
+            || !request.unit.is_empty()
+            || request.cursor.len() > MAX_CURSOR
+            || !request.cursor.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err("invalid");
+        }
+        if !cfg.systemd.system_logs_enabled || cfg.systemd.log_allowlist.is_empty() {
+            return Err("denied");
+        }
+        let cursor = CString::new(request.cursor.as_str()).map_err(|_| "invalid")?;
+        return journal::read_system(
+            &cfg.systemd,
+            filter,
+            &cursor,
+            operation == SystemdOperation::SystemFollow,
+            deadline,
+            response,
+        );
+    }
+    if request.system_filter.is_some() {
+        return Err("invalid");
+    }
     if operation == SystemdOperation::List {
         if !(request.unit.is_empty() && request.cursor.is_empty()) {
             return Err("invalid");

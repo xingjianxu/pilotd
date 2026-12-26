@@ -45,3 +45,5 @@ pid_file = "/var/lib/pilotd/agent/agent.pid"
 exclude = []
 control_allowlist = ["*.service"]
 log_allowlist = ["*.service"]
+# Important host events also honor exclude and log_allowlist.
+system_logs_enabled = true

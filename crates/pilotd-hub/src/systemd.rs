@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pilotd_proto::v1::{SystemdOperation, SystemdRequest, SystemdResponse};
+use pilotd_proto::v1::{SystemLogFilter, SystemdOperation, SystemdRequest, SystemdResponse};
 use pilotd_proto::validate::valid_systemd_service_name;
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -261,6 +261,16 @@ impl SystemdPeer {
         unit: String,
         cursor: String,
     ) -> Result<SystemdResponse, SystemdError> {
+        self.request_filtered(operation, unit, cursor, None).await
+    }
+
+    pub(crate) async fn request_filtered(
+        &self,
+        operation: SystemdOperation,
+        unit: String,
+        cursor: String,
+        system_filter: Option<SystemLogFilter>,
+    ) -> Result<SystemdResponse, SystemdError> {
         if self.is_closed() {
             return Err(SystemdError::Unavailable);
         }
@@ -311,6 +321,7 @@ impl SystemdPeer {
             operation: operation.into(),
             unit,
             cursor,
+            system_filter,
         }));
 
         let timeout = if is_action(operation) {
@@ -361,6 +372,7 @@ impl Drop for PendingGuard<'_> {
                     operation: SystemdOperation::Cancel.into(),
                     unit: String::new(),
                     cursor: String::new(),
+                    system_filter: None,
                 }));
             }
         }
@@ -397,14 +409,35 @@ fn validate_response(
                     .iter()
                     .all(|row| valid_systemd_service_name(&row.name, !is_action(operation)))
         }
-        SystemdOperation::Logs | SystemdOperation::Follow => {
+        SystemdOperation::Logs
+        | SystemdOperation::Follow
+        | SystemdOperation::SystemLogs
+        | SystemdOperation::SystemFollow => {
+            let system = matches!(
+                operation,
+                SystemdOperation::SystemLogs | SystemdOperation::SystemFollow
+            );
             response.services.is_empty()
+                && valid_journal_cursor(&response.scan_cursor)
+                && valid_journal_cursor(&response.newest_cursor)
+                && (!system
+                    || (!response.has_more && response.entries.is_empty())
+                    || !response.scan_cursor.is_empty())
                 && response.entries.len() <= MAX_LOG_ENTRIES
                 && response.encoded_len() <= MAX_LOG_RESPONSE_BYTES
                 && response.entries.iter().all(|entry| {
                     !entry.cursor.is_empty()
                         && valid_journal_cursor(&entry.cursor)
                         && entry.priority <= 7
+                        && (!system
+                            || (entry.message.len() <= 4096
+                                && !entry.source.is_empty()
+                                && entry.source.len() <= 255
+                                && match entry.category.as_str() {
+                                    "alert" => entry.priority <= 4,
+                                    "host" | "login" | "oom" | "service" => true,
+                                    _ => false,
+                                }))
                 })
         }
         _ => false,

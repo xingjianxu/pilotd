@@ -378,6 +378,7 @@ impl PilotdService for MockHub {
                                 resync_required: false,
                                 supports_systemd: false,
                                 supports_dhcp: false,
+                                supports_system_logs: false,
                                 supports_disk: false,
                             })),
                         }))

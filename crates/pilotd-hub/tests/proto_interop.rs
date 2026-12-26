@@ -152,7 +152,7 @@ async fn monitoring_stream_binding_ack_and_cpu_detail_lifecycle() {
     };
     assert_eq!(ack.protocol_version, PROTOCOL_VERSION);
     assert!(
-        !ack.supports_systemd,
+        !ack.supports_systemd && !ack.supports_system_logs,
         "legacy agents do not negotiate service access"
     );
     assert!(!ack.supports_disk);

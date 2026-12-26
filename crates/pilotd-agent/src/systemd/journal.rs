@@ -4,7 +4,9 @@ use std::io;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
-use pilotd_proto::v1::JournalEntry;
+use super::events::{self, Origin};
+use crate::config::SystemdConfig;
+use pilotd_proto::v1::{JournalEntry, SystemLogFilter, SystemdResponse};
 use prost::Message as _;
 
 use super::native::{self, Api, SdJournal};
@@ -29,7 +31,7 @@ impl Drop for Journal {
 }
 
 impl Journal {
-    fn open(unit: &str) -> Result<Self> {
+    fn open() -> Result<Self> {
         let api = native::api()?;
         let mut journal = Self {
             api,
@@ -51,6 +53,12 @@ impl Journal {
                 MESSAGE_LIMIT + b"MESSAGE=".len() + 1,
             ))?;
         }
+        Ok(journal)
+    }
+
+    fn for_unit(unit: &str) -> Result<Self> {
+        let mut journal = Self::open()?;
+        let api = journal.api;
         journal.add_match(&format!("_SYSTEMD_UNIT={unit}"))?;
         unsafe { check_errno((api.sd_journal_add_disjunction)(journal.raw))? };
         // UNIT is user-controlled unless the entry came from the system manager.
@@ -119,6 +127,38 @@ impl Journal {
         bytes.get(field.to_bytes().len() + 1..).ok_or("failed")
     }
 
+    fn field(&mut self, name: &CStr) -> Result<String> {
+        let data = self.data(name)?;
+        if data.len() > 255 || data == b"[truncated]" {
+            return Err("failed");
+        }
+        Ok(std::str::from_utf8(data).map_err(|_| "failed")?.to_owned())
+    }
+
+    fn origin(&mut self) -> Result<Origin> {
+        let manager = self.data(c"_PID")? == b"1" && self.data(c"_UID")? == b"0";
+        let unit = self.field(c"_SYSTEMD_UNIT")?;
+        let target = if manager || unit == "systemd-oomd.service" {
+            self.field(c"UNIT")?
+        } else {
+            String::new()
+        };
+        Ok(Origin {
+            manager,
+            unit,
+            target,
+            kernel: self.data(c"_TRANSPORT")? == b"kernel",
+            comm: String::from_utf8_lossy(self.data(c"_COMM")?)
+                .chars()
+                .take(63)
+                .collect(),
+            id: String::from_utf8_lossy(self.data(c"MESSAGE_ID")?)
+                .chars()
+                .take(33)
+                .collect(),
+        })
+    }
+
     fn entry(&mut self) -> Result<JournalEntry> {
         let mut micros: u64 = 0;
         let mut cursor: *mut c_char = null_mut();
@@ -163,6 +203,7 @@ impl Journal {
             timestamp_ms: (micros / 1_000) as i64,
             priority,
             message,
+            ..Default::default()
         })
     }
 }
@@ -173,7 +214,7 @@ pub(super) fn read(
     forward: bool,
     deadline: Instant,
 ) -> Result<(Vec<JournalEntry>, bool)> {
-    let mut journal = Journal::open(unit)?;
+    let mut journal = Journal::for_unit(unit)?;
     journal.seek(cursor)?;
     let mut entries = Vec::new();
     let mut remaining = JOURNAL_BUDGET - 64;
@@ -199,6 +240,68 @@ pub(super) fn read(
         entries.reverse();
     }
     Ok((entries, has_more))
+}
+
+// Scan cursors include rejected candidates. A selective filter must not cause
+// repeated scans of the same range, even if a whole page has no visible rows.
+pub(super) fn read_system(
+    policy: &SystemdConfig,
+    filter: &SystemLogFilter,
+    cursor: &CStr,
+    follow: bool,
+    deadline: Instant,
+    response: &mut SystemdResponse,
+) -> Result<()> {
+    const MAX_SCANNED: usize = 4096;
+    let mut journal = Journal::open()?;
+    for (index, field) in events::candidates().enumerate() {
+        if index != 0 {
+            unsafe { check_errno((journal.api.sd_journal_add_disjunction)(journal.raw))? };
+        }
+        journal.add_match(&field)?;
+    }
+    journal.seek(cursor)?;
+    let forward = follow && !cursor.is_empty();
+    let mut remaining = JOURNAL_BUDGET - 2 * MAX_CURSOR - 64;
+    let mut scanned = 0;
+    while journal.step(forward)? {
+        if scanned == MAX_SCANNED
+            || response.entries.len() == PAGE_ENTRIES
+            || Instant::now() >= deadline
+        {
+            if scanned == 0 {
+                return Err("timeout");
+            }
+            response.has_more = true;
+            break;
+        }
+        let mut entry = journal.entry()?;
+        let origin = journal.origin()?;
+        if scanned == 0 && !forward {
+            response.newest_cursor.clone_from(&entry.cursor);
+        }
+        scanned += 1;
+        let classification = origin
+            .classify(policy, entry.priority, &entry.message)
+            .filter(|(kind, _)| filter.accepts(kind, entry.priority));
+        if let Some((category, source)) = classification {
+            entry.category = category.into();
+            entry.source = source.into();
+            let Some(bytes) = remaining.checked_sub(entry.encoded_len() + 8) else {
+                response.has_more = true;
+                break;
+            };
+            remaining = bytes;
+            response.scan_cursor.clone_from(&entry.cursor);
+            response.entries.push(entry);
+        } else {
+            response.scan_cursor = entry.cursor;
+        }
+    }
+    if !forward {
+        response.entries.reverse();
+    }
+    Ok(())
 }
 
 fn check_local_journal_permissions() -> Result<()> {

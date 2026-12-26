@@ -38,6 +38,7 @@ pub struct NodeRecord {
     supports_systemd: bool,
     supports_dhcp: bool,
     supports_disk: bool,
+    supports_system_logs: bool,
 }
 
 type ControlSenderMap = HashMap<String, (String, mpsc::Sender<Result<HubControl, Status>>)>;
@@ -76,6 +77,7 @@ impl NodeRegistry {
                 node.supports_systemd = false;
                 node.supports_dhcp = false;
                 node.supports_disk = false;
+                node.supports_system_logs = false;
             }
         }
     }
@@ -109,6 +111,7 @@ impl NodeRegistry {
                     supports_systemd: hello.supports_systemd,
                     supports_dhcp: hello.supports_dhcp,
                     supports_disk: hello.supports_disk,
+                    supports_system_logs: hello.supports_system_logs,
                 });
             if entry.session_id != hello.session_id {
                 entry.session_changes = entry.session_changes.saturating_add(1);
@@ -130,6 +133,7 @@ impl NodeRegistry {
             entry.supports_systemd = hello.supports_systemd;
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_disk = hello.supports_disk;
+            entry.supports_system_logs = hello.supports_system_logs;
         }
     }
 
@@ -183,11 +187,15 @@ impl NodeRegistry {
             .is_some_and(|node| node.supports_systemd && node.conn_id.as_deref() == Some(conn_id))
     }
 
-    pub(crate) fn systemd_peer(&self, node_id: &str) -> Result<SystemdPeer, SystemdError> {
+    pub(crate) fn systemd_peer(
+        &self,
+        node_id: &str,
+        system_logs: bool,
+    ) -> Result<SystemdPeer, SystemdError> {
         let nodes = self.nodes.lock().expect("node registry mutex poisoned");
         let node = nodes.get(node_id).ok_or(SystemdError::UnknownNode)?;
         let conn_id = node.conn_id.as_deref().ok_or(SystemdError::Offline)?;
-        if !node.supports_systemd {
+        if !node.supports_systemd || (system_logs && !node.supports_system_logs) {
             return Err(SystemdError::Unsupported);
         }
         self.systemd.peer(conn_id)
@@ -363,5 +371,42 @@ impl NodeRegistry {
 
     pub fn get(&self, node_id: &str) -> Option<NodeRecord> {
         self.nodes.lock().ok().and_then(|g| g.get(node_id).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_log_capability_does_not_survive_takeover_by_service_only_agent() {
+        let registry = NodeRegistry::default();
+        let mut hello = HelloReq {
+            node_id: "node".into(),
+            supports_systemd: true,
+            supports_system_logs: true,
+            ..Default::default()
+        };
+        registry.on_hello(&hello, "old", 0);
+        assert!(matches!(
+            registry.systemd_peer("node", true),
+            Err(SystemdError::Unavailable)
+        ));
+        registry.takeover_conn("node", "new");
+        hello.supports_system_logs = false;
+        registry.on_hello(&hello, "new", 0);
+        assert!(matches!(
+            registry.systemd_peer("node", true),
+            Err(SystemdError::Unsupported)
+        ));
+        assert!(matches!(
+            registry.systemd_peer("node", false),
+            Err(SystemdError::Unavailable)
+        ));
+        registry.on_disconnect("node", "new");
+        assert!(matches!(
+            registry.systemd_peer("node", true),
+            Err(SystemdError::Offline)
+        ));
     }
 }

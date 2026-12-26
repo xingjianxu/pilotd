@@ -265,6 +265,7 @@ async fn run_transport_loop(
             arch: arch.clone(),
             supports_systemd: true,
             supports_dhcp: true,
+            supports_system_logs: true,
             supports_disk: true,
         };
         let _ = ctrl_tx
@@ -379,9 +380,13 @@ async fn run_transport_loop(
         let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
         let mut flow_cancel: Option<CancellationToken> = None;
         let mut flow_snap_seq = 0u64;
-        let systemd_task = hello_ack
-            .supports_systemd
-            .then(|| tokio::spawn(systemd.clone().run(client.clone(), conn_id.clone())));
+        let systemd_task = hello_ack.supports_systemd.then(|| {
+            tokio::spawn(systemd.clone().run(
+                client.clone(),
+                conn_id.clone(),
+                hello_ack.supports_system_logs,
+            ))
+        });
         let dhcp_task = hello_ack
             .supports_dhcp
             .then(|| tokio::spawn(dhcp.clone().run_dhcp(client.clone(), conn_id.clone())));

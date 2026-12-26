@@ -8,7 +8,9 @@ use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pilotd_proto::v1::{JournalEntry, SystemdOperation, SystemdResponse, SystemdService};
+use pilotd_proto::v1::{
+    JournalEntry, SystemLogFilter, SystemdOperation, SystemdResponse, SystemdService,
+};
 use pilotd_proto::validate::valid_systemd_service_name;
 use serde::Deserialize;
 use tokio::sync::OwnedSemaphorePermit;
@@ -83,7 +85,7 @@ pub(super) async fn list_services(
         Ok((session_id, _)) => session_id,
         Err(response) => return no_store(response),
     };
-    let peer = match state.nodes.systemd_peer(&node_id) {
+    let peer = match state.nodes.systemd_peer(&node_id, false) {
         Ok(peer) => peer,
         Err(error) => return request_error(error),
     };
@@ -150,7 +152,7 @@ pub(super) async fn service_action(
         source: peer_ip(source),
         result: SystemdError::ResultUnknown.code(),
     };
-    let result = match state.nodes.systemd_peer(&node_id) {
+    let result = match state.nodes.systemd_peer(&node_id, false) {
         Ok(peer) => {
             peer.request(operation, request.unit.clone(), String::new())
                 .await
@@ -172,8 +174,109 @@ fn journal_entries(entries: Vec<JournalEntry>) -> Vec<JournalEntryDto> {
             timestamp_ms: entry.timestamp_ms,
             priority: entry.priority,
             message: entry.message,
+            source: entry.source,
+            category: entry.category,
         })
         .collect()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct SystemLogsQuery {
+    category: String,
+    max_priority: Option<u32>,
+    cursor: String,
+}
+
+#[derive(Clone)]
+pub(super) enum JournalTarget {
+    Unit(String),
+    System {
+        subscription_id: u32,
+        filter: SystemLogFilter,
+    },
+}
+
+impl JournalTarget {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Unit(unit) => valid_systemd_service_name(unit, false),
+            Self::System { filter, .. } => filter.valid(),
+        }
+    }
+
+    fn is_system(&self) -> bool {
+        matches!(self, Self::System { .. })
+    }
+
+    async fn request(
+        &self,
+        peer: &SystemdPeer,
+        cursor: String,
+        follow: bool,
+    ) -> Result<SystemdResponse, SystemdError> {
+        match self {
+            Self::Unit(unit) => {
+                peer.request(
+                    if follow {
+                        SystemdOperation::Follow
+                    } else {
+                        SystemdOperation::Logs
+                    },
+                    unit.clone(),
+                    cursor,
+                )
+                .await
+            }
+            Self::System { filter, .. } => {
+                let result = peer
+                    .request_filtered(
+                        if follow {
+                            SystemdOperation::SystemFollow
+                        } else {
+                            SystemdOperation::SystemLogs
+                        },
+                        String::new(),
+                        cursor,
+                        Some(filter.clone()),
+                    )
+                    .await?;
+                if result
+                    .entries
+                    .iter()
+                    .any(|e| !filter.accepts(&e.category, e.priority))
+                {
+                    return Err(SystemdError::Failed);
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    fn frame(
+        &self,
+        node_id: &str,
+        entries: Vec<JournalEntryDto>,
+        error: String,
+    ) -> WsServerMessage {
+        let node_id = node_id.chars().take(255).collect();
+        match self {
+            Self::Unit(unit) => WsServerMessage::Journal {
+                node_id,
+                unit: unit.chars().take(255).collect(),
+                entries,
+                error,
+            },
+            Self::System {
+                subscription_id, ..
+            } => WsServerMessage::SystemJournal {
+                node_id,
+                subscription_id: *subscription_id,
+                entries,
+                error,
+            },
+        }
+    }
 }
 
 pub(super) async fn query_logs(
@@ -182,23 +285,64 @@ pub(super) async fn query_logs(
     Path(node_id): Path<String>,
     query: Result<Query<SystemdLogsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
+    read_logs(
+        state,
+        headers,
+        node_id,
+        query
+            .ok()
+            .map(|Query(q)| (JournalTarget::Unit(q.unit), q.cursor)),
+    )
+    .await
+}
+
+pub(super) async fn query_system_logs(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+    query: Result<Query<SystemLogsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    read_logs(
+        state,
+        headers,
+        node_id,
+        query.ok().map(|Query(q)| {
+            (
+                JournalTarget::System {
+                    subscription_id: 0,
+                    filter: SystemLogFilter {
+                        category: q.category,
+                        max_priority: q.max_priority,
+                    },
+                },
+                q.cursor,
+            )
+        }),
+    )
+    .await
+}
+
+async fn read_logs(
+    state: WebState,
+    headers: HeaderMap,
+    node_id: String,
+    query: Option<(JournalTarget, String)>,
+) -> Response {
     let session_id = match require_session(&state, &headers) {
-        Ok((session_id, _)) => session_id,
+        Ok((id, _)) => id,
         Err(response) => return no_store(response),
     };
-    let Ok(Query(query)) = query else {
+    let Some((target, cursor)) = query else {
         return request_error(SystemdError::Invalid);
     };
-    if !valid_systemd_service_name(&query.unit, false) || !valid_journal_cursor(&query.cursor) {
+    if !target.valid() || !valid_journal_cursor(&cursor) {
         return request_error(SystemdError::Invalid);
     }
-    let peer = match state.nodes.systemd_peer(&node_id) {
+    let peer = match state.nodes.systemd_peer(&node_id, target.is_system()) {
         Ok(peer) => peer,
         Err(error) => return request_error(error),
     };
-    let result = peer
-        .request(SystemdOperation::Logs, query.unit, query.cursor)
-        .await;
+    let result = target.request(&peer, cursor, false).await;
     if state.sessions.get(&session_id).is_none() {
         return no_store(json_error(
             StatusCode::UNAUTHORIZED,
@@ -210,6 +354,8 @@ pub(super) async fn query_logs(
             Json(SystemdLogsResponseDto {
                 entries: journal_entries(response.entries),
                 has_more: response.has_more,
+                scan_cursor: response.scan_cursor,
+                newest_cursor: response.newest_cursor,
             })
             .into_response(),
         ),
@@ -221,7 +367,7 @@ type JournalRequest = Pin<Box<dyn Future<Output = Result<SystemdResponse, System
 
 pub(super) struct JournalFollow {
     node_id: String,
-    unit: String,
+    target: JournalTarget,
     cursor: String,
     peer: SystemdPeer,
     pending: JournalRequest,
@@ -232,27 +378,22 @@ impl JournalFollow {
     pub(super) fn start(
         state: &WebState,
         node_id: &str,
-        unit: &str,
+        target: &JournalTarget,
         cursor: String,
     ) -> Result<Self, SystemdError> {
         if node_id.is_empty()
             || node_id.len() > 255
-            || !valid_systemd_service_name(unit, false)
+            || !target.valid()
             || !valid_journal_cursor(&cursor)
         {
             return Err(SystemdError::Invalid);
         }
-        let peer = state.nodes.systemd_peer(node_id)?;
+        let peer = state.nodes.systemd_peer(node_id, target.is_system())?;
         let slot = state.nodes.systemd.follow_slot()?;
         Ok(Self {
             node_id: node_id.to_owned(),
-            pending: follow_request(
-                peer.clone(),
-                unit.to_owned(),
-                cursor.clone(),
-                Duration::ZERO,
-            ),
-            unit: unit.to_owned(),
+            pending: follow_request(peer.clone(), target.clone(), cursor.clone(), Duration::ZERO),
+            target: target.clone(),
             cursor,
             peer,
             _slot: slot,
@@ -270,34 +411,42 @@ impl JournalFollow {
     ) -> Result<Option<String>, SystemdError> {
         let mut entries = journal_entries(response.entries);
         let mut frame = None;
+        // A first follow without a boundary reads the tail backwards.
+        // Otherwise advance over rejected candidates even on an empty page.
+        let mut boundary = if self.cursor.is_empty() {
+            response.newest_cursor
+        } else {
+            response.scan_cursor
+        };
         // JSON escaping expands some journal messages. Keep the frame within the websocket
         // budget. Entries beyond the sent cursor are fetched on the next request.
         while !entries.is_empty() {
-            let mut message = WsServerMessage::Journal {
-                node_id: self.node_id.clone(),
-                unit: self.unit.clone(),
-                entries,
-                error: String::new(),
-            };
+            let message = self.target.frame(&self.node_id, entries, String::new());
             let json = serde_json::to_string(&message).map_err(|_| SystemdError::Failed)?;
-            let WsServerMessage::Journal { entries: batch, .. } = &mut message else {
-                unreachable!();
+            entries = match message {
+                WsServerMessage::Journal { entries, .. }
+                | WsServerMessage::SystemJournal { entries, .. } => entries,
+                _ => unreachable!(),
             };
             if json.len() <= max_frame_bytes {
-                self.cursor
-                    .clone_from(&batch.last().expect("nonempty journal batch").cursor);
+                if boundary.is_empty() {
+                    boundary.clone_from(&entries.last().expect("nonempty batch").cursor);
+                }
                 frame = Some(json);
                 break;
             }
-            entries = std::mem::take(batch);
+            boundary.clear();
             if entries.len() == 1 {
                 return Err(SystemdError::Busy);
             }
             entries.truncate(entries.len() / 2);
         }
+        if !boundary.is_empty() {
+            self.cursor = boundary;
+        }
         self.pending = follow_request(
             self.peer.clone(),
-            self.unit.clone(),
+            self.target.clone(),
             self.cursor.clone(),
             FOLLOW_INTERVAL,
         );
@@ -305,13 +454,13 @@ impl JournalFollow {
     }
 
     pub(super) fn error_frame(&self, error: SystemdError) -> String {
-        journal_error(&self.node_id, &self.unit, error)
+        journal_error(&self.node_id, &self.target, error)
     }
 }
 
 fn follow_request(
     peer: SystemdPeer,
-    unit: String,
+    target: JournalTarget,
     cursor: String,
     delay: Duration,
 ) -> JournalRequest {
@@ -319,16 +468,58 @@ fn follow_request(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        peer.request(SystemdOperation::Follow, unit, cursor).await
+        target.request(&peer, cursor, true).await
     })
 }
 
-pub(super) fn journal_error(node_id: &str, unit: &str, error: SystemdError) -> String {
-    serde_json::to_string(&WsServerMessage::Journal {
-        node_id: node_id.chars().take(255).collect(),
-        unit: unit.chars().take(255).collect(),
-        entries: Vec::new(),
-        error: error.code().into(),
-    })
-    .expect("journal error frame is serializable")
+pub(super) fn journal_error(node_id: &str, target: &JournalTarget, error: SystemdError) -> String {
+    serde_json::to_string(&target.frame(node_id, Vec::new(), error.code().into()))
+        .expect("journal error frame is serializable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{auth::StreamCancel, systemd::SystemdBroker};
+
+    #[tokio::test]
+    async fn follow_advances_over_filtered_rows_but_never_past_unsent_entries() {
+        let broker = SystemdBroker::default();
+        let (_conn, _stream) = broker.attach("conn".into(), StreamCancel::new()).unwrap();
+        let mut follow = JournalFollow {
+            node_id: "node".into(),
+            target: JournalTarget::System {
+                subscription_id: 7,
+                filter: Default::default(),
+            },
+            cursor: "first".into(),
+            peer: broker.peer("conn").unwrap(),
+            pending: Box::pin(std::future::pending()),
+            _slot: broker.follow_slot().unwrap(),
+        };
+        let empty = SystemdResponse {
+            scan_cursor: "filtered".into(),
+            ..Default::default()
+        };
+        assert!(follow.advance(empty, 1024).unwrap().is_none());
+        assert_eq!(follow.cursor, "filtered");
+        let response = SystemdResponse {
+            entries: ["a", "b"]
+                .into_iter()
+                .map(|cursor| JournalEntry {
+                    cursor: cursor.into(),
+                    message: "x".repeat(600),
+                    ..Default::default()
+                })
+                .collect(),
+            scan_cursor: "after".into(),
+            ..Default::default()
+        };
+        let frame = follow.advance(response, 1024).unwrap().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(json["type"], "system_journal");
+        assert_eq!(json["subscription_id"], 7);
+        assert_eq!(json["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(follow.cursor, "a");
+    }
 }

@@ -46,7 +46,7 @@ cat >/etc/systemd/system/fixture.service <<'UNIT'
 [Unit]
 Description=Pilotd isolated journal test
 [Service]
-ExecStart=/bin/bash -c 'for n in {1..260}; do echo pilotd-journal-marker-$n; done; while sleep 1; do echo follow-$RANDOM; done'
+ExecStart=/bin/bash -c 'echo pilotd-ordinary-info; for n in {1..260}; do echo "<4>pilotd-journal-marker-$n"; done; while sleep 1; do echo "<4>follow-$RANDOM"; done'
 UNIT
 cat >/etc/systemd/system/broken.service <<'UNIT'
 [Service]
@@ -55,7 +55,7 @@ ExecStart=/bin/false
 UNIT
 cat >/etc/systemd/system/hidden-one.service <<'UNIT'
 [Service]
-ExecStart=/bin/sleep infinity
+ExecStart=/bin/bash -c 'echo "<3>pilotd-private-marker"; exec sleep infinity'
 UNIT
 cp /etc/systemd/system/hidden-one.service /etc/systemd/system/secret.service
 ln -s fixture.service /etc/systemd/system/alias.service
@@ -150,13 +150,25 @@ for i in {1..30}; do
 done
 jq -e '.has_more and (.entries|length)==200 and any(.entries[]; .message=="pilotd-journal-marker-260")' <<<"$page" >/dev/null
 cursor="$(jq -r '.entries[0].cursor|@uri' <<<"$page")"
+system_logs="$base/system-logs"
+expect_error invalid "$system_logs?category=unknown"
+expect_error invalid "$system_logs?max_priority=8"
+system_page="$(api "$system_logs")"
+jq -e '.has_more and (.entries|length)==200 and any(.entries[]; .message=="pilotd-journal-marker-260" and .priority==4 and .category=="alert" and .source=="fixture.service")' <<<"$system_page" >/dev/null
+system_cursor="$(jq -er '.scan_cursor|@uri' <<<"$system_page")"
+api "$system_logs?category=service" | jq -e 'any(.entries[]; .source=="fixture.service" and .priority>4) and all(.entries[]; .category=="service" and .source!="hidden-one.service" and .source!="secret.service")' >/dev/null
+api "$system_logs?max_priority=3" | jq -e 'all(.entries[]; .priority<=3 and .message!="pilotd-private-marker")' >/dev/null
 podman exec "$guest" journalctl --rotate
+system_older="$(api "$system_logs?cursor=$system_cursor")"
+printf '%s\n' "$system_older" "$system_page" | jq -es 'map(.entries[]) | (map(.cursor) | length==(unique|length)) and (map(.message | select(startswith("pilotd-journal-marker-"))) | length==260) and all(.message!="pilotd-ordinary-info" and .message!="pilotd-private-marker")' >/dev/null
+echo "System journal filtering, policy and rotation PASS"
 older="$(api "$logs&cursor=$cursor")"
 printf '%s\n' "$older" "$page" | jq -es 'map(.entries[]) | (map(.cursor) | length==(unique|length)) and (map(.message | select(startswith("pilotd-journal-marker-"))) | length==260)' >/dev/null
 # Expire the old cursor only inside the disposable guest.
 sleep 2
 podman exec "$guest" journalctl --vacuum-time=1s --quiet
 expect_error cursor_expired "$logs&cursor=$cursor"
+expect_error cursor_expired "$system_logs?cursor=$system_cursor"
 action fixture stop
 api "$base/services" | jq -e '.services | any(.name=="fixture.service" and .active_state=="inactive")' >/dev/null
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
@@ -177,6 +189,13 @@ test "$(samples fixture)" -gt 0
 test "$(samples hidden-one)" -eq 0
 test "$(samples secret)" -eq 0
 echo "Systemd periodic discovery and exclusions PASS"
+# A page of filtered candidates must be traversable even without a visible row.
+podman exec "$guest" bash -ec 'for n in {1..4150}; do echo "pilotd-sparse-$n"; done | systemd-cat -p warning; journalctl --sync'
+sparse="$(api "$system_logs?category=service")"
+jq -e '.has_more and .entries==[] and (.scan_cursor|length)>0' <<<"$sparse" >/dev/null
+boundary="$(jq -er '.scan_cursor|@uri' <<<"$sparse")"
+api "$system_logs?category=service&cursor=$boundary" | jq -e 'any(.entries[]; .source=="fixture.service")' >/dev/null
+echo "System journal sparse pagination PASS"
 # Include the live SQLite database, WAL, Agent state and both application logs.
 podman exec "$guest" bash -c 'if grep -aFrql pilotd-journal-marker- /pilotd/agent /pilotd/agent.log; then exit 1; else test "$?" -eq 1; fi'
 if grep -aFrql 'pilotd-journal-marker-' "$root/data" "$root/logs"; then

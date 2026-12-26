@@ -30,11 +30,11 @@ impl ServiceWorker {
         }
     }
 
-    pub(super) async fn run(self, mut client: AgentGrpcClient, conn_id: String) {
+    pub(super) async fn run(self, mut client: AgentGrpcClient, conn_id: String, system_logs: bool) {
         loop {
             let (tx, rx) = mpsc::channel(2);
             match client.open_systemd_stream(&conn_id, rx).await {
-                Ok(requests) => self.serve(requests, tx).await,
+                Ok(requests) => self.serve(requests, tx, system_logs).await,
                 Err(e) if e.code() == tonic::Code::Unimplemented => return,
                 Err(_) => {}
             }
@@ -46,6 +46,7 @@ impl ServiceWorker {
         &self,
         mut requests: tonic::Streaming<pilotd_proto::v1::SystemdRequest>,
         tx: mpsc::Sender<SystemdResponse>,
+        system_logs: bool,
     ) {
         let mut running = HashMap::<u64, CancellationToken>::new();
         let lifetime = CancellationToken::new();
@@ -72,6 +73,25 @@ impl ServiceWorker {
             if op == SystemdOperation::Cancel {
                 if let Some(token) = running.get(&id) {
                     token.cancel();
+                }
+                continue;
+            }
+            if !system_logs
+                && matches!(
+                    op,
+                    SystemdOperation::SystemLogs | SystemdOperation::SystemFollow
+                )
+            {
+                if tx
+                    .send(SystemdResponse {
+                        request_id: id,
+                        error: "unsupported".into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
                 continue;
             }

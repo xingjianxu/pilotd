@@ -981,12 +981,16 @@ pub struct JournalEntryDto {
     pub timestamp_ms: i64,
     pub priority: u32,
     pub message: String,
+    pub category: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SystemdLogsResponseDto {
     pub entries: Vec<JournalEntryDto>,
     pub has_more: bool,
+    pub scan_cursor: String,
+    pub newest_cursor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1010,6 +1014,15 @@ pub enum WsClientMessage {
         unit: String,
         #[serde(default)]
         cursor: String,
+    },
+    SystemJournalFollow {
+        node_id: String,
+        subscription_id: u32,
+        #[serde(default)]
+        cursor: String,
+        #[serde(default)]
+        category: String,
+        max_priority: Option<u32>,
     },
     JournalCancel,
 }
@@ -1047,6 +1060,12 @@ pub enum WsServerMessage {
     },
     Error {
         message: String,
+    },
+    SystemJournal {
+        node_id: String,
+        subscription_id: u32,
+        entries: Vec<JournalEntryDto>,
+        error: String,
     },
     Journal {
         node_id: String,

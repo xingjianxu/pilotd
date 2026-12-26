@@ -58,6 +58,10 @@ ETC_DIR="$RUNTIME_DIR/etc"
 DATA_DIR="$RUNTIME_DIR/data"
 RUN_DIR="$RUNTIME_DIR/run"
 LOG_DIR="$RUNTIME_DIR/logs"
+SERVICE_TARGET=all
+if [[ -f "$ETC_DIR/agent-vms.ssh-config" ]]; then
+  SERVICE_TARGET=hub
+fi
 
 mkdir -p "$BIN_DIR" "$ETC_DIR/certs" "$DATA_DIR/hub" "$DATA_DIR/agent" "$RUN_DIR" "$LOG_DIR"
 chmod 0750 "$DATA_DIR/hub" "$DATA_DIR/agent" "$RUN_DIR"
@@ -216,7 +220,7 @@ fi
 
 rollback() {
   echo "[deploy] ROLLBACK triggered" >&2
-  "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop all >/dev/null 2>&1 || true
+  "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop "$SERVICE_TARGET" >/dev/null 2>&1 || true
   if jq -e '.database_exists and (.metric_series | not)' "$STORAGE_BEFORE" >/dev/null; then
     local storage_after
     if ! storage_after="$("$NEW_BIN_DIR/pilotd-hub" --storage-info --config "$ETC_DIR/hub.toml")"; then
@@ -236,8 +240,8 @@ rollback() {
     install -m 0755 "$BACKUP_DIR/pilotd-agent" "$BIN_DIR/pilotd-agent.rollback"
     mv -f "$BIN_DIR/pilotd-hub.rollback" "$BIN_DIR/pilotd-hub"
     mv -f "$BIN_DIR/pilotd-agent.rollback" "$BIN_DIR/pilotd-agent"
-    "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" start all
-    "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" health >/dev/null
+    "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" start "$SERVICE_TARGET"
+    "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" health "$SERVICE_TARGET" >/dev/null
     echo "[deploy] rollback complete; previous binaries restored and healthy" >&2
   else
     rm -f "$BIN_DIR/pilotd-hub" "$BIN_DIR/pilotd-agent"
@@ -245,7 +249,7 @@ rollback() {
   fi
 }
 
-"$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop all
+"$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" stop "$SERVICE_TARGET"
 if ! "$NEW_BIN_DIR/pilotd-hub" --prepare-storage --config "$ETC_DIR/hub.toml"; then
   rollback
   exit 1
@@ -263,15 +267,18 @@ if [[ "$INJECT_FAIL_AFTER_INSTALL" -eq 1 ]]; then
 fi
 
 TARGET_STARTED=1
-if ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" start all \
-  || ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" health >/dev/null; then
+if ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" start "$SERVICE_TARGET" \
+  || ! "$SOURCE_DIR/scripts/dev-ctl.sh" --runtime-dir "$RUNTIME_DIR" health "$SERVICE_TARGET" >/dev/null; then
   rollback
   exit 1
 fi
 
 DEPLOYED_HUB_SHA="$(jq -r '.git_sha' "$RUN_DIR/hub-status.json")"
-DEPLOYED_AGENT_SHA="$(jq -r '.git_sha' "$RUN_DIR/agent-status.json")"
-if [[ "$DEPLOYED_HUB_SHA" != "$TARGET_SHA" || "$DEPLOYED_AGENT_SHA" != "$TARGET_SHA" ]]; then
+DEPLOYED_AGENT_SHA=""
+if [[ "$SERVICE_TARGET" == all ]]; then
+  DEPLOYED_AGENT_SHA="$(jq -r '.git_sha' "$RUN_DIR/agent-status.json")"
+fi
+if [[ "$DEPLOYED_HUB_SHA" != "$TARGET_SHA" || ( "$SERVICE_TARGET" == all && "$DEPLOYED_AGENT_SHA" != "$TARGET_SHA" ) ]]; then
   echo "error: running git_sha mismatch (expected $TARGET_SHA, hub=$DEPLOYED_HUB_SHA, agent=$DEPLOYED_AGENT_SHA)" >&2
   rollback
   exit 1

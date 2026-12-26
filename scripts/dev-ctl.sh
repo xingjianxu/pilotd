@@ -23,7 +23,7 @@ TARGET="${2:-all}"
 RUNTIME_DIR="${RUNTIME_DIR%/}"
 
 if [[ -z "$ACTION" ]]; then
-  echo "usage: $0 [--runtime-dir <dir>] {start|stop|restart} [hub|agent|all] | status | version | health" >&2
+  echo "usage: $0 [--runtime-dir <dir>] {start|stop|restart} [hub|agent|all] | status | version | health [hub|agent|all]" >&2
   exit 2
 fi
 
@@ -31,6 +31,18 @@ BIN_DIR="$RUNTIME_DIR/bin"
 ETC_DIR="$RUNTIME_DIR/etc"
 RUN_DIR="$RUNTIME_DIR/run"
 LOG_DIR="$RUNTIME_DIR/logs"
+
+VM_AGENTS=0
+if [[ -f "$ETC_DIR/agent-vms.ssh-config" ]]; then
+  VM_AGENTS=1
+  case "$ACTION:$TARGET" in
+    start:agent|restart:agent|health:agent)
+      echo "error: Agent services are managed on the development VMs" >&2
+      exit 2
+      ;;
+    *:all) TARGET=hub ;;
+  esac
+fi
 
 pid_file() {
   case "$1" in
@@ -163,7 +175,16 @@ hub_health() {
   local host_listen="${listen/0.0.0.0/127.0.0.1}"
   host_listen="${host_listen/\[::\]/[::1]}"
   local url="https://${host_listen}/healthz"
-  if [[ -f "$ca" ]]; then
+  if [[ -f "$ETC_DIR/hub-health-name" ]]; then
+    local name
+    read -r name < "$ETC_DIR/hub-health-name"
+    if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+      echo "error: invalid Hub TLS name in $ETC_DIR/hub-health-name" >&2
+      return 1
+    fi
+    curl -fsS --max-time 5 --noproxy '*' \
+      --resolve "$name:${host_listen##*:}:${host_listen%:*}" "https://$name:${host_listen##*:}/healthz"
+  elif [[ -f "$ca" ]]; then
     curl -fsS --max-time 5 --cacert "$ca" "$url"
   else
     curl -fsS --max-time 5 "$url"
@@ -184,6 +205,10 @@ case "$ACTION" in
     ;;
   status)
     for svc in hub agent; do
+      if [[ "$svc" == agent && "$VM_AGENTS" -eq 1 ]]; then
+        echo "agent: managed on the development VMs"
+        continue
+      fi
       if is_running "$svc"; then
         sjson="{}"
         if [[ -f "$(status_file "$svc")" ]]; then
@@ -218,22 +243,30 @@ case "$ACTION" in
     done
     ;;
   health)
-    if ! is_running hub; then
-      echo "error: pilotd-hub is not running" >&2
-      exit 1
+    case "$TARGET" in
+      hub|agent|all) ;;
+      *) echo "error: unknown target '$TARGET' (expected hub|agent|all)" >&2; exit 2 ;;
+    esac
+    if [[ "$TARGET" != agent ]]; then
+      if ! is_running hub; then
+        echo "error: pilotd-hub is not running" >&2
+        exit 1
+      fi
+      hub_health
     fi
-    hub_health
-    if ! is_running agent; then
-      echo "error: pilotd-agent is not running" >&2
-      exit 1
+    if [[ "$TARGET" != hub ]]; then
+      if ! is_running agent; then
+        echo "error: pilotd-agent is not running" >&2
+        exit 1
+      fi
+      agent_ls="$(jq -r '.listening_sockets' "$(status_file agent)")"
+      if [[ "$agent_ls" != 0 ]]; then
+        echo "error: pilotd-agent listening_sockets=$agent_ls (expected 0)" >&2
+        exit 1
+      fi
+      cat "$(status_file agent)"
+      echo
     fi
-    agent_ls="$(jq -r '.listening_sockets' "$(status_file agent)")"
-    if [[ "$agent_ls" != "0" ]]; then
-      echo "error: pilotd-agent listening_sockets=$agent_ls (expected 0)" >&2
-      exit 1
-    fi
-    cat "$(status_file agent)"
-    echo
     ;;
   *)
     echo "error: unknown action '$ACTION'" >&2

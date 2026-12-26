@@ -13,7 +13,7 @@
 
 1. **极低资源占用**：弱性能虚拟机处于静态低频模式时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，单核平均 CPU 占用目标低于 0.5%。
 2. **零外部进程派生**：所有指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、受限本地文件与可选 eBPF 获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
-3. **本机授权**。系统服务默认开放监控、启停和日志。可在 Agent 上按名称或通配符排除，也可分别限制启停和日志。Hub 可以在 Agent 本地策略范围内下发采集周期、申请提频租约与订阅明细，协议不定义任何通用命令执行 RPC。主动探测与 eBPF 挂载必须由本机配置显式授权。
+3. **本机授权**。系统服务默认开放监控、启停和日志。可在 Agent 上按名称或通配符排除，也可分别限制启停和日志。Hub 可以在 Agent 本地策略范围内下发采集周期、申请提频租约与订阅明细，协议不定义任何通用命令执行 RPC。监测开关默认允许，主动探测仍需配置本机目标，eBPF 需要可用的观测点和系统权限。
 4. **低写入放大**：高频实时指标与瞬时连接快照仅驻留内存；SQLite 以批量事务写入聚合桶、缺口与累计确认进度。
 5. **按职责选取网络数据源**：接口与拓扑保留原生系统接口；Conntrack 仅提供低频容量/异常统计与按需连接明细；终端、策略及本机服务流量统一由本地授权的 eBPF 计量，不做 Conntrack 字节估算回退。
 
@@ -23,11 +23,11 @@
 
 | 档位 | 触发条件 | 默认采集周期 | 建议 Linux Capabilities |
 | :--- | :--- | :--- | :--- |
-| `basic` | 未开启任何增强策略（默认） | `15000 ms` | 空（`CapabilityBoundingSet=`、`AmbientCapabilities=`） |
+| `basic` | 未开启任何增强策略 | `15000 ms` | 空（`CapabilityBoundingSet=`、`AmbientCapabilities=`） |
 | `router` | `allow_conntrack_details = true` 或 `probe_targets` 非空（且未开启 eBPF） | `5000 ms` | `CAP_NET_ADMIN`（WireGuard / ctnetlink）、按需 `CAP_NET_RAW`（原始 ICMP） |
-| `router-ebpf` | `allow_ebpf_tc`、`allow_ebpf_cgroup`、`allow_domain_tracking` 任一为 `true` | `5000 ms` | `CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON` |
+| `router-ebpf`（默认策略） | `allow_ebpf_tc`、`allow_ebpf_cgroup`、`allow_domain_tracking` 任一为 `true` | `5000 ms` | `CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON` |
 
-默认采集周期同时受 `limits.min_interval_ms`（默认 `1000 ms`）及各模块最小周期钳制；若 `collector.default_interval_ms` 已显式配置，则优先采用该值（仍不低于 `min_interval_ms` 和 `1000 ms`）。
+策略档位不会自动授予 Linux Capabilities。默认采集周期同时受 `limits.min_interval_ms`（默认 `1000 ms`）及各模块最小周期钳制；若 `collector.default_interval_ms` 已显式配置，则优先采用该值（仍不低于 `min_interval_ms` 和 `1000 ms`）。
 
 ## 采集模块与非阻断降级
 

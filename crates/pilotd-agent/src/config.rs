@@ -212,17 +212,17 @@ pub struct PolicyConfig {
 impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
-            allow_users_query: false,
+            allow_users_query: true,
             allow_shell: true,
             shell_socket: "/run/pilotd-shell.sock".into(),
             terminal_ssh_port: None,
             allow_disk_query: true,
-            allow_ebpf_tc: false,
-            allow_ebpf_cgroup: false,
-            allow_conntrack_details: false,
-            allow_domain_tracking: false,
-            allow_dhcp_leases: false,
-            allow_dhcp_query: false,
+            allow_ebpf_tc: true,
+            allow_ebpf_cgroup: true,
+            allow_conntrack_details: true,
+            allow_domain_tracking: true,
+            allow_dhcp_leases: true,
+            allow_dhcp_query: true,
             dhcp_lease_file: None,
             probe_targets: Vec::new(),
         }
@@ -247,11 +247,11 @@ pub struct ProcessConfig {
 impl Default for ProcessConfig {
     fn default() -> Self {
         Self {
-            allow_list: false,
-            allow_io_table: false,
+            allow_list: true,
+            allow_io_table: true,
             allow_agent_diagnostics: true,
-            allow_memory_inspect: false,
-            allow_fd_summary: false,
+            allow_memory_inspect: true,
+            allow_fd_summary: true,
             allow_actions: false,
             allowed_target_uids: vec![],
             allowed_signals: vec![],
@@ -335,7 +335,7 @@ pub struct CollectorSection {
 impl Default for CollectorSection {
     fn default() -> Self {
         Self {
-            enable_all_by_default: false,
+            enable_all_by_default: true,
             default_interval_ms: None,
             systemd_units: vec!["*.service".into()],
             dbus_socket: None,
@@ -803,7 +803,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_basic_profile_with_zero_privileges() {
+    fn monitoring_defaults_apply_to_missing_empty_partial_and_packaged_settings() {
         let raw = r#"
 [node]
 node_id = "node-basic-1"
@@ -811,23 +811,45 @@ node_id = "node-basic-1"
 transport = "uds"
 uds_path = "/run/pilotd/hub.sock"
 "#;
-        let cfg: AgentConfig = toml::from_str(raw).unwrap();
-        cfg.validate(true).unwrap();
-        assert_eq!(cfg.profile_name(), "basic");
-        assert!(cfg.policy.allow_disk_query);
-        let policy: PolicyConfig = toml::from_str("allow_dhcp_query = false").unwrap();
-        assert!(policy.allow_disk_query);
-        assert!(policy.terminal_ssh_port.is_none());
-        assert!(cfg.policy.allow_shell && policy.allow_shell);
-        let denied: PolicyConfig = toml::from_str("allow_shell = false").unwrap();
-        assert!(!denied.allow_shell);
+        let empty = format!("{raw}[policy]\n[process]\n[collector]\n[systemd]\n");
+        let partial = format!("{raw}[policy]\nprobe_targets = []\n[process]\nmax_rows = 5\n");
+        let template = include_str!("../../../deploy/config/agent.toml.example");
+        for input in [raw, &empty, &partial, template] {
+            let cfg: AgentConfig = toml::from_str(input).unwrap();
+            cfg.validate(true).unwrap();
+            assert_eq!(cfg.profile_name(), "router-ebpf");
+            assert!(cfg.collector.enable_all_by_default);
+            let policy = cfg.policy;
+            assert!(policy.allow_disk_query && policy.allow_users_query);
+            assert!(policy.allow_dhcp_query && policy.allow_dhcp_leases);
+            assert!(policy.allow_ebpf_tc && policy.allow_ebpf_cgroup);
+            assert!(policy.allow_conntrack_details && policy.allow_domain_tracking);
+            assert!(policy.probe_targets.is_empty());
+            assert!(policy.terminal_ssh_port.is_none());
+            assert!(policy.allow_shell);
+            let process = cfg.process;
+            assert!(
+                process.allow_list && process.allow_io_table && process.allow_agent_diagnostics
+            );
+            assert!(process.allow_memory_inspect && process.allow_fd_summary);
+            assert!(!process.allow_actions);
+            assert!(cfg.systemd.system_logs_enabled && cfg.systemd.can_log("test.service"));
+        }
+    }
+
+    #[test]
+    fn explicit_denials_do_not_change_unrelated_defaults() {
+        let policy: PolicyConfig = toml::from_str(
+            "allow_disk_query = false\nallow_shell = false\nallow_dhcp_query = false",
+        )
+        .unwrap();
+        assert!(!policy.allow_disk_query && !policy.allow_shell && !policy.allow_dhcp_query);
+        assert!(policy.allow_dhcp_leases && policy.allow_users_query);
         assert!(toml::from_str::<PolicyConfig>("terminal_ssh_port = 0").is_err());
-        let denied: PolicyConfig = toml::from_str("allow_disk_query = false").unwrap();
-        assert!(!denied.allow_disk_query);
-        assert!(!cfg.policy.allow_ebpf_tc);
-        assert!(!cfg.policy.allow_ebpf_cgroup);
-        assert!(!cfg.policy.allow_conntrack_details);
-        assert!(!cfg.policy.allow_domain_tracking);
+        let process: ProcessConfig =
+            toml::from_str("allow_io_table = false\nallow_memory_inspect = false").unwrap();
+        assert!(!process.allow_io_table && !process.allow_memory_inspect);
+        assert!(process.allow_list && process.allow_fd_summary);
     }
 
     #[test]

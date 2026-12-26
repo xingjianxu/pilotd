@@ -285,7 +285,10 @@ async fn lease_coalescing_monotonic_expiry_policy_and_no_concurrent_collect() {
                 max_boost_ttl_secs: 60,
                 max_flow_entries: 500,
             },
-            policy: PolicyConfig::default(), // allow_conntrack_details = false
+            policy: PolicyConfig {
+                allow_conntrack_details: false,
+                ..Default::default()
+            },
             state_dir: dir.clone(),
             default_interval_ms: 15_000,
             ..SchedulerConfig::default()

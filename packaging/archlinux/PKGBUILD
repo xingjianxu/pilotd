@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=7
+pkgrel=8
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -29,12 +29,7 @@ sha256sums=(
 prepare() {
   cd "${pkgbase}-${pkgver}"
 
-  cat deploy/config/agent.toml.example - > "$srcdir/agent.toml" <<'EOF'
-
-[collector]
-# Request every module at startup, subject to local policy and available data sources.
-enable_all_by_default = true
-EOF
+  cp deploy/config/agent.toml.example "$srcdir/agent.toml"
 
   local host_triple
   host_triple="$(rustc -vV | sed -n 's/^host: //p')"

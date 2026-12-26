@@ -629,6 +629,8 @@ uds_path = "/run/pilotd/hub.sock"
         let start = ProcessDir::open(pid).unwrap().stat().unwrap().start_ticks;
         let limits = Arc::new(InspectionLimits::default());
         let mut first = Details::with_limits(limits.clone());
+        config.process.allow_list = false;
+        config.process.allow_memory_inspect = false;
         assert_eq!(first.sample(&config, pid, start, "detail"), Err("denied"));
 
         config.process.allow_list = true;
@@ -642,7 +644,6 @@ uds_path = "/run/pilotd/hub.sock"
         first.expire_at(first.next_expiry().unwrap());
         assert!(first.next_expiry().is_none());
 
-        config.process.allow_fd_summary = true;
         assert!(first.sample(&config, pid, start, "fds").is_ok());
         config.process.allow_memory_inspect = true;
         assert_eq!(

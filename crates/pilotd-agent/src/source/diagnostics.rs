@@ -705,6 +705,8 @@ mod tests {
         sampler.sample(&cfg, &status, None, false).unwrap();
         assert!(sampler.previous_threads.is_none());
         let limits = Default::default();
+        cfg.process.allow_memory_inspect = false;
+        cfg.process.allow_fd_summary = false;
         assert_eq!(Diagnostics::inspect(&cfg, &limits), Err("denied"));
         cfg.process.allow_fd_summary = true;
         let summary = Diagnostics::inspect(&cfg, &limits).unwrap();

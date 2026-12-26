@@ -102,9 +102,7 @@ start_agent() {
 test "$(http -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 401
 test "$(http -b "$root/cookies" -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 403
 cp "$root/etc/agent.toml" "$root/default-agent.toml"
-if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
-  printf '\n[process]\nallow_agent_diagnostics = true\n' >>"$root/etc/agent.toml"
-fi
+printf '\n[process]\nallow_list = false\n' >>"$root/etc/agent.toml"
 start_agent "$root/bin/pilotd-agent"
 wait_for '.error == "denied" and (has("rows") | not)'
 if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
@@ -117,7 +115,7 @@ cp "$root/default-agent.toml" "$root/etc/agent.toml"
 cat >>"$root/etc/agent.toml" <<'TOML'
 
 [process]
-allow_list = true
+allow_io_table = false
 TOML
 if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
   printf 'allow_agent_diagnostics = false\n' >>"$root/etc/agent.toml"
@@ -176,7 +174,7 @@ stop_agent
 wait_for '.error == "offline"'
 if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 || "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 ]]; then
   if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 ]]; then
-    printf 'allow_io_table = true\nallow_memory_inspect = true\nallow_fd_summary = true\n' >>"$root/etc/agent.toml"
+    sed -i '/^allow_io_table = false/d' "$root/etc/agent.toml"
   fi
   if [[ "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 ]]; then
     printf 'allow_actions = true\nallowed_target_uids = [%s]\nallowed_signals = ["TERM","KILL","STOP","CONT"]\n' \

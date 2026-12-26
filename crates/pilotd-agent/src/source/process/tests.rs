@@ -203,8 +203,7 @@ fn snapshot_respects_visibility_budgets_and_does_not_count_excluded_rows() {
         "MemTotal: 1024 kB\nSwapTotal: 256 kB\nSwapFree: 128 kB\n",
     )
     .unwrap();
-    let cfg = ProcessConfig {
-        allow_list: true,
+    let mut cfg = ProcessConfig {
         max_rows: 1,
         ..Default::default()
     };
@@ -225,16 +224,12 @@ fn snapshot_respects_visibility_budgets_and_does_not_count_excluded_rows() {
     assert_eq!(snapshot["incomplete"], true);
     assert_eq!(snapshot["mem_total_bytes"], 1_048_576);
     assert_eq!(snapshot["swap_used_bytes"], 131_072);
-    assert_eq!(snapshot["io_available"], false);
+    assert_eq!(snapshot["io_available"], true);
     assert!(scanner.interval_ms() >= cfg.min_interval_ms);
     assert!(!scanner.previous.contains_key(&10) && !scanner.previous.contains_key(&40));
     assert!(bytes.len() <= MAX_SNAPSHOT_BYTES);
-    assert_eq!(
-        scanner
-            .scan(&ProcessConfig::default(), &rules, false)
-            .unwrap_err(),
-        "denied"
-    );
+    cfg.allow_list = false;
+    assert_eq!(scanner.scan(&cfg, &rules, false).unwrap_err(), "denied");
     assert!(scanner.previous.is_empty());
 }
 
@@ -254,7 +249,7 @@ fn recognizes_the_running_agent_process_on_live_procfs() {
     assert!(!stat.kernel_thread);
     assert_eq!(dir.open_thread(pid).unwrap().stat().unwrap().pid, pid);
     let cfg = ProcessConfig {
-        allow_list: true,
+        allow_io_table: false,
         ..Default::default()
     };
     let snapshot = Scanner::default()

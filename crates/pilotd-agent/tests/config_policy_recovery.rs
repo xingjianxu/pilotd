@@ -77,7 +77,12 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
             max_boost_ttl_secs: 60,
             max_flow_entries: 2000,
         },
-        policy: PolicyConfig::default(),
+        policy: PolicyConfig {
+            allow_ebpf_tc: false,
+            allow_ebpf_cgroup: false,
+            allow_conntrack_details: false,
+            ..Default::default()
+        },
         state_dir: dir.clone(),
         default_interval_ms: 15_000,
         ..SchedulerConfig::default()
@@ -271,7 +276,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
 async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt_snapshot() {
     let dir = temp_dir("offline");
 
-    // 1. Missing snapshot -> only sys and net_if enabled at safe low frequency.
+    // 1. Missing snapshot -> local defaults include Conntrack details.
     let (sched_missing, _rx) = CollectorScheduler::start(
         vec![
             Box::new(DummyCollector {
@@ -307,12 +312,10 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
             .unwrap()
             .enabled
     );
-    assert!(
-        !eff.iter()
-            .find(|m| m.module_id == "conntrack")
-            .unwrap()
-            .enabled
-    );
+    assert!(eff
+        .iter()
+        .find(|m| m.module_id == "conntrack")
+        .is_some_and(|m| m.enabled && m.details_allowed));
     sched_missing.shutdown().await;
 
     // 2. Corrupt snapshot -> treated as missing.
@@ -433,7 +436,13 @@ async fn all_module_startup_defaults_respect_local_policy_and_saved_settings() {
         .collect()
     };
     let startup = SchedulerConfig {
-        enable_all_by_default: true,
+        policy: PolicyConfig {
+            allow_ebpf_tc: false,
+            allow_ebpf_cgroup: false,
+            allow_domain_tracking: false,
+            allow_conntrack_details: false,
+            ..Default::default()
+        },
         ..SchedulerConfig::default()
     };
     let (sched, _rx) =
@@ -453,8 +462,6 @@ async fn all_module_startup_defaults_respect_local_policy_and_saved_settings() {
 
     let authorized = SchedulerConfig {
         policy: PolicyConfig {
-            allow_ebpf_tc: true,
-            allow_domain_tracking: true,
             probe_targets: vec!["tcp://127.0.0.1:8443".into()],
             ..PolicyConfig::default()
         },

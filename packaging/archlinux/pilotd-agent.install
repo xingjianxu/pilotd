@@ -1,6 +1,7 @@
 post_install() {
   cat <<'EOF'
-==> pilotd-agent installed (default "basic" profile: no extra capabilities).
+==> pilotd-agent installed (no extra systemd capabilities).
+    Monitoring is allowed by default. Review [policy] and [process] before starting.
     By default Hub users can start/stop all system services and read their logs.
     Restrict access via [systemd].exclude before starting the Agent.
     1. Edit /etc/pilotd/agent.toml (node_id, hub transport/address).
@@ -15,6 +16,7 @@ EOF
 }
 
 post_upgrade() {
+  echo "==> Missing monitoring switches now allow access. Review [policy], [process] and any .pacnew."
   echo "==> Review [systemd] before restarting. Missing allowlists now permit all services."
   echo "==> pilotd-agent upgraded. Restart to apply: systemctl try-restart pilotd-agent.service"
 }

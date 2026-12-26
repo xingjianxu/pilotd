@@ -105,14 +105,19 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
       const rows = entries.filter((_, i) => keys[i] !== key);
       const requests = new Map<string, string[]>();
       catalog.series.forEach((s, i) => {
-        if (keys[i] === key) requests.set(s.labels_json, monitor.metrics);
+        if (keys[i] !== key) return;
+        // Disk metrics share a label set. Each hwmon attribute can have a distinct limit.
+        if (monitor.id === "disk-io") requests.set(s.labels_json, monitor.metrics);
+        else requests.set(s.labels_json, [...(requests.get(s.labels_json) ?? []), s.metric_id]);
       });
       let note = "历史 · 暂无数据";
+      const notes = new Set<string>();
       for (const [labels, ids] of requests) {
         const result = historical(await query(ids, labels));
-        note = result.note;
+        for (const item of result.note.split(" · ")) notes.add(item);
         rows.push(...result.series);
       }
+      if (notes.size) note = [...notes].join(" · ");
       if (!signal.aborted) setHistoryKey(key ?? "");
       return { series: rows, note: catalog.truncated ? note + " · 序列已截断" : note };
     }

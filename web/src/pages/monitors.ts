@@ -1,7 +1,7 @@
 import type { Monitor } from "./SystemMonitor";
 import { diskKey, DiskIoPanel } from "./DiskIoPanel";
 import { PsiPanel } from "./PsiPanel";
-import { HardwarePanel } from "./HardwarePanel";
+import { HardwarePanel, sensorKey } from "./HardwarePanel";
 
 export const monitors = [
   {
@@ -16,7 +16,7 @@ export const monitors = [
     metrics: ["sys.psi.avg10_pct", "sys.psi.avg60_pct", "sys.psi.avg300_pct"],
   },
   {
-    id: "hardware", title: "硬件健康", Panel: HardwarePanel,
+    id: "hardware", title: "硬件健康", Panel: HardwarePanel, historyKey: sensorKey,
     metrics: [
       "sys.temp.millicelsius", "sys.hwmon.fan_rpm", "sys.hwmon.temp_limit_millicelsius",
       "sys.hwmon.fan_limit_rpm", "sys.hwmon.alarm",

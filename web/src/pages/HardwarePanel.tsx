@@ -40,6 +40,11 @@ function metricKind(series: MonitorSeries): Sensor["kind"] | undefined {
   }
 }
 
+export function sensorKey(item: MonitorSeries) {
+  const { chip, sensor, device, channel } = item.labels;
+  return JSON.stringify([metricKind(item), chip, sensor, device, channel]);
+}
+
 function groupSensors(series: MonitorSeries[]): Sensor[] {
   const groups = new Map<string, Sensor>();
   for (const item of series) {
@@ -47,7 +52,7 @@ function groupSensors(series: MonitorSeries[]): Sensor[] {
     if (!kind) continue;
     const { chip, sensor, device, channel } = item.labels;
     const legacy = device == null && channel == null;
-    const key = JSON.stringify([kind, chip, sensor, device, channel]);
+    const key = sensorKey(item);
     let group = groups.get(key);
     if (!group) {
       const type = kind === "temp" ? "温度" : "风扇";
@@ -92,11 +97,11 @@ function alarmStatus(series: MonitorSeries, live: boolean): string {
   return seen ? "观测时未触发" : "未知";
 }
 
-export function HardwarePanel({ series, theme, live }: MonitorProps) {
+export function HardwarePanel({ series, theme, live, historyKey, selectHistory }: MonitorProps) {
   const [selectedKey, setSelectedKey] = useState("");
   const sensors = useMemo(() => groupSensors(series), [series]);
   const alerts = sensors.filter((sensor) => sensor.alarms.some((alarm) => alarmActive(alarm, live)));
-  const selected = sensors.find((sensor) => sensor.key === selectedKey)
+  const selected = sensors.find((sensor) => sensor.key === (historyKey || selectedKey))
     ?? alerts[0]
     ?? sensors.find((sensor) => latestValue(sensor.reading) !== null)
     ?? sensors[0];
@@ -109,14 +114,14 @@ export function HardwarePanel({ series, theme, live }: MonitorProps) {
   const unitValue = (value: number | null) =>
     value === null ? "无数据" : `${(value * scale).toFixed(digits)} ${unit}`;
   const reading = latestValue(selected.reading);
-  const alarmTitle = live ? "最新采样告警" : "时段内告警";
+  const alarmTitle = live ? "最新采样告警" : "所选传感器时段内告警";
 
   return <section aria-label="硬件健康传感器">
     {alerts.length > 0 && <Alert tone="warning" title={`${alarmTitle} · ${alerts.length} 个传感器`} />}
     <div className="topbar-group">
       <label htmlFor="hardware-sensor">传感器</label>
       <select id="hardware-sensor" className="detail-select" value={selected.key}
-        onChange={(event) => setSelectedKey(event.target.value)}>
+        onChange={(event) => (selectHistory ?? setSelectedKey)(event.target.value)}>
         {sensors.map((sensor) =>
           <option key={sensor.key} value={sensor.key}>
             {sensor.name}{alerts.includes(sensor) ? " · 告警" : ""}
@@ -151,6 +156,6 @@ export function HardwarePanel({ series, theme, live }: MonitorProps) {
       theme={theme}
       lines={selected.alarms.map((alarm) => ({ name: nameOfLimit(alarm), series: alarm }))}
     />}
-    <p className="muted">告警位由驱动提供，1 表示触发，0 表示观测时未触发。历史告警显示桶内最大值。</p>
+    <p className="muted">历史查询按所选传感器读取。告警位由驱动提供，1 表示触发，0 表示观测时未触发。历史告警显示桶内最大值。</p>
   </section>;
 }

@@ -45,7 +45,10 @@ async function run() {
       assert.equal(sub.requests[0].include_details, false);
       await click("1小时");
       await panel.getByText(/历史 · 每/).waitFor();
-      if (id === "hardware") await panel.getByText(/时段内告警/).waitFor();
+      if (id === "hardware") {
+        await panel.getByRole("combobox").selectOption({ index: 1 });
+        await panel.getByText(/时段内告警/).waitFor();
+      }
       await panel.locator(".u-over").first().waitFor();
       if (id === "disk-io") {
         const select = panel.getByRole("combobox");

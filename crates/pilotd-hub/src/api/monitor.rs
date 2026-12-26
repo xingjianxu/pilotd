@@ -45,6 +45,13 @@ pub(super) async fn catalog(
     }
     let metrics: &[&str] = match monitor.as_str() {
         "disk-io" => &["sys.disk_io.in_flight"],
+        "hardware" => &[
+            "sys.temp.millicelsius",
+            "sys.hwmon.fan_rpm",
+            "sys.hwmon.alarm",
+            "sys.hwmon.temp_limit_millicelsius",
+            "sys.hwmon.fan_limit_rpm",
+        ],
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if range.start_ms >= range.end_ms

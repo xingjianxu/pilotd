@@ -13,7 +13,15 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("pilotd-hwmon-{}", rand::random::<u64>()));
-        fs::create_dir_all(root.join("proc")).unwrap();
+        fs::create_dir_all(root.join("sys/block")).unwrap();
+        fs::create_dir_all(root.join("proc/pressure")).unwrap();
+        for resource in ["cpu", "memory", "io"] {
+            fs::write(
+                root.join("proc/pressure").join(resource),
+                "some avg10=0 avg60=0 avg300=0\nfull avg10=0 avg60=0 avg300=0\n",
+            )
+            .unwrap();
+        }
         for (name, value) in [
             ("stat", "cpu 2 0 3 4 0 0 0 0\n"),
             ("softirqs", "CPU0\nNET_RX: 0\nNET_TX: 0\n"),

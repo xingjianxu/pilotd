@@ -4,6 +4,7 @@ const { matches, responseFor, runBrowser } = require("./browser.cjs");
 runBrowser(process.argv[2], async (page, { click, requests }) => {
   const first = await responseFor(page, "agent", () => click("Agent 诊断"));
   assert.ok(first.resource.rss_bytes > 0);
+  assert.equal(first.list_scan ?? null, null);
   const panel = page.getByRole("region", { name: "Agent 诊断", exact: true });
   const lookup = (name) => panel.getByRole("button", { name, exact: true });
   const threads = await responseFor(page, "agent", () => lookup("查看线程").click());

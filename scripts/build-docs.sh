@@ -42,6 +42,7 @@ for page in \
   index.html \
   ARCHITECTURE.html \
   SECURITY.html \
+  guide/shell.html \
   guide/overview.html \
   guide/quick-start.html \
   guide/deployment.html \

@@ -1,10 +1,10 @@
-//! One disposable transport per node connection. Only the Hub's SSH client
-//! can claim it. Neither the browser nor a node chooses a destination.
+//! Separate disposable transports for SSH and Zellij. Only the Hub
+//! can claim them. Neither the browser nor a node chooses a destination.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pilotd_proto::{v1::SshFrame, MAX_SSH_CHUNK};
+use pilotd_proto::MAX_SSH_CHUNK;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -12,12 +12,18 @@ use tonic::{Status, Streaming};
 
 use crate::config::TerminalTarget;
 
-#[derive(Clone, Default)]
-pub(crate) struct Terminals(Arc<HashMap<String, Arc<Target>>>);
+#[derive(Clone)]
+pub(crate) struct Terminals<C = TerminalTarget>(Arc<HashMap<String, Arc<Target<C>>>>);
+impl<C> Default for Terminals<C> {
+    fn default() -> Self {
+        Self(Arc::new(HashMap::new()))
+    }
+}
 
-pub(crate) struct Target {
-    pub config: TerminalTarget,
+pub(crate) struct Target<C = TerminalTarget> {
+    pub config: C,
     state: Mutex<State>,
+    published: tokio::sync::Notify,
     pub handshakes: Arc<tokio::sync::Semaphore>,
 }
 
@@ -32,14 +38,14 @@ struct Transport {
     cancel: CancellationToken,
 }
 
-pub(crate) struct Listener {
-    target: Arc<Target>,
+pub(crate) struct Listener<C = TerminalTarget> {
+    target: Arc<Target<C>>,
     conn: String,
     incoming: oneshot::Receiver<Transport>,
 }
 
-impl Terminals {
-    pub fn new(config: HashMap<String, TerminalTarget>) -> Self {
+impl<C> Terminals<C> {
+    pub fn new(config: HashMap<String, C>) -> Self {
         Self(Arc::new(
             config
                 .into_iter()
@@ -49,6 +55,7 @@ impl Terminals {
                         Arc::new(Target {
                             config,
                             state: Mutex::default(),
+                            published: tokio::sync::Notify::new(),
                             handshakes: Arc::new(tokio::sync::Semaphore::new(4)),
                         }),
                     )
@@ -57,13 +64,13 @@ impl Terminals {
         ))
     }
 
-    pub fn get(&self, node: &str) -> Option<Arc<Target>> {
+    pub fn get(&self, node: &str) -> Option<Arc<Target<C>>> {
         self.0.get(node).cloned()
     }
 }
 
-impl Target {
-    pub fn attach(self: Arc<Self>, conn: &str) -> Option<Listener> {
+impl<C> Target<C> {
+    pub fn attach(self: Arc<Self>, conn: &str) -> Option<Listener<C>> {
         let (tx, incoming) = oneshot::channel();
         let mut state = self.state.lock().ok()?;
         if state.pending.as_ref().is_some_and(|(id, _)| id == conn) {
@@ -71,6 +78,7 @@ impl Target {
         }
         state.pending = Some((conn.to_owned(), Some(tx)));
         drop(state);
+        self.published.notify_waiters();
         Some(Listener {
             target: self,
             conn: conn.to_owned(),
@@ -103,7 +111,25 @@ impl Target {
     }
 }
 
-impl Drop for Listener {
+impl Target<()> {
+    pub async fn connect_shell(
+        &self,
+        conn: &str,
+    ) -> Result<(DuplexStream, DropGuard), &'static str> {
+        let published = self.published.notified();
+        match self.connect(conn) {
+            Err("unavailable") => {
+                tokio::time::timeout(Duration::from_secs(2), published)
+                    .await
+                    .map_err(|_| "unavailable")?;
+                self.connect(conn)
+            }
+            other => other,
+        }
+    }
+}
+
+impl<C> Drop for Listener<C> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.target.state.lock() {
             if state
@@ -117,11 +143,11 @@ impl Drop for Listener {
     }
 }
 
-impl Listener {
-    pub async fn serve(
+impl<C> Listener<C> {
+    pub async fn serve<F: prost::Message + Default + From<Vec<u8>> + Into<Vec<u8>>>(
         mut self,
-        mut inbound: Streaming<SshFrame>,
-        tx: mpsc::Sender<Result<SshFrame, Status>>,
+        mut inbound: Streaming<F>,
+        tx: mpsc::Sender<Result<F, Status>>,
     ) {
         let Ok(Transport { mut stream, cancel }) = (tokio::select! {
             _ = inbound.message() => return,
@@ -136,14 +162,15 @@ impl Listener {
             _ = tx.closed() => (),
             _ = async {
                 while let Ok(Some(frame)) = inbound.message().await {
-                    if frame.data.is_empty() || frame.data.len() > MAX_SSH_CHUNK
-                        || writer.write_all(&frame.data).await.is_err() {break;}
+                    let data: Vec<u8> = frame.into();
+                    if data.is_empty() || data.len() > MAX_SSH_CHUNK
+                        || writer.write_all(&data).await.is_err() { break; }
                 }
             } => (),
             _ = async {
                 let mut buf = vec![0; MAX_SSH_CHUNK];
                 while let Ok(n) = reader.read(&mut buf).await {
-                    if n == 0 || tx.send(Ok(SshFrame {data:buf[..n].to_vec()})).await.is_err() {break;}
+                    if n == 0 || tx.send(Ok(buf[..n].to_vec().into())).await.is_err() { break; }
                 }
             } => (),
         }

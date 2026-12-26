@@ -14,7 +14,7 @@
 
 * **极低资源占用**：弱性能虚拟机处于静态低频模式时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，平均 CPU 占用低于 0.5%。
 * **零外部进程派生**：所有系统与网络指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、授权的本地文件及 eBPF 直接获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
-* **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、请求提频和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。主动探测和 eBPF 挂载需在本机显式授权。
+* **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、请求提频和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。[持久 Shell](guide/shell.md) 由本机独立的普通用户服务运行 Zellij，需双端显式授权，Agent 只转发受限套接字。主动探测和 eBPF 挂载需在本机显式授权。
 * **低写入放大**：高频实时指标与瞬时连接表仅驻留内存。SQLite 批量写入聚合结果、缺口和确认进度，避免频繁刷盘损耗软路由 SSD。
 * **逐核 CPU 按需采集**：启用 `sys` 时持续采集整机 CPU。只有实时分核心图表存在有效明细订阅时才读取和计算逐核计数。逐核 CPU 样本禁止进入普通指标流、断网缓冲、补传、持久化或降采样。
 * **紧凑且可管理的历史存储**：SQLite 指标层共用整数序列字典。按已结束时间桶降采样，限制索引重复存储，并对保留期、积压、容量及实际写入量持续观测。
@@ -149,6 +149,8 @@ pilotd/
 
 8. **远程终端流（`TerminalStream`）** 双方协商 `supports_terminal` 后由 Agent 建立。每条流只承载一个 SSH 会话，Hub 通过独立 WebSocket 接收交互输入，按节点配置校验 SSH 主机指纹和固定账号。Agent 仅在 SSH 握手开始时接通本机指定的回环 SSH 端口，不派生 Shell。队列有界，按序传输，断线不重放。
 
+9. **持久 Shell 流（`ShellStream`）** 双方协商 `supports_shell` 后，每条流服务一个 Zellij 客户端。Hub 校验 Web 会话、Origin、CSRF 和节点授权。节点 systemd 按需启动 `pilotd-shell`，以本机固定账号分配 PTY。所有登录者共享该节点的 `pilotd` 会话，断开时分离，确认结束后删除。禁止下发用户、命令或服务路径。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -169,6 +171,7 @@ service PilotdService {
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
+  rpc ShellStream(stream ShellFrame) returns (stream ShellFrame);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
@@ -497,6 +500,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | 硬件健康 | 核对温度单位、风扇零转速、阈值和告警。验证同名芯片、无传感器、故障读数和历史告警峰值。 |
 | 内存分层 | 核对物理分层总量、共享缓存扣除、Swap 与参考线、跨批次采样及历史缺口。验证四图和实时独立切换、旧节点降级和切页释放 |
 | 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认关闭、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |
+| 持久 Shell | 隔离 systemd、Zellij 和浏览器验证首次创建、切页和 Hub/Agent 重启后 PID 与目录不变、确认结束后重建，检查默认拒绝、并发、撤权和日志隐私 |
 | 远程终端 | 隔离 SSH 服务验证主机密钥、独立认证、PTY 交互、窗口调整、并发、慢客户端、登出与撤权。确认默认关闭，终端内容不进入 pilotd 日志或存储 |
 | 进程管理 | 隔离 PID 命名空间内验证列表、树、筛选、跟随、权限、并发共享、暂停和退出，覆盖旧节点与跨节点拒绝。核对日志、状态和历史无进程明细 |
 | 进程操作 | 在非 root 隔离场景验证同 UID 白名单、TERM/KILL/STOP/CONT、受保护目标、确认过期、重复提交、跨会话、PID 实例变化和断线。只对测试进程发送信号 |

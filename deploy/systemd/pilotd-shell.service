@@ -1,0 +1,28 @@
+[Unit]
+Description=Local pilotd Zellij session
+Requires=pilotd-shell.socket
+After=pilotd-shell.socket
+RefuseManualStart=yes
+
+[Service]
+# Set User= in a local override before enabling the socket.
+# The helper rejects the placeholder, root and service accounts.
+User=pilotd-shell-disabled
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+ExecStart=/usr/bin/pilotd-shell /usr/share/pilotd/shell.kdl
+RuntimeDirectory=pilotd-shell
+RuntimeDirectoryMode=0700
+CacheDirectory=pilotd-shell
+CacheDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+KillMode=control-group
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

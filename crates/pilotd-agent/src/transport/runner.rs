@@ -323,6 +323,7 @@ async fn run_transport_loop(
             arch: arch.clone(),
             supports_systemd: true,
             supports_process: true,
+            supports_shell: cfg.policy.allow_shell,
             supports_terminal: cfg.policy.terminal_ssh_port.is_some(),
             supports_dhcp: true,
             supports_system_logs: true,
@@ -449,6 +450,13 @@ async fn run_transport_loop(
         let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
         let mut flow_cancel: Option<CancellationToken> = None;
         let mut flow_snap_seq = 0u64;
+        let shell_task = (cfg.policy.allow_shell && hello_ack.supports_shell).then(|| {
+            tokio::spawn(super::terminal::run_shell(
+                client.clone(),
+                conn_id.clone(),
+                cfg.policy.shell_socket.clone(),
+            ))
+        });
         let terminal_task = cfg
             .policy
             .terminal_ssh_port
@@ -868,6 +876,7 @@ async fn run_transport_loop(
             users_task,
             process_task,
             terminal_task,
+            shell_task,
         ]
         .into_iter()
         .flatten()

@@ -14,6 +14,14 @@ pub struct TerminalInfoDto {
 
 #[derive(Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct ShellLoginDto {
+    pub csrf_token: String,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct TerminalLoginDto {
     pub csrf_token: String,
     pub password: String,
@@ -1192,6 +1200,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     }
 
     TerminalInfoDto::export_all_to(out_dir)?;
+    ShellLoginDto::export_all_to(out_dir)?;
     TerminalLoginDto::export_all_to(out_dir)?;
     TerminalResizeDto::export_all_to(out_dir)?;
     LoginRequestDto::export_all_to(out_dir)?;

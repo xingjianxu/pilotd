@@ -64,6 +64,11 @@ function stripUnusedShikiPlugin(): Plugin {
 }
 
 export default defineConfig({
+  // In xterm 6.0.0 Rollup drops a local enum binding from the ESM
+  // requestMode handler. Zellij probes that handler on every attach.
+  resolve: {
+    alias: [{ find: /^@xterm\/xterm$/, replacement: "@xterm/xterm/lib/xterm.js" }],
+  },
   plugins: [stripUnusedShikiPlugin(), react(), precompressPlugin(outDir)],
   build: {
     outDir,

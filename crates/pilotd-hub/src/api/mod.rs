@@ -177,7 +177,12 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/nodes/{node_id}/terminal", get(terminal::info))
         .route(
             "/api/v1/nodes/{node_id}/terminal/ws",
-            get(terminal::upgrade),
+            get(terminal::upgrade::<false>),
+        )
+        .route("/api/v1/nodes/{node_id}/shell", get(terminal::shell_info))
+        .route(
+            "/api/v1/nodes/{node_id}/shell/ws",
+            get(terminal::upgrade::<true>),
         )
         .route("/api/v1/nodes/configs", get(list_node_configs))
         .route(

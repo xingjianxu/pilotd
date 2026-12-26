@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -17,6 +17,7 @@ service PilotdService {
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
+  rpc ShellStream(stream ShellFrame) returns (stream ShellFrame);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 ```
@@ -39,6 +40,7 @@ service PilotdService {
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
+| `ShellStream` | `ShellFrame`（本地 PTY 就绪、输出、状态） | `ShellFrame`（打开、输入、窗口大小、结束），单帧最多 16 KiB |
 | `TerminalStream` | `SshFrame`（本机 SSH 服务响应） | `SshFrame`（Hub SSH 客户端字节，每帧最多 16 KiB） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
 
@@ -69,6 +71,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/users/{view}` | 会话 | 单次读取本地账户、在线会话、登录历史或认证失败，禁止缓存 |
+| `GET /api/v1/nodes/{node_id}/shell` | 会话 | 返回固定会话名 `session`，Hub 未授权返回 403，离线或未启用返回 503 |
 | `GET /api/v1/nodes/{node_id}/terminal` | 会话 | 返回固定 SSH 账号，Hub 未配置时返回 403，节点离线或无能力时返回 503 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
@@ -157,6 +160,10 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 ### 终端 WebSocket
 
 `GET /api/v1/nodes/{node_id}/terminal/ws` 校验 Cookie 和 Origin 后升级。10 秒内发送 `TerminalLoginDto` 文本帧（会话 CSRF、SSH 口令、行列数）。Hub 检查 CSRF 后建立 SSH 连接，核对主机密钥后才尝试账号认证。收到 `ready` 后，输入输出使用二进制帧。客户端输入每帧最多 16 KiB，窗口变更发送 `TerminalResizeDto` 文本帧。每处理完一帧输出返回文本 `ack`，最多积压八帧，确认停滞 10 秒则关闭。终止前尽可能返回固定状态码，如 `auth`、`host_key`、`busy` 或 `closed`。禁止缓存或记录帧内容。
+
+### Shell WebSocket
+
+`GET /api/v1/nodes/{node_id}/shell/ws` 使用相同的 Cookie、Origin、CSRF、超时和流量限制。首帧 `ShellLoginDto` 仅含 `csrf_token`、`cols`、`rows`。收到 `ready:<用户名>` 后按终端协议收发输入、输出、窗口变化和确认。断开只分离客户端。用户二次确认后发送文本 `end`，成功返回 `ended`，失败返回 `end_failed`。缺少 Zellij 返回 `missing`，账号不允许返回 `account`。详见 [Shell 与 Zellij](../guide/shell.md)。
 
 ## 3. WebSocket 实时订阅（`GET /api/v1/ws`）
 

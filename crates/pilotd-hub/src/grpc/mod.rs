@@ -9,7 +9,8 @@ use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
     FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, ProcessRequest, ProcessResponse,
-    SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
+    ShellFrame, SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest,
+    UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -297,6 +298,7 @@ impl PilotdService for PilotdGrpcService {
 
     type UsersStreamStream = SnapshotStream<UsersRequest>;
     type DiskStreamStream = SnapshotStream<DiskRequest>;
+    type ShellStreamStream = SnapshotStream<ShellFrame>;
     type TerminalStreamStream = SnapshotStream<SshFrame>;
     type ProcessStreamStream = SnapshotStream<ProcessRequest>;
     type DhcpStreamStream = SnapshotStream<DhcpRequest>;
@@ -465,6 +467,8 @@ impl PilotdService for PilotdGrpcService {
                                 resync_required,
                                 supports_systemd: hello.supports_systemd,
                                 supports_process: hello.supports_process,
+                                supports_shell: hello.supports_shell
+                                    && nodes.shells.get(&auth_node_id).is_some(),
                                 supports_terminal: hello.supports_terminal
                                     && nodes.terminals.get(&auth_node_id).is_some(),
                                 supports_dhcp: hello.supports_dhcp,
@@ -869,6 +873,30 @@ impl PilotdService for PilotdGrpcService {
             .map_err(|error| match error {
                 QueryError::Busy => Status::already_exists("terminal stream already attached"),
                 _ => Status::permission_denied("terminal not negotiated"),
+            })?;
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let guard = guard;
+            tokio::select! {
+                biased;
+                _ = guard.cancel.cancelled() => (),
+                _ = listener.serve(request.into_inner(), tx) => (),
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
+    async fn shell_stream(
+        &self,
+        request: Request<Streaming<ShellFrame>>,
+    ) -> Result<Response<Self::ShellStreamStream>, Status> {
+        let (token, guard) = self.bind_data_stream(request.metadata())?;
+        let listener = self
+            .nodes
+            .attach_shell(&token.node_id, &guard.conn_id)
+            .map_err(|error| match error {
+                QueryError::Busy => Status::already_exists("shell stream already attached"),
+                _ => Status::permission_denied("shell not negotiated"),
             })?;
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {

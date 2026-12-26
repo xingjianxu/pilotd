@@ -39,6 +39,11 @@ test -f deploy/sysusers.d/pilotd.conf
 test -f deploy/tmpfiles.d/pilotd.conf
 test -f deploy/systemd/pilotd-hub.service
 test -f deploy/systemd/pilotd-agent.service
+test -f deploy/config/shell.kdl
+grep -q '^SocketMode=0660$' deploy/systemd/pilotd-shell.socket
+grep -q '^SocketGroup=pilotd-agent$' deploy/systemd/pilotd-shell.socket
+grep -q '^User=pilotd-shell-disabled$' deploy/systemd/pilotd-shell.service
+grep -q '^NoNewPrivileges=yes$' deploy/systemd/pilotd-shell.service
 test -f deploy/config/hub.toml.example
 test -f deploy/config/agent.toml.example
 
@@ -65,7 +70,7 @@ grep -q '^AmbientCapabilities=$' deploy/systemd/pilotd-hub.service
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   # systemd-analyze verify may warn on host-missing users/binaries; check syntax parsing explicitly.
-  for unit in deploy/systemd/pilotd-hub.service deploy/systemd/pilotd-agent.service; do
+  for unit in deploy/systemd/pilotd-hub.service deploy/systemd/pilotd-agent.service deploy/systemd/pilotd-shell.{service,socket}; do
     out="$(systemd-analyze verify "$unit" 2>&1 || true)"
     if echo "$out" | grep -qiE 'Failed to parse|Unknown lvalue|Assignment outside of section|Invalid syntax'; then
       echo "error: systemd syntax issue in $unit:" >&2

@@ -18,6 +18,9 @@ http2_keepalive_secs = 20
 http2_keepalive_timeout_secs = 45
 
 [policy]
+# Optional local Zellij session. Requires a separately authorized pilotd-shell.socket.
+allow_shell = false
+# shell_socket = "/run/pilotd-shell.sock"
 # Optional local SSH service on 127.0.0.1 only. Omit to disable.
 # terminal_ssh_port = 2222
 # Read-only device, mount path and Btrfs subvolume snapshots for signed-in Hub users.

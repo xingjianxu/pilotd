@@ -1,0 +1,8 @@
+// Isolate the managed session from personal Zellij settings.
+on_force_close "detach"
+session_serialization true
+serialize_pane_viewport false
+show_startup_tips false
+show_release_notes false
+show_setup_screen false
+web_server false

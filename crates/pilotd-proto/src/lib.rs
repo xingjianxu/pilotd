@@ -208,3 +208,48 @@ pub mod disk_limits {
 
 /// Upper bound for one process snapshot including the RPC envelope.
 pub const MAX_PROCESS_FRAME: usize = 512 * 1024;
+
+/// Both RPCs carry bounded byte fragments, but cannot be interchanged on the wire.
+macro_rules! byte_frame {
+    ($ty:ident) => {
+        impl From<Vec<u8>> for v1::$ty {
+            fn from(data: Vec<u8>) -> Self {
+                Self { data }
+            }
+        }
+        impl From<v1::$ty> for Vec<u8> {
+            fn from(frame: v1::$ty) -> Self {
+                frame.data
+            }
+        }
+    };
+}
+byte_frame!(SshFrame);
+byte_frame!(ShellFrame);
+
+/// Local PTY protocol. A length-delimited message contains a tag followed
+/// by zero or more bytes. Dimensions are two big-endian u16s.
+pub mod shell {
+    pub const OPEN: u8 = 1;
+    pub const INPUT: u8 = 2;
+    pub const RESIZE: u8 = 3;
+    pub const END: u8 = 4;
+    pub const READY: u8 = 5;
+    pub const OUTPUT: u8 = 6;
+    pub const STATUS: u8 = 7;
+    pub const MAX_DATA: usize = 16 * 1024;
+    pub fn codec() -> tokio_util::codec::LengthDelimitedCodec {
+        tokio_util::codec::LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_DATA + 1)
+            .new_codec()
+    }
+    pub fn packet(tag: u8, data: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(data.len() + 1);
+        buf.push(tag);
+        buf.extend_from_slice(data);
+        buf
+    }
+    pub fn valid_size(cols: u32, rows: u32) -> bool {
+        (2..=1000).contains(&cols) && (1..=500).contains(&rows)
+    }
+}

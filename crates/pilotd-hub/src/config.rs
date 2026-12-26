@@ -188,6 +188,8 @@ pub struct TerminalTarget {
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default)]
+    pub shell_nodes: Vec<String>,
+    #[serde(default)]
     pub terminals: std::collections::HashMap<String, TerminalTarget>,
     #[serde(default = "default_session_ttl_secs")]
     pub session_ttl_secs: u64,
@@ -200,6 +202,7 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
+            shell_nodes: Vec::new(),
             terminals: Default::default(),
             session_ttl_secs: default_session_ttl_secs(),
             login_rate_limit_per_min: default_login_rate_limit(),
@@ -301,6 +304,14 @@ impl HubConfig {
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        if self
+            .auth
+            .shell_nodes
+            .iter()
+            .any(|node| node.trim().is_empty())
+        {
+            return Err(ConfigError::Invalid("empty shell node ID".into()));
+        }
         for (node, target) in &self.auth.terminals {
             use russh::keys::ssh_key::Fingerprint;
             if node.trim().is_empty()
@@ -425,6 +436,7 @@ mod tests {
         let mut cfg: HubConfig =
             toml::from_str("[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'").unwrap();
         assert!(cfg.auth.terminals.is_empty());
+        assert!(cfg.auth.shell_nodes.is_empty());
         for (user, valid) in [
             ("root", false),
             ("pilotd-agent", false),

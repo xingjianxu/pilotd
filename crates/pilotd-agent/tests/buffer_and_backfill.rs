@@ -362,6 +362,15 @@ impl PilotdService for MockHub {
         panic!("agent must not open terminal stream without negotiation");
     }
 
+    type ShellStreamStream =
+        tokio_stream::wrappers::ReceiverStream<Result<pilotd_proto::v1::ShellFrame, Status>>;
+    async fn shell_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::ShellFrame>>,
+    ) -> Result<Response<Self::ShellStreamStream>, Status> {
+        panic!("agent must not open shell stream without negotiation");
+    }
+
     type SystemdStreamStream = Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::SystemdRequest, Status>>
@@ -413,6 +422,7 @@ impl PilotdService for MockHub {
                                 supports_systemd: false,
                                 supports_process: false,
                                 supports_terminal: false,
+                                supports_shell: false,
                                 supports_dhcp: false,
                                 supports_system_logs: false,
                                 supports_users: false,

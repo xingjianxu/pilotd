@@ -178,8 +178,7 @@ pub async fn start_server(
         crate::realtime::DEFAULT_MAX_TOTAL_POINTS,
         cfg.ws.global_memory_budget_bytes,
     );
-    let mut nodes = NodeRegistry::default();
-    nodes.terminals = terminal::Terminals::new(cfg.auth.terminals);
+    let nodes = NodeRegistry::with_terminals(cfg.auth.terminals);
     let leases = LeaseManager::new(
         LeaseConfig {
             default_ttl_ms: cfg.ws.lease_ttl_ms,

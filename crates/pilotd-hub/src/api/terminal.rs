@@ -61,27 +61,49 @@ pub(super) async fn upgrade(
         .clone()
         .try_acquire_owned()
         .map_err(|_| json_error(StatusCode::TOO_MANY_REQUESTS, "busy"))?;
-    Ok(ws.max_message_size(16384).max_frame_size(16384).on_upgrade(move |mut socket| async move {
-        let Some(cancel) = state.sessions.register_ws(&sid) else {return};
+    let ws = ws.max_message_size(16384).max_frame_size(16384);
+    Ok(ws.on_upgrade(move |mut socket| async move {
+        let Some(cancel) = state.sessions.register_ws(&sid) else {
+            return;
+        };
+        let run = async {
+            let login = timeout(WRITE_TIMEOUT, read_login(&mut socket))
+                .await
+                .map_err(|_| "timeout")??;
+            if state
+                .sessions
+                .verify_csrf(&sid, &login.csrf_token)
+                .is_none()
+            {
+                return Err("denied");
+            }
+            drop(permit);
+            let (stream, _guard) = target.connect(&conn)?;
+            let (_session, channel) = tokio::select! {
+                biased;
+                _ = before_ready(&mut socket) => return Err("closed"),
+                result = timeout(Duration::from_secs(20), open_pty(stream, &target, login)) =>
+                    result.map_err(|_| "timeout")??,
+            };
+            info!(%node, %ip, user=%target.config.user, "terminal opened");
+            interact(&mut socket, channel).await
+        };
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err("expired"),
-            result = async {
-                let login = timeout(WRITE_TIMEOUT, read_login(&mut socket)).await.map_err(|_|"timeout")??;
-                if state.sessions.verify_csrf(&sid, &login.csrf_token).is_none() {return Err("denied");}
-                drop(permit);
-                let (stream, _guard) = target.connect(&conn)?;
-                let (_session,channel) = timeout(Duration::from_secs(20), open_pty(stream, &target, login))
-                    .await.map_err(|_|"timeout")??;
-                info!(%node, %ip, user=%target.config.user, "terminal opened");
-                interact(&mut socket, channel).await
-            } => result,
+            result = run => result,
         };
         state.sessions.release_ws(&sid, &cancel);
         let status = result.err().unwrap_or("closed");
         info!(%node, %ip, user=%target.config.user, status, "terminal ended");
         let _ = timeout(WRITE_TIMEOUT, socket.send(WsMessage::Text(status.into()))).await;
-    }).into_response())
+    }))
+}
+
+// A browser can leave while SSH authentication is still pending. Do not
+// complete the login or queue input received before the PTY is ready.
+async fn before_ready(socket: &mut WebSocket) {
+    while let Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) = socket.recv().await {}
 }
 
 fn valid_size(cols: u32, rows: u32) -> bool {
@@ -165,9 +187,9 @@ async fn open_pty(
 }
 
 async fn interact(socket: &mut WebSocket, mut channel: Channel<client::Msg>) -> ResultCode<()> {
-    socket
-        .send(WsMessage::Text("ready".into()))
+    timeout(WRITE_TIMEOUT, socket.send(WsMessage::Text("ready".into())))
         .await
+        .map_err(|_| "slow")?
         .map_err(|_| "closed")?;
     let mut deadline = Instant::now() + IDLE;
     // xterm acknowledges writes after parsing. Bound outstanding browser work.
@@ -180,27 +202,31 @@ async fn interact(socket: &mut WebSocket, mut channel: Channel<client::Msg>) -> 
             message = socket.recv() => match message {
                 Some(Ok(WsMessage::Binary(data))) if !data.is_empty() => {
                     deadline = Instant::now() + IDLE;
-                    timeout(WRITE_TIMEOUT,channel.data_bytes(data)).await.map_err(|_|"slow")?.map_err(|_|"ssh")?;
+                    timeout(WRITE_TIMEOUT, channel.data_bytes(data))
+                        .await.map_err(|_| "slow")?.map_err(|_| "ssh")?;
                 }
                 Some(Ok(WsMessage::Text(text))) if text == "ack" && pending > 0 => {
                     pending -= 1;
                     ack_deadline = Instant::now() + WRITE_TIMEOUT;
                 }
                 Some(Ok(WsMessage::Text(text))) => {
-                    let size:TerminalResizeDto = serde_json::from_str(&text).map_err(|_|"invalid")?;
-                    if !valid_size(size.cols,size.rows) {return Err("invalid");}
-                    timeout(WRITE_TIMEOUT, channel.window_change(size.cols,size.rows,0,0)).await.map_err(|_|"slow")?.map_err(|_|"ssh")?;
+                    let size: TerminalResizeDto = serde_json::from_str(&text).map_err(|_| "invalid")?;
+                    if !valid_size(size.cols, size.rows) { return Err("invalid"); }
+                    timeout(WRITE_TIMEOUT, channel.window_change(size.cols, size.rows, 0, 0))
+                        .await.map_err(|_| "slow")?.map_err(|_| "ssh")?;
                 }
                 Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => (),
                 _ => return Ok(()),
             },
             message = channel.wait(), if pending < 8 => match message {
-                Some(ChannelMsg::Data{data} | ChannelMsg::ExtendedData{data,..}) => {
-                    timeout(WRITE_TIMEOUT, socket.send(WsMessage::Binary(data))).await.map_err(|_|"slow")?.map_err(|_|"closed")?;
+                Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    timeout(WRITE_TIMEOUT, socket.send(WsMessage::Binary(data)))
+                        .await.map_err(|_| "slow")?.map_err(|_| "closed")?;
                     if pending == 0 { ack_deadline = Instant::now() + WRITE_TIMEOUT; }
                     pending += 1;
                 }
-                Some(ChannelMsg::Eof | ChannelMsg::Close) | None => return Ok(()),
+                Some(ChannelMsg::Eof | ChannelMsg::Close) => return Err("exited"),
+                None => return Ok(()),
                 _ => (),
             }
         }

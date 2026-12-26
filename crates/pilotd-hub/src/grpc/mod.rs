@@ -863,19 +863,13 @@ impl PilotdService for PilotdGrpcService {
         request: Request<Streaming<SshFrame>>,
     ) -> Result<Response<Self::TerminalStreamStream>, Status> {
         let (token, guard) = self.bind_data_stream(request.metadata())?;
-        let target = self
+        let listener = self
             .nodes
-            .terminals
-            .get(&token.node_id)
-            .filter(|_| {
-                self.nodes.get(&token.node_id).is_some_and(|node| {
-                    node.supports_terminal && node.conn_id.as_ref() == Some(&guard.conn_id)
-                })
-            })
-            .ok_or_else(|| Status::permission_denied("terminal not negotiated"))?;
-        let listener = target
-            .attach(&guard.conn_id)
-            .ok_or_else(|| Status::already_exists("terminal stream already attached"))?;
+            .attach_terminal(&token.node_id, &guard.conn_id)
+            .map_err(|error| match error {
+                QueryError::Busy => Status::already_exists("terminal stream already attached"),
+                _ => Status::permission_denied("terminal not negotiated"),
+            })?;
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
             let guard = guard;

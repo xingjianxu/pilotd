@@ -32,6 +32,7 @@ toml.workspace = true
 tonic = { workspace = true, features = ["codegen", "prost", "router", "transport"] }
 tower.workspace = true
 tracing.workspace = true
+tracing-log = "0.2"
 tracing-subscriber.workspace = true
 ts-rs.workspace = true
 zeroize.workspace = true

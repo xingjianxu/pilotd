@@ -98,15 +98,21 @@ fn main() -> ExitCode {
         };
     }
 
-    tracing_subscriber::fmt()
+    // Protocol trace messages may contain entire terminal frames. Suppress
+    // these log targets before applying user-supplied RUST_LOG directives.
+    tracing_log::LogTracer::builder()
+        .ignore_crate("tungstenite")
+        .ignore_crate("russh")
+        .init()
+        .expect("install log bridge");
+    let subscriber = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-                .add_directive("russh=off".parse().unwrap())
-                .add_directive("tungstenite=off".parse().unwrap()),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_target(false)
-        .init();
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).expect("install tracing subscriber");
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -35,7 +35,11 @@ class Console(asyncssh.SSHServerSession):
             record("resize")
 
     def data_received(self, data, datatype):
-        self.channel.write("echo: " + data)
+        if data == "exit":
+            self.channel.write("fixture-finished")
+            self.channel.exit(0)
+        else:
+            self.channel.write("echo: " + data)
 
     def connection_lost(self, exc):
         record("closed")
@@ -45,7 +49,10 @@ class Server(asyncssh.SSHServer):
     def password_auth_supported(self):
         return True
 
-    def validate_password(self, user, supplied):
+    async def validate_password(self, user, supplied):
+        if (root / "delay").exists():
+            record("pending")
+            await asyncio.sleep(2)
         record("auth")
         return user == "operator" and supplied == password
 

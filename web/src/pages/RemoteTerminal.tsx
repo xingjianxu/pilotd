@@ -26,7 +26,7 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
   const path = `/api/v1/nodes/${encodeURIComponent(nodeId)}/terminal`;
   const [user, setUser] = useState("");
   const [notice, setNotice] = useState("正在检查终端权限…");
-  const [phase, setPhase] = useState<"idle" | "connecting" | "ready">("idle");
+  const [phase, setPhase] = useState<"idle" | "connecting" | "ready" | "exited">("idle");
   const host = useRef<HTMLDivElement>(null);
   const session = useRef<{ close: (code: string) => void } | null>(null);
 
@@ -109,6 +109,13 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
         terminal.write(new Uint8Array(data), () => {
           if (socket.readyState === WebSocket.OPEN) socket.send("ack");
         });
+      } else if (data === "exited") {
+        ready = false;
+        terminal.options.disableStdin = true;
+        terminal.options.cursorBlink = false;
+        socket.onclose = null;
+        socket.close();
+        setPhase("exited");
       } else {
         close(data);
       }
@@ -121,7 +128,7 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
       {user && <div className="section-header">
         <div className="topbar-group">
           <h3 className="section-title">{user}@{nodeId}</h3>
-          <Tag>{phase === "ready" ? "已连接" : phase === "connecting" ? "连接中…" : "SSH"}</Tag>
+          <Tag>{({ ready: "已连接", connecting: "连接中…", idle: "SSH", exited: "已退出 · 只读" })[phase]}</Tag>
           <span className="muted">切换节点、离开终端页或 15 分钟无输入将断开</span>
         </div>
         {phase === "idle" ? (
@@ -129,7 +136,7 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
             <Input name="password" type="password" aria-label="SSH 口令" placeholder="SSH 口令" autoComplete="off" required />
             <Button type="submit">连接终端</Button>
           </form>
-        ) : <Button onClick={() => session.current?.close("closed")}>断开连接</Button>}
+        ) : <Button onClick={() => session.current?.close("closed")}>{phase === "exited" ? "清除屏幕" : "断开连接"}</Button>}
       </div>}
       {notice && <Alert tone="info" title={notice} />}
       <div ref={host} hidden={phase === "idle"} style={{ height: "clamp(320px, 60vh, 960px)", padding: 12, background: "#101720", borderRadius: 6 }} />

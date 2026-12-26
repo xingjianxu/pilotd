@@ -862,9 +862,15 @@ async fn run_transport_loop(
             task.abort();
             let _ = task.await;
         }
-        for task in [dhcp_task, disk_task, users_task, process_task, terminal_task]
-            .into_iter()
-            .flatten()
+        for task in [
+            dhcp_task,
+            disk_task,
+            users_task,
+            process_task,
+            terminal_task,
+        ]
+        .into_iter()
+        .flatten()
         {
             task.abort();
             let _ = task.await;

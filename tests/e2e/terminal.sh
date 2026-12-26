@@ -8,6 +8,7 @@ source "$(dirname "$0")/../../scripts/lib/env.sh"
 cd "$PILOTD_REPO_ROOT"
 bin="${PILOTD_TEST_BIN_DIR:-$CARGO_TARGET_DIR/debug}"
 umask 077
+export RUST_LOG=info,tungstenite::protocol=trace,russh::client=trace
 root="$(mktemp -d "$TMPDIR/terminal.XXXXXXXX")"
 agent=""
 fixture=""
@@ -40,6 +41,7 @@ jq -er .token "$root/token.json" >"$root/etc/agent.token"
 terminal="$url/api/v1/nodes/dev-local/terminal"
 test "$(api -o /dev/null -w '%{http_code}' "$terminal")" = 403
 ssh_port="$(jq -er .port "$root/fixture.json")"
+cp "$root/etc/agent.toml" "$root/etc/old.toml"
 sed -i "/^\[policy\]/a terminal_ssh_port = $ssh_port" "$root/etc/agent.toml"
 for key in other slow pin; do
   pin="$key"
@@ -54,6 +56,24 @@ CONFIG
   ./scripts/dev-ctl.sh --runtime-dir "$root" health hub >/dev/null
   login
   test "$(api -o /dev/null -w '%{http_code}' "$terminal")" = 503
+  if [[ "$key" = pin ]]; then
+    # Exercise remote TLS as well as the UDS used by the rejection scenarios.
+    sed -i 's/transport = "uds"/transport = "tls"/' "$root/etc/agent.toml"
+    sed -i "/^\[hub\]/a url = \"$url\"\nserver_name = \"localhost\"\nca_cert = \"$root/etc/certs/ca.pem\"" "$root/etc/agent.toml"
+  fi
+  if [[ "$key" = other && -n "${PILOTD_TEST_OLD_AGENT:-}" ]]; then
+    "$PILOTD_TEST_OLD_AGENT" --config "$root/etc/old.toml" >>"$root/logs/agent.log" 2>&1 &
+    agent=$!
+    for _ in {1..180}; do
+      if jq -e '.connected and .acked_seq > 0' "$root/run/agent-status.json" >/dev/null 2>&1; then break; fi
+      sleep .2
+    done
+    jq -e '.connected and .acked_seq > 0' "$root/run/agent-status.json" >/dev/null
+    test "$(api -o /dev/null -w '%{http_code}' "$terminal")" = 503
+    kill "$agent"
+    wait "$agent" || true
+    agent=""
+  fi
   "$root/bin/pilotd-agent" --config "$root/etc/agent.toml" >>"$root/logs/agent.log" 2>&1 &
   agent=$!
   for _ in {1..80}; do

@@ -1378,6 +1378,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "ts-rs",
  "zeroize",

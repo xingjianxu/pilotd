@@ -54,7 +54,21 @@ async function run() {
     }, { password, mode });
     if (key === "slow") {
       assert.equal(await firstStatus("denied"), "denied");
+      fs.writeFileSync(root + "/delay", "");
+      await connect(password);
+      const events = () => fs.readFileSync(root + "/events", "utf8");
+      for (let i = 0; i < 50 && !events().includes("pending"); ++i) await page.waitForTimeout(50);
+      assert(events().includes("pending"));
+      await click("断开连接");
+      await page.waitForTimeout(2300);
+      assert(!events().includes("open"));
+      fs.unlinkSync(root + "/delay");
       assert.equal(await firstStatus("slow"), "slow");
+      await ready();
+      await page.keyboard.insertText("exit");
+      await page.getByText("已退出 · 只读").waitFor();
+      await page.waitForFunction(() => document.querySelector(".xterm-rows")?.textContent.includes("fixture-finished"));
+      await click("清除屏幕");
       return;
     }
     await connect("wrong");

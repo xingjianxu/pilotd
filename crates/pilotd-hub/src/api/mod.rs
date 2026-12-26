@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod dto;
 pub mod overview;
+mod process;
 mod snapshot;
 mod systemd;
 
@@ -191,6 +192,10 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/lan_clients/history",
             get(get_node_lan_clients_history),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/processes",
+            post(process::query).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route("/api/v1/nodes/{node_id}/dhcp", get(snapshot::query_leases))
         .route("/api/v1/nodes/{node_id}/disks", get(snapshot::query_disks))

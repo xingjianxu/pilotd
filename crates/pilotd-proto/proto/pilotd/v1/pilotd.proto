@@ -9,6 +9,7 @@ service PilotdService {
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
+  rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
@@ -188,6 +189,7 @@ message HelloReq {
   bool supports_dhcp = 16;
   bool supports_disk = 17;
   bool supports_system_logs = 18;
+  bool supports_process = 19;
 }
 
 message HelloAck {
@@ -202,6 +204,7 @@ message HelloAck {
   bool supports_dhcp = 9;
   bool supports_disk = 10;
   bool supports_system_logs = 11;
+  bool supports_process = 12;
 }
 
 message ErrorNotice {
@@ -617,4 +620,24 @@ message DhcpResponse {
   repeated DhcpLease leases = 4;
   bool truncated = 5;
   uint32 malformed_lines = 6;
+}
+
+// Pull-only, connection-bound. Neither side accepts commands or file paths.
+message ProcessRequest {
+  uint64 request_id = 1;
+  string scope = 2;
+  bool io = 3;
+  uint32 pid = 4;
+  uint64 start_ticks = 5;
+  bool threads = 6;
+  string signal = 7;
+  string ticket = 8;
+  string actor = 9;
+}
+
+message ProcessResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  // Bounded, transient Web snapshot. Never a telemetry batch.
+  bytes snapshot_json = 3;
 }

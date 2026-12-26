@@ -1,5 +1,6 @@
 pub mod buffer;
 mod cpu_detail;
+mod process;
 pub mod runner;
 mod snapshot;
 mod systemd;
@@ -12,8 +13,8 @@ use pilotd_proto::dhcp_limits::MAX_RESPONSE_BYTES;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, DiskRequest,
-    DiskResponse, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, SystemdRequest,
-    SystemdResponse, TelemetryFrame,
+    DiskResponse, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, ProcessRequest,
+    ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -164,6 +165,22 @@ impl AgentGrpcClient {
     ) -> Result<Streaming<HubControl>, Status> {
         let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), None)?;
         Ok(self.inner.control_stream(req).await?.into_inner())
+    }
+
+    pub async fn open_process_stream(
+        &self,
+        conn_id: &str,
+        rx: mpsc::Receiver<ProcessResponse>,
+    ) -> Result<Streaming<ProcessRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(4096)
+            .max_encoding_message_size(pilotd_proto::MAX_PROCESS_FRAME)
+            .process_stream(req)
+            .await?
+            .into_inner())
     }
 
     pub async fn open_dhcp_stream(

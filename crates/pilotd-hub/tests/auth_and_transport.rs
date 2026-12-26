@@ -535,6 +535,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 session_id: vec![0xAA; 16],
                 supports_systemd: true,
                 supports_dhcp: true,
+                supports_process: true,
                 supports_system_logs: true,
                 supports_disk: true,
                 protocol_version: PROTOCOL_VERSION,
@@ -547,7 +548,11 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
         Some(HubCtrlBody::HelloAck(a)) => {
             assert!(
-                a.supports_systemd && a.supports_system_logs && a.supports_dhcp && a.supports_disk
+                a.supports_process
+                    && a.supports_systemd
+                    && a.supports_system_logs
+                    && a.supports_dhcp
+                    && a.supports_disk
             );
             a.conn_id
         }
@@ -594,6 +599,62 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .unwrap();
     let path = "/api/v1/nodes/node-a/systemd";
     let cookie = || vec![(COOKIE.as_str(), cookie_pair.clone())];
+    let process = "/api/v1/nodes/node-a/processes";
+    let authorized = || {
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ]
+    };
+    let list = || Some(serde_json::json!({"scope":"list"}));
+    let (status, ..) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        "/api/v1/nodes/node-b/processes",
+        authorized(),
+        list(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (status, ..) = https_h1_request(port, &ca_pem, "POST", process, cookie(), list()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_other_tx, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_process_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (proc_tx, proc_rx) = mpsc::channel(1);
+    let mut proc_in = client_a
+        .open_process_stream(&conn_id_a, proc_rx)
+        .await
+        .unwrap();
+    let respond = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), proc_in.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.scope, "list");
+        proc_tx
+            .send(pilotd_proto::v1::ProcessResponse {
+                request_id: req.request_id,
+                snapshot_json: br#"{"rows":[]}"#.to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let read = https_h1_request(port, &ca_pem, "POST", process, authorized(), list());
+    let ((), (status, headers, body, _)) = tokio::join!(respond, read);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
+
     // Legacy peers keep other streams, but cannot open or answer disk queries.
     let disks = "/api/v1/nodes/node-a/disks";
     let (status, ..) = https_h1_request(
@@ -888,6 +949,10 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .await
         .unwrap();
     assert!(!matches!(disk_end, Ok(Some(_))));
+    let proc_end = tokio::time::timeout(Duration::from_secs(2), proc_in.message())
+        .await
+        .unwrap();
+    assert!(!matches!(proc_end, Ok(Some(_))));
     let dhcp_end = tokio::time::timeout(Duration::from_secs(2), dhcp_in.message())
         .await
         .unwrap();

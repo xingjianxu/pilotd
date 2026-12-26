@@ -151,7 +151,7 @@ impl From<DiskResponse> for DiskResponseDto {
     }
 }
 
-fn request_error(error: QueryError) -> Response {
+pub(super) fn request_error(error: QueryError) -> Response {
     let status = match error {
         QueryError::Denied | QueryError::PermissionDenied => StatusCode::FORBIDDEN,
         QueryError::NotFound => StatusCode::NOT_FOUND,

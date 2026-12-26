@@ -74,3 +74,6 @@ pub mod disk_limits {
     pub const MAX_PATH_BYTES: usize = 4096;
     pub const MAX_NAME_BYTES: usize = 255;
 }
+
+/// Upper bound for one process snapshot including the RPC envelope.
+pub const MAX_PROCESS_FRAME: usize = 512 * 1024;

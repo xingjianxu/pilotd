@@ -9,6 +9,7 @@ pub mod hwmon;
 pub mod lan_clients;
 pub mod netlink;
 pub mod probe;
+pub(crate) mod process;
 pub mod procfs;
 pub mod wireguard;
 

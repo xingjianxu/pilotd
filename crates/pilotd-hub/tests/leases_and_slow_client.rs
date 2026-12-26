@@ -391,6 +391,7 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
 
     let agent_cfg = AgentConfig {
         systemd: Default::default(),
+        process: Default::default(),
         node: NodeConfig {
             node_id: "node-17".into(),
             state_dir: dir.join("agent-state"),

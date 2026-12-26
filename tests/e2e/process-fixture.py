@@ -45,6 +45,7 @@ def main() -> int:
         "parent": os.getpid(),
         "worker": worker,
         "agent": agent.pid,
+        "agent_start": start_ticks(agent.pid),
         "parent_start": start_ticks(os.getpid()),
         "worker_start": start_ticks(worker),
         "uid": os.getuid(),

@@ -45,15 +45,25 @@ api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$u
   jq -er .token >"$root/etc/agent.token"
 endpoint="$url/nodes/dev-local/processes"
 list='{"scope":"list"}'
-snapshot() {
-  http -b "$root/cookies" -H "X-CSRF-Token: $csrf" -d "$list" "$@" "$endpoint"
+process_request() {
+  local payload="$1"
+  shift
+  http -b "$root/cookies" -H "X-CSRF-Token: $csrf" -d "$payload" "$@" "$endpoint"
 }
-wait_for() {
+snapshot() {
+  process_request "$list" "$@"
+}
+wait_for_process_request() {
+  local payload="$1"
+  shift
   for _ in {1..80}; do
-    if snapshot | jq -e "$@" >/dev/null; then return; fi
+    if process_request "$payload" | jq -e "$@" >/dev/null; then return; fi
     sleep .2
   done
   return 1
+}
+wait_for() {
+  wait_for_process_request "$list" "$@"
 }
 suffix="${root: -6}"
 parent_name="pd-a-$suffix"
@@ -77,18 +87,31 @@ start_agent() {
 test "$(http -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 401
 test "$(http -b "$root/cookies" -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 403
 cp "$root/etc/agent.toml" "$root/default-agent.toml"
+if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
+  printf '\n[process]\nallow_agent_diagnostics = true\n' >>"$root/etc/agent.toml"
+fi
 start_agent "$root/bin/pilotd-agent"
 wait_for '.error == "denied" and (has("rows") | not)'
+if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
+  source tests/e2e/process/diagnostics.sh
+fi
 stop_agent
 wait_for '.error == "offline"'
 
+cp "$root/default-agent.toml" "$root/etc/agent.toml"
 cat >>"$root/etc/agent.toml" <<'TOML'
 
 [process]
 allow_list = true
 TOML
+if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
+  printf 'allow_agent_diagnostics = false\n' >>"$root/etc/agent.toml"
+fi
 start_agent "$root/bin/pilotd-agent"
 wait_for --arg name "$worker_name" 'any(.rows[]?; .name == $name)'
+if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
+  wait_for_process_request '{"scope":"agent"}' '.error == "denied" and (has("resource") | not)'
+fi
 snapshot -D "$root/headers" >"$root/sample.json"
 grep -Eiq '^cache-control:.*no-store' "$root/headers"
 jq -e --arg parent "$parent_name" --arg worker "$worker_name" --arg secret "$secret" \

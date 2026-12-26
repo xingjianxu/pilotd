@@ -113,8 +113,7 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
 
   const current = cursor == null ? visibleRows.at(-1) : rows[cursor];
   const index = current ? rows.indexOf(current) : -1;
-  const capacity = current?.samples.get(total)?.value;
-  const combined = (capacity ?? 0) + (current?.samples.get(swap)?.value ?? 0);
+  const combined = columns.at(-1)?.[index] ?? columns.at(-2)?.[index] ?? 0;
   return <>
     <div className="cursor-bar tabular">
       <span>{current?.samples.size ? new Date(current.time).toLocaleString("zh-CN", { hour12: false }) : "无数据"}</span>
@@ -128,6 +127,7 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
     {hasStack && <div className="memory-strip" aria-label="当前时刻分层">
       {base[index] != null && combined > 0 && layers.map(([id, name, color]) => {
         const value = current?.samples.get(id)?.value;
+        if (id === swap && columns.at(-1)?.[index] == null) return null;
         return value != null && <span key={id} title={name + " " + bytes(value)} style={{
           width: (100 * value / combined) + "%",
           background: disabled.has(id) ? "transparent" : color,

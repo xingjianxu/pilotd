@@ -8,6 +8,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
@@ -190,6 +191,7 @@ message HelloReq {
   bool supports_disk = 17;
   bool supports_system_logs = 18;
   bool supports_process = 19;
+  bool supports_users = 20;
 }
 
 message HelloAck {
@@ -205,6 +207,7 @@ message HelloAck {
   bool supports_disk = 10;
   bool supports_system_logs = 11;
   bool supports_process = 12;
+  bool supports_users = 13;
 }
 
 message ErrorNotice {
@@ -557,7 +560,57 @@ message JournalEntry {
   string category = 6;
 }
 
-// On-demand IPv4 lease snapshot. No paths, configuration or actions on the wire.
+// Only the fixed view name is supplied by the Hub.
+message UsersRequest {
+  uint64 request_id = 1;
+  string view = 2; // accounts, sessions, history, failures
+}
+
+message UsersResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  UsersSnapshot snapshot = 3;
+}
+
+message UsersSnapshot {
+  message Account {
+    string user = 1;
+    uint32 uid = 2;
+    uint32 gid = 3;
+    string primary_group = 4;
+    repeated string groups = 5;
+    string home = 6;
+    string shell = 7;
+    string status = 8;
+    optional int64 last_login = 9;
+    string last_host = 10;
+    string last_tty = 11;
+    string last_source = 12;
+  }
+  message Session {
+    string user = 1;
+    string tty = 2;
+    string host = 3;
+    int64 login = 4;
+    optional int64 logout = 5;
+    optional int64 idle_secs = 6;
+  }
+  message Failure {
+    string user = 1;
+    string host = 2;
+    string reason = 3;
+    int64 time = 4;
+  }
+  int64 collected_at_secs = 1;
+  string view = 2;
+  string source = 3;
+  repeated string warnings = 4;
+  bool truncated = 5;
+  repeated Account accounts = 6;
+  repeated Session sessions = 7;
+  repeated Failure failures = 8;
+}
+
 message DiskRequest {
   uint64 request_id = 1;
 }

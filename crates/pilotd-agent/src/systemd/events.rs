@@ -15,7 +15,7 @@ const SERVICE_EVENTS: &[&str] = &[
     "be02cf6855d2428ba40df7e9d022f03d", // failed
     "d9b373ed55a64feb8242e02dbe79a49c", // failure result
 ];
-const LOGIN_PROCESSES: &[&str] = &["sshd", "sshd-session", "sshd-auth", "login"];
+pub(super) const LOGIN_PROCESSES: &[&str] = &["sshd", "sshd-session", "sshd-auth", "login"];
 
 pub(super) fn candidates() -> impl Iterator<Item = String> {
     (0..=4)
@@ -111,7 +111,8 @@ fn login_message(message: &str) -> bool {
         || message.starts_with("ROOT LOGIN ")
         || (message.starts_with("pam_")
             && (message.contains("authentication failure")
-                || message.contains("session opened for user")))
+                || message.contains("session opened for user")
+                || message.contains("session closed for user")))
 }
 
 #[cfg(test)]
@@ -167,6 +168,10 @@ mod tests {
                 "pam_unix(login:session): session opened for user x",
             ),
             ("login", "FAILED LOGIN 1"),
+            (
+                "sshd-session",
+                "pam_unix(sshd:session): session closed for user x",
+            ),
         ] {
             origin = Origin {
                 comm: name.into(),

@@ -155,6 +155,7 @@ async fn monitoring_stream_binding_ack_and_cpu_detail_lifecycle() {
         !ack.supports_systemd && !ack.supports_system_logs,
         "legacy agents do not negotiate service access"
     );
+    assert!(!ack.supports_users);
     assert!(!ack.supports_disk);
     assert!(!ack.supports_dhcp, "legacy agents do not negotiate DHCP");
     let conn_id = ack.conn_id;

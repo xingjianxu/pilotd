@@ -573,3 +573,141 @@ unsafe extern "C" fn on_job_removed(
     }
     0
 }
+
+const LOGIN: &CStr = c"org.freedesktop.login1";
+
+pub(crate) fn login_sessions(
+    socket: &std::path::Path,
+    deadline: Instant,
+    s: &mut pilotd_proto::v1::UsersSnapshot,
+) -> Result<()> {
+    let bus = Bus::open(socket, deadline)?;
+    let list = bus.call(
+        LOGIN,
+        c"/org/freedesktop/login1",
+        c"org.freedesktop.login1.Manager",
+        c"ListSessions",
+        Arguments::Empty,
+    )?;
+    if !list.enter(b'a', c"(susso)")? {
+        return Err("failed");
+    }
+    s.source = "logind".into();
+    let mut scanned = 0;
+    while list.enter(b'r', c"susso")? {
+        if scanned >= 256 || Instant::now() >= deadline {
+            s.truncated = true;
+            break;
+        }
+        scanned += 1;
+        list.skip(c"su")?;
+        let user = bounded_text(list.read_text(c"s")?);
+        list.skip(c"s")?;
+        let path = list.read_text(c"o")?;
+        match bus.login_session(path, user, s.collected_at_secs) {
+            Ok(Some(row)) => s.sessions.push(row),
+            Ok(None) | Err("not_found") => {}
+            Err(_) if !s.sessions.is_empty() => {
+                s.warnings.push("sessions_partial".into());
+                break;
+            }
+            Err(code) => return Err(code),
+        }
+        list.exit()?;
+    }
+    s.sessions.sort_by_key(|r| std::cmp::Reverse(r.login));
+    Ok(())
+}
+
+impl Message {
+    fn skip(&self, signature: &CStr) -> Result<()> {
+        if check_errno(unsafe { (self.api.sd_bus_message_skip)(self.raw, signature.as_ptr()) })?
+            == 0
+        {
+            return Err("failed");
+        }
+        Ok(())
+    }
+}
+
+impl Bus {
+    fn login_session(
+        &self,
+        path: &CStr,
+        user: String,
+        now: i64,
+    ) -> Result<Option<pilotd_proto::v1::users_snapshot::Session>> {
+        let props = self.call(
+            LOGIN,
+            path,
+            c"org.freedesktop.DBus.Properties",
+            c"GetAll",
+            Arguments::String(c"org.freedesktop.login1.Session"),
+        )?;
+        if !props.enter(b'a', c"{sv}")? {
+            return Err("failed");
+        }
+        let mut row = pilotd_proto::v1::users_snapshot::Session {
+            user,
+            ..Default::default()
+        };
+        let mut class = String::new();
+        let mut state = String::new();
+        let mut idle = 0i32;
+        let mut since = 0;
+        while props.enter(b'e', c"sv")? {
+            let name = props.read_text(c"s")?.to_bytes();
+            match name {
+                b"Class" | b"State" | b"TTY" | b"RemoteHost" => {
+                    if !props.enter(b'v', c"s")? {
+                        return Err("failed");
+                    }
+                    let value = bounded_text(props.read_text(c"s")?);
+                    match name {
+                        b"Class" => class = value,
+                        b"State" => state = value,
+                        b"TTY" => row.tty = value,
+                        _ => row.host = value,
+                    }
+                    props.exit()?;
+                }
+                b"Timestamp" | b"IdleSinceHint" => {
+                    let mut value = 0u64;
+                    if !props.enter(b'v', c"t")?
+                        || check_errno(unsafe {
+                            (props.api.sd_bus_message_read)(props.raw, c"t".as_ptr(), &mut value)
+                        })? == 0
+                    {
+                        return Err("failed");
+                    }
+                    let seconds = (value / 1_000_000) as i64;
+                    if name == b"Timestamp" {
+                        row.login = seconds;
+                    } else {
+                        since = seconds;
+                    }
+                    props.exit()?;
+                }
+                b"IdleHint" => {
+                    if !props.enter(b'v', c"b")?
+                        || check_errno(unsafe {
+                            (props.api.sd_bus_message_read)(props.raw, c"b".as_ptr(), &mut idle)
+                        })? == 0
+                    {
+                        return Err("failed");
+                    }
+                    props.exit()?;
+                }
+                _ => props.skip(c"v")?,
+            }
+            props.exit()?;
+        }
+        if !class.starts_with("user") || state == "closing" || row.login <= 0 {
+            return Ok(None);
+        }
+        if idle != 0 && (row.login..=now).contains(&since) {
+            row.idle_secs = Some(now - since);
+        }
+        Ok(Some(row))
+    }
+}

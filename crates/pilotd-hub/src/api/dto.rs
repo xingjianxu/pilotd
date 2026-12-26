@@ -889,6 +889,58 @@ pub struct UpdateNodeConfigRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UserAccountDto {
+    pub user: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub primary_group: String,
+    pub groups: Vec<String>,
+    pub home: String,
+    pub shell: String,
+    pub status: String,
+    #[ts(type = "number | null")]
+    pub last_login: Option<i64>,
+    pub last_host: String,
+    pub last_tty: String,
+    pub last_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UserSessionDto {
+    pub user: String,
+    pub tty: String,
+    pub host: String,
+    #[ts(type = "number")]
+    pub login: i64,
+    #[ts(type = "number | null")]
+    pub logout: Option<i64>,
+    #[ts(type = "number | null")]
+    pub idle_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LoginFailureDto {
+    pub user: String,
+    pub host: String,
+    pub reason: String,
+    #[ts(type = "number")]
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UsersSnapshotDto {
+    #[ts(type = "number")]
+    pub collected_at_secs: i64,
+    pub view: String,
+    pub source: String,
+    pub warnings: Vec<String>,
+    pub truncated: bool,
+    pub accounts: Vec<UserAccountDto>,
+    pub sessions: Vec<UserSessionDto>,
+    pub failures: Vec<LoginFailureDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DiskDeviceDto {
     pub name: String,
     pub kind: String,
@@ -1156,6 +1208,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigDetailDto::export_all_to(out_dir)?;
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
+    UsersSnapshotDto::export_all_to(out_dir)?;
     DiskResponseDto::export_all_to(out_dir)?;
     DhcpResponseDto::export_all_to(out_dir)?;
     SystemdServicesResponseDto::export_all_to(out_dir)?;

@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、磁盘、进程和 DHCP 查询流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流。
 
 ```protobuf
 service PilotdService {
@@ -12,6 +12,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
@@ -33,6 +34,7 @@ service PilotdService {
 | `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
+| `UsersStream` | `UsersResponse`（单个视图或错误码） | `UsersRequest`（请求 ID 和视图） |
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
@@ -64,6 +66,7 @@ service PilotdService {
 | `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计，`capacity` 返回生效历史保留期及后台缓存的 SQLite 容量、增长、进程写入和 checkpoint 采样 |
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
+| `GET /api/v1/nodes/{node_id}/users/{view}` | 会话 | 单次读取本地账户、在线会话、登录历史或认证失败，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
@@ -109,6 +112,12 @@ service PilotdService {
 `category` 为空时返回全部精选事件，也可使用 `alert`（全部警告及以上）、`host`、`login`、`oom` 或 `service`。`max_priority` 限制级别数值上限（0–7）。每条记录包含 `cursor`、`timestamp_ms`、`priority`、`source`、`category` 和最多 4 KiB 的 `message`。
 
 每次最多检查 4096 条候选记录。返回 `entries` 和 `has_more`。向前翻页传入上一页的 `scan_cursor`，即使空页也能前进。跟随从最新一页的 `newest_cursor` 开始。切换条件应清空游标。过期返回 HTTP 410，旧 Agent 返回 501，本机关闭或权限不足返回 403。
+
+### 用户与登录
+
+Hello 双方协商 `supports_users`，Hub 按节点当前连接和请求 ID 匹配响应。只接受 `accounts`、`sessions`、`history` 和 `failures` 四种 `view`。每节点最多一个在途查询，全局最多 16 个，超时 8 秒。旧节点返回 `unsupported`，本机关闭返回 `denied`。数据源不可用时区分 `permission_denied`、`not_found`、`unsupported` 和 `failed`。
+
+响应含 `collected_at_secs`、`view`、`source`、`warnings`、`truncated`。仅填充当前视图的 `accounts`、`sessions`（含历史）或 `failures` 数组。时间戳为 Unix 秒，缺失的最后登录、退出和空闲秒数为 null。每次最多 1024 行，协议响应最多 512 KiB。会话枚举最多检查 256 项，二进制登录文件和 journal 分别最多扫描最近 4096 条候选。前端筛选和统计只覆盖返回结果。
 
 ### 进程快照
 

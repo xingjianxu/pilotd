@@ -9,7 +9,7 @@ use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
     FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, ProcessRequest, ProcessResponse,
-    SystemdRequest, SystemdResponse, TelemetryFrame,
+    SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -286,6 +286,7 @@ impl PilotdService for PilotdGrpcService {
     type TelemetryStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<MetricAck, Status>> + Send>>;
 
+    type UsersStreamStream = SnapshotStream<UsersRequest>;
     type DiskStreamStream = SnapshotStream<DiskRequest>;
     type ProcessStreamStream = SnapshotStream<ProcessRequest>;
     type DhcpStreamStream = SnapshotStream<DhcpRequest>;
@@ -457,6 +458,7 @@ impl PilotdService for PilotdGrpcService {
                                 supports_dhcp: hello.supports_dhcp,
                                 supports_system_logs: hello.supports_systemd
                                     && hello.supports_system_logs,
+                                supports_users: hello.supports_users,
                                 supports_disk: hello.supports_disk,
                             })),
                         };
@@ -835,6 +837,13 @@ impl PilotdService for PilotdGrpcService {
         request: Request<Streaming<DiskResponse>>,
     ) -> Result<Response<Self::DiskStreamStream>, Status> {
         self.open_snapshot(request, &self.nodes.disk, NodeRegistry::supports_disk_on)
+    }
+
+    async fn users_stream(
+        &self,
+        request: Request<Streaming<UsersResponse>>,
+    ) -> Result<Response<Self::UsersStreamStream>, Status> {
+        self.open_snapshot(request, &self.nodes.users, NodeRegistry::supports_users_on)
     }
 
     async fn systemd_stream(

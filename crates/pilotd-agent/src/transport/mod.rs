@@ -14,7 +14,7 @@ use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, DiskRequest,
     DiskResponse, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, ProcessRequest,
-    ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame,
+    ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -211,6 +211,22 @@ impl AgentGrpcClient {
             .max_decoding_message_size(4096)
             .max_encoding_message_size(pilotd_proto::disk_limits::MAX_RESPONSE_BYTES)
             .disk_stream(req)
+            .await?
+            .into_inner())
+    }
+
+    pub async fn open_users_stream(
+        &self,
+        conn_id: &str,
+        rx: mpsc::Receiver<UsersResponse>,
+    ) -> Result<Streaming<UsersRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(4096)
+            .max_encoding_message_size(pilotd_proto::MAX_USERS_BYTES)
+            .users_stream(req)
             .await?
             .into_inner())
     }

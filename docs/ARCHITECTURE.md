@@ -163,6 +163,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
@@ -286,6 +287,8 @@ max_flow_entries = 2000
 | `lan_clients` | eBPF TC、邻居表及可选的本地授权 DHCP 租约。获准连接明细可提供按需连接数 | 关联采集时刻的 IP、MAC 和租约身份，提供上下行流量和订阅范围内的终端活跃连接数。未能识别身份时保留未知项。 |
 | `probe` | 异步 Socket，原始 ICMP 需 `CAP_NET_RAW`，TCP/DNS 无需额外能力 | 对本地允许的目标执行有并发和超时限制的探测。输出 RTT、抖动、发送数、丢失数及 DNS 耗时。 |
 | `ebpf_net` | 纯 Rust Aya，TC 观测终端和策略流量，`cgroup_skb` 观测本机服务。权限见第 5 节 | 按观测点、方向、终端 IP、可确认的策略标记或 cgroup 计量。报告 Map 使用率、淘汰、缺口和覆盖状态。使用事件通道时另报 `kernel_ring_drops`。 |
+
+**按需用户与登录快照**。Agent 默认关闭 `policy.allow_users_query`。双方协商 `supports_users` 后，Hub 通过当前连接的 `UsersStream` 请求单个视图。Agent 从固定的本地账户和登录记录、logind 系统总线或已授权的 journal 中提取展示字段，按请求限制并发、扫描量和回包大小。没有定时采集、遥测、补传或明细落库。来源、覆盖和限制见[用户与登录](guide/web-console.md#用户与登录)。
 
 **按需磁盘快照**。双方在 Hello 中协商 `supports_disk`，Agent 仅在本机 `policy.allow_disk_query` 允许时响应当前连接上的请求。直接读取 sysfs 块设备关系、主机挂载表及 Btrfs 成员和 qgroup 信息，通过校验挂载身份后的文件描述符读取容量。主机挂载表不可读时改用 Agent 视图并标记覆盖不完整。一个文件系统只报告一份容量，已挂载的 Btrfs 子卷按文件系统和子卷 ID 区分。查询有并发、时限及响应大小限制，结果不进入遥测、补传或持久化流程。
 
@@ -487,6 +490,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | 场景 | 操作与通过条件 |
 | :--- | :--- |
 | 内存分层 | 核对物理分层总量、共享缓存扣除、Swap 与参考线、跨批次采样及历史缺口。验证四图和实时独立切换、旧节点降级和切页释放 |
+| 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认关闭、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |
 | 进程管理 | 隔离 PID 命名空间内验证列表、树、筛选、跟随、权限、并发共享、暂停和退出，覆盖旧节点与跨节点拒绝。核对日志、状态和历史无进程明细 |
 | 进程操作 | 在非 root 隔离场景验证同 UID 白名单、TERM/KILL/STOP/CONT、受保护目标、确认过期、重复提交、跨会话、PID 实例变化和断线。只对测试进程发送信号 |
 | 磁盘与分区 | 对照真实设备和挂载表验证未挂载分区、绑定挂载、共享容量、子卷配额及降级。核对本地关闭、旧节点、跨节点拒绝、断线和切页停止查询 |

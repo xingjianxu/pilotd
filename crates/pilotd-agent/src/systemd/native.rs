@@ -71,6 +71,7 @@ libsystemd_api! {
     sd_bus_error_free: unsafe extern "C" fn(*mut SdBusError),
     sd_bus_message_unref: unsafe extern "C" fn(*mut SdBusMessage) -> *mut SdBusMessage,
     sd_bus_message_get_sender: unsafe extern "C" fn(*mut SdBusMessage) -> *const c_char,
+    sd_bus_message_skip: unsafe extern "C" fn(*mut SdBusMessage, *const c_char) -> c_int,
     sd_bus_message_read: unsafe extern "C" fn(*mut SdBusMessage, *const c_char, ...) -> c_int,
     sd_bus_message_enter_container: unsafe extern "C" fn(*mut SdBusMessage, c_char, *const c_char) -> c_int,
     sd_bus_message_exit_container: unsafe extern "C" fn(*mut SdBusMessage) -> c_int,

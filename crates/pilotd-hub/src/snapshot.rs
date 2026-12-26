@@ -140,8 +140,8 @@ pub(crate) struct SnapshotPeer<S: Snapshot> {
 }
 
 impl<S: Snapshot> SnapshotPeer<S> {
-    pub(crate) async fn query(&self) -> Result<S, QueryError> {
-        self.send(Default::default(), false, || true).await
+    pub(crate) async fn query(&self, request: S::Request) -> Result<S, QueryError> {
+        self.send(request, false, || true).await
     }
 
     async fn send(
@@ -366,6 +366,77 @@ impl Snapshot for DhcpResponse {
                     || (lease.expires_at_secs != 0
                         && (lease.expires_at_secs <= self.collected_at_secs
                             || lease.expires_at_secs > MAX_DATE_SECS))
+            })
+        {
+            return Err(QueryError::Failed);
+        }
+        Ok(self)
+    }
+}
+
+impl Snapshot for pilotd_proto::v1::UsersResponse {
+    type Request = pilotd_proto::v1::UsersRequest;
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.encoded_len() > pilotd_proto::MAX_USERS_BYTES {
+            return Err(QueryError::Failed);
+        }
+        if self.error == "unsupported" {
+            return Err(QueryError::Unsupported);
+        }
+        check_error(&self.error)?;
+        let s = self.snapshot.as_ref().ok_or(QueryError::Failed)?;
+        let date = |v| (1..=MAX_DATE_SECS).contains(&v);
+        let valid = |v: &str| v.len() <= 1024 && !v.chars().any(char::is_control);
+        let source_matches = matches!(
+            (s.view.as_str(), s.source.as_str()),
+            ("accounts", "passwd")
+                | ("sessions", "utmp" | "logind")
+                | ("history", "wtmp" | "journal")
+                | ("failures", "btmp" | "journal")
+        );
+        if !date(s.collected_at_secs)
+            || !source_matches
+            || s.warnings.len() > 16
+            || !s.warnings.iter().all(|w| valid(w))
+            || s.accounts.len() + s.sessions.len() + s.failures.len() > pilotd_proto::MAX_USERS_ROWS
+            || s.accounts.iter().any(|r| {
+                s.view != "accounts"
+                    || r.user.is_empty()
+                    || ![
+                        &r.user,
+                        &r.home,
+                        &r.shell,
+                        &r.primary_group,
+                        &r.status,
+                        &r.last_host,
+                        &r.last_tty,
+                        &r.last_source,
+                    ]
+                    .iter()
+                    .all(|x| valid(x))
+                    || !r.last_login.is_none_or(date)
+                    || r.groups.len() > 128
+                    || !r.groups.iter().all(|g| valid(g))
+            })
+            || s.sessions.iter().any(|r| {
+                !matches!(s.view.as_str(), "sessions" | "history")
+                    || r.user.is_empty()
+                    || ![&r.user, &r.tty, &r.host].iter().all(|x| valid(x))
+                    || !date(r.login)
+                    || r.logout.is_some_and(|t| t < r.login || !date(t))
+                    || r.idle_secs
+                        .is_some_and(|t| !(0..=MAX_DATE_SECS).contains(&t))
+            })
+            || s.failures.iter().any(|r| {
+                s.view != "failures"
+                    || !date(r.time)
+                    || ![&r.user, &r.host, &r.reason].iter().all(|x| valid(x))
             })
         {
             return Err(QueryError::Failed);

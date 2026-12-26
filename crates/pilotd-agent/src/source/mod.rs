@@ -14,6 +14,7 @@ pub(crate) mod process;
 pub(crate) mod process_actions;
 pub(crate) mod process_detail;
 pub mod procfs;
+pub(crate) mod users;
 pub mod wireguard;
 
 use std::collections::HashMap;

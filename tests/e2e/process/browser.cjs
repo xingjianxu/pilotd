@@ -32,7 +32,7 @@ async function runBrowser(url, test) {
     await page.goto(url);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("dev-local");
     assert.equal(requests.length, 0);
     await test(page, { click, requests });
     assert.deepEqual(errors, []);

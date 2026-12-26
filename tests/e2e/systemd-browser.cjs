@@ -19,7 +19,7 @@ async function run() {
     await page.goto(process.argv[2]);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("arch-e2e");
     await click("系统服务");
     await page.getByLabel("搜索服务名称").fill("fixture");
     await page.getByLabel("筛选服务运行状态").selectOption("inactive");

@@ -22,7 +22,7 @@ async function run() {
     await page.goto(process.argv[2]);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("dev-local");
     await page.getByRole("button", { name: "内存", exact: true }).waitFor();
     assert.equal(ranges.length, 0);
     assert.equal(liveRequests, 0);

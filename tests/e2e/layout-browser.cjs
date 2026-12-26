@@ -43,8 +43,26 @@ async function run() {
     await page.goto(process.argv[2]);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await button("登录").click();
-    await button("详情").nth(1).waitFor();
+    const nodes = main.getByRole("region", { name: "节点列表" });
+    const nodeName = (id) => nodes.getByRole("button", { name: id, exact: true });
+    await nodeName(secondId).waitFor();
     await checkPage("多节点对比总览");
+    assert.equal(await nodes.getByRole("listitem").count(), 2);
+    for (const id of ["dev-local", secondId]) {
+      const row = nodes.getByRole("listitem").filter({ has: button(id) });
+      await row.getByText("在线", { exact: true }).waitFor();
+      assert.match(await row.innerText(), /CPU 使用率/);
+      assert.match(await row.innerText(), /MEM 占用率/);
+      assert.equal(await row.getByRole("button").count(), 1);
+    }
+    await main.getByLabel("趋势节点").selectOption(secondId);
+    await main.getByText(`节点: ${secondId}`, { exact: true }).waitFor();
+    assert.deepEqual(await demands(), []);
+    await nodeName(secondId).press("Enter");
+    await checkPage("节点概览");
+    assert.equal(await switcher.getAttribute("title"), secondId);
+    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    await selectOverview();
     assert.equal(await nav.getByRole("button", { name: "多节点总览" }).count(), 0);
     assert.equal(await button("节点概览").count(), 0);
     await button("节点配置").click();
@@ -59,7 +77,7 @@ async function run() {
     await checkPage("节点概览");
     await selectOverview();
     await button("展开侧边栏").click();
-    await page.getByRole("row").filter({ hasText: "dev-local" }).getByRole("button", { name: "详情" }).click();
+    await nodeName("dev-local").click();
     await checkPage("节点概览");
     assert.equal(await switcher.getAttribute("title"), "dev-local");
     assert.equal(await button("节点配置").count(), 0);
@@ -124,6 +142,9 @@ async function run() {
     await button("打开导航").click();
     await selectOverview();
     await nav.waitFor({ state: "hidden" });
+    await main.getByLabel("趋势节点").selectOption(secondId);
+    await checkPage("多节点对比总览");
+    assert.ok(await nodes.evaluate((el) => el.scrollWidth <= el.clientWidth));
     await navigate("节点配置", "节点配置与安全诊断");
     await page.getByTestId("config-version-bar").waitFor();
     await checkPage("节点配置与安全诊断");

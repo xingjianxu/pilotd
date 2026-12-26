@@ -42,7 +42,7 @@ async function run() {
     await page.goto(url);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("dev-local");
     assert.equal(requests.length, 0);
     const first = await expectResponse(() => click("进程管理"));
     const parentPid = first.rows.find(({ name }) => name === parentName).pid;

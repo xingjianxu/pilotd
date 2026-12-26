@@ -16,12 +16,12 @@ async function run() {
     await page.goto(process.argv[2]);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
-    await click("详情");
+    await click("dev-local");
     await click("切换节点");
     await page.getByRole("listbox").getByRole("option", { name: /dev-local/ }).waitFor();
     assert.equal(await page.getByRole("listbox").getByRole("option").count(), 2);
     await page.getByRole("listbox").getByRole("option", { name: "多节点总览" }).click();
-    await click("详情");
+    await click("dev-local");
     for (const [id, name, text] of [
       ["disk-io", "磁盘 I/O", "读写吞吐"],
       ["psi", "资源压力 PSI", "1.25%"],

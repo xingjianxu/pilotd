@@ -14,6 +14,7 @@ use crate::collector::{
     label, make_sample, metrics, CollectContext, CollectOutput, Collector, CollectorError,
     CollectorMeta, EffectiveModuleConfig, InitContext,
 };
+use crate::source::domain_live::SharedFeed;
 use crate::source::ebpf::{
     btf_available, has_tc_capabilities, read_possible_cpus, EbpfMapBudget, FlowDeltaEngine,
     TcAttachPlan, TcAttachmentBackend, CAP_BPF_BIT, CAP_NET_ADMIN_BIT,
@@ -84,6 +85,7 @@ pub struct EbpfNetCollector {
     cg_total_evictions: u64,
     cg_total_insert_failed: u64,
     cg_total_counter_resets: u64,
+    domain_feed: Option<(String, SharedFeed)>,
     lan_obs_queue: Option<SharedLanObsQueue>,
     cap_eff_mask: u64,
     initialized: bool,
@@ -122,10 +124,16 @@ impl EbpfNetCollector {
             cg_total_evictions: 0,
             cg_total_insert_failed: 0,
             cg_total_counter_resets: 0,
+            domain_feed: None,
             lan_obs_queue: None,
             cap_eff_mask: 0,
             initialized: false,
         }
+    }
+
+    pub(crate) fn with_domains(mut self, node: String, feed: SharedFeed) -> Self {
+        self.domain_feed = Some((node, feed));
+        self
     }
 
     pub fn with_lan_obs_queue(mut self, queue: SharedLanObsQueue) -> Self {
@@ -433,6 +441,17 @@ impl Collector for EbpfNetCollector {
                             }
                         }
 
+                        if let Some((node, feed)) = &self.domain_feed {
+                            if let Ok(mut feed) = feed.lock() {
+                                feed.publish(
+                                    node,
+                                    ctx.collected_at_ms,
+                                    &delta.deltas,
+                                    tc_cov,
+                                    snap.meta.evidence_drops,
+                                );
+                            }
+                        }
                         for d in &delta.deltas {
                             let (obs, dir, hook_label) = obs_and_dir(d.key.hook_id);
                             let policy_label = if d.key.mark == 0 {

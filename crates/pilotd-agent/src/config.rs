@@ -83,6 +83,9 @@ fn default_probe_max_targets() -> usize {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EbpfConfig {
+    /// Explicit [ebpf] sections opt in to auto-discovery separately.
+    #[serde(default)]
+    pub auto_detect: bool,
     #[serde(default)]
     pub obj_path: Option<PathBuf>,
     #[serde(default)]
@@ -102,6 +105,7 @@ pub struct EbpfConfig {
 impl Default for EbpfConfig {
     fn default() -> Self {
         Self {
+            auto_detect: true,
             obj_path: None,
             tc_lan_ifaces: Vec::new(),
             tc_wan_ifaces: Vec::new(),
@@ -109,6 +113,83 @@ impl Default for EbpfConfig {
             max_map_entries: default_ebpf_max_map_entries(),
             max_map_bytes: default_ebpf_max_map_bytes(),
             software_offload_active: None,
+        }
+    }
+}
+
+impl EbpfConfig {
+    /// Return true when LAN traffic is seen from the client rather than the router.
+    pub(crate) fn resolve_sources(&mut self) -> bool {
+        if !cfg!(feature = "ebpf") {
+            return false;
+        }
+        self.obj_path
+            .get_or_insert_with(|| "/usr/lib/pilotd/pilotd-ebpf.o".into());
+        if !self.auto_detect {
+            return false;
+        }
+        if self.cgroup_paths.is_empty() && Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
+            self.cgroup_paths.push("/sys/fs/cgroup/system.slice".into());
+        }
+        if !self.tc_lan_ifaces.is_empty() || !self.tc_wan_ifaces.is_empty() {
+            return false;
+        }
+        let links = crate::source::NetlinkNetSource::new()
+            .read_via_netlink()
+            .unwrap_or_default();
+        let mut devices: Vec<_> = links
+            .iter()
+            .filter(|d| {
+                d.name != "lo"
+                    && d.mac.len() == 6
+                    && !Path::new("/sys/class/net")
+                        .join(&d.name)
+                        .join("master")
+                        .exists()
+                    && matches!(d.operstate.as_str(), "up" | "unknown")
+            })
+            .map(|d| d.name.clone())
+            .collect();
+        devices.sort();
+        let names = links.into_iter().map(|d| (d.ifindex, d.name)).collect();
+        let routes = crate::source::query_rtnetlink_routes(&names).unwrap_or_default();
+        let default = routes
+            .iter()
+            .filter(|r| r.prefix_len == 0 && r.table_id == 254 && !r.out_iface.is_empty())
+            .min_by_key(|r| r.metric)
+            .map(|r| r.out_iface.as_str());
+        let forwarding =
+            fs::read_to_string("/proc/sys/net/ipv4/ip_forward").is_ok_and(|v| v.trim() == "1");
+        self.choose_interfaces(&devices, default, forwarding)
+    }
+
+    fn choose_interfaces(
+        &mut self,
+        devices: &[String],
+        default: Option<&str>,
+        forwarding: bool,
+    ) -> bool {
+        // Avoid counting both ends of a bridge or combining arbitrary virtual devices.
+        let uplink = devices.iter().find(|d| Some(d.as_str()) == default);
+        let candidates = devices.iter().filter(|d| Some(d.as_str()) != default);
+        let lan = candidates
+            .clone()
+            .find(|d| d.starts_with("br-lan") || d.starts_with("lan"))
+            .or_else(|| {
+                if forwarding && default.is_some() && candidates.clone().count() == 1 {
+                    candidates.clone().next()
+                } else {
+                    None
+                }
+            });
+        if let Some(lan) = lan {
+            self.tc_lan_ifaces.push(lan.clone());
+            self.tc_wan_ifaces.extend(uplink.cloned());
+            false
+        } else {
+            self.tc_lan_ifaces
+                .extend(uplink.or_else(|| devices.first()).cloned());
+            true
         }
     }
 }
@@ -824,7 +905,12 @@ uds_path = "/run/pilotd/hub.sock"
             assert!(policy.allow_dhcp_query && policy.allow_dhcp_leases);
             assert!(policy.allow_ebpf_tc && policy.allow_ebpf_cgroup);
             assert!(policy.allow_conntrack_details && policy.allow_domain_tracking);
-            assert!(policy.probe_targets.is_empty());
+            assert!(cfg.ebpf.auto_detect);
+            if input == template {
+                assert_eq!(policy.probe_targets, ["icmp://127.0.0.1"]);
+            } else {
+                assert!(policy.probe_targets.is_empty());
+            }
             assert!(policy.terminal_ssh_port.is_none());
             assert!(policy.allow_shell);
             let process = cfg.process;
@@ -835,6 +921,21 @@ uds_path = "/run/pilotd/hub.sock"
             assert!(!process.allow_actions);
             assert!(cfg.systemd.system_logs_enabled && cfg.systemd.can_log("test.service"));
         }
+    }
+
+    #[test]
+    fn discovery_distinguishes_router_and_host_and_respects_manual_configuration() {
+        let mut router = EbpfConfig::default();
+        assert!(!router.choose_interfaces(&["wan0".into(), "lan0".into()], Some("wan0"), true));
+        assert_eq!(router.tc_lan_ifaces, ["lan0"]);
+        assert_eq!(router.tc_wan_ifaces, ["wan0"]);
+        let mut client = EbpfConfig::default();
+        assert!(client.choose_interfaces(&["lan0".into()], Some("lan0"), false));
+        assert_eq!(client.tc_lan_ifaces, ["lan0"]);
+        assert!(client.tc_wan_ifaces.is_empty());
+        let mut manual: EbpfConfig = toml::from_str("tc_lan_ifaces = []").unwrap();
+        assert!(!manual.resolve_sources());
+        assert!(manual.tc_lan_ifaces.is_empty() && manual.cgroup_paths.is_empty());
     }
 
     #[test]

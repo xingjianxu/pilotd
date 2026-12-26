@@ -1,19 +1,25 @@
 #![no_std]
 #![no_main]
 
-use aya_ebpf::bindings::TC_ACT_OK;
+use aya_ebpf::bindings::TC_ACT_UNSPEC;
 use aya_ebpf::macros::{cgroup_skb, classifier, map};
-use aya_ebpf::maps::{PerCpuArray, PerCpuHashMap};
+use aya_ebpf::maps::{Array, LruPerCpuHashMap, PerCpuArray, PerCpuHashMap, RingBuf};
 use aya_ebpf::programs::{SkBuffContext, TcContext};
 use pilotd_ebpf_common::{
-    CgroupFlowKey, CgroupMetaStats, FlowKey, FlowStats, TcMetaStats, HOOK_CGROUP_EGRESS,
-    HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS, HOOK_WAN_INGRESS,
-    MAX_CGROUP_KEYS, MAX_FLOW_KEYS,
+    CgroupFlowKey, CgroupMetaStats, DomainEvent, FlowKey, FlowStats, TcMetaStats, ENCRYPTED_DNS,
+    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS,
+    HOOK_WAN_INGRESS, MAX_CGROUP_KEYS, MAX_EVIDENCE_BYTES, MAX_FLOW_KEYS, QUIC,
 };
 
 #[map]
-static FLOW_MAP: PerCpuHashMap<FlowKey, FlowStats> =
-    PerCpuHashMap::with_max_entries(MAX_FLOW_KEYS, 0);
+static FLOW_MAP: LruPerCpuHashMap<FlowKey, FlowStats> =
+    LruPerCpuHashMap::with_max_entries(MAX_FLOW_KEYS, 0);
+
+#[map]
+static DOMAIN_ENABLED: Array<u32> = Array::with_max_entries(1, 0);
+
+#[map]
+static DOMAIN_EVENTS: RingBuf = RingBuf::with_byte_size(512 * 1024, 0);
 
 #[map]
 static TC_META: PerCpuArray<TcMetaStats> = PerCpuArray::with_max_entries(1, 0);
@@ -43,6 +49,7 @@ fn bump_meta(field: u8) {
                 1 => (*meta).non_ip_packets += 1,
                 2 => (*meta).parse_errors += 1,
                 3 => (*meta).vlan_packets += 1,
+                4 => (*meta).evidence_drops += 1,
                 _ => {}
             }
         }
@@ -81,6 +88,8 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
         proto: 0,
         vlan_tagged,
         // Records packet skb->mark (fwmark) only; independent from conntrack mark (ctmark).
+        ifindex: unsafe { (*ctx.skb.skb).ifindex },
+        transport: 0,
         mark: unsafe { (*ctx.skb.skb).mark },
         src_ip: [0u8; 16],
         dst_ip: [0u8; 16],
@@ -115,6 +124,12 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
         return Ok(());
     }
 
+    if matches!(hook_id, HOOK_LAN_INGRESS | HOOK_LAN_EGRESS)
+        && matches!(key.proto, 6 | 17)
+        && DOMAIN_ENABLED.get(0).copied() == Some(1)
+    {
+        let _ = observe(ctx, off, &mut key);
+    }
     let pkt_len = ctx.len() as u64;
     if let Some(stats) = FLOW_MAP.get_ptr_mut(&key) {
         unsafe {
@@ -137,28 +152,104 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
     Ok(())
 }
 
+// Copy only a DNS response or the first TLS ClientHello record. Never steer traffic.
+#[inline(always)]
+fn observe(ctx: &TcContext, ip: usize, key: &mut FlowKey) -> Result<(), i64> {
+    let l4 = if key.ip_version == 4 {
+        let ihl = (ctx.load::<u8>(ip)? & 15) as usize * 4;
+        if ihl < 20 || u16::from_be(ctx.load::<u16>(ip + 6)?) & 0x3fff != 0 {
+            return Ok(());
+        }
+        ip + ihl
+    } else {
+        ip + 40
+    };
+    let upload = key.hook_id == HOOK_LAN_INGRESS;
+    let remote = u16::from_be(ctx.load::<u16>(l4 + if upload { 2 } else { 0 })?);
+    if remote == 853 {
+        key.transport = ENCRYPTED_DNS;
+        return Ok(());
+    }
+    let (offset, len) = if key.proto == 17 {
+        if remote == 443 {
+            key.transport = QUIC;
+        }
+        if upload || remote != 53 || ctx.load::<u8>(l4 + 10)? & 0x80 == 0 {
+            return Ok(());
+        }
+        let udp = u16::from_be(ctx.load::<u16>(l4 + 4)?) as usize;
+        if udp < 20 {
+            return Ok(());
+        }
+        (l4 + 8, udp - 8)
+    } else {
+        if !upload {
+            return Ok(());
+        }
+        let hdr = (ctx.load::<u8>(l4 + 12)? >> 4) as usize * 4;
+        let start = l4 + hdr;
+        if hdr < 20
+            || ctx.load::<u8>(start)? != 22
+            || ctx.load::<u8>(start + 1)? != 3
+            || ctx.load::<u8>(start + 5)? != 1
+        {
+            return Ok(());
+        }
+        (
+            start,
+            5 + u16::from_be(ctx.load::<u16>(start + 3)?) as usize,
+        )
+    };
+    if len > MAX_EVIDENCE_BYTES {
+        return Ok(());
+    }
+    let Some(mut entry) = DOMAIN_EVENTS.reserve::<DomainEvent>(0) else {
+        bump_meta(4);
+        return Ok(());
+    };
+    // The verifier tracks this reservation until exactly one submit/discard.
+    let dst = entry.as_mut_ptr();
+    unsafe {
+        (*dst).key = *key;
+        (*dst).len = len as u32;
+        (*dst).time_ns = aya_ebpf::helpers::bpf_ktime_get_ns();
+        if aya_ebpf::helpers::bpf_skb_load_bytes(
+            ctx.skb.skb.cast(),
+            offset as u32,
+            core::ptr::addr_of_mut!((*dst).payload).cast(),
+            len as u32,
+        ) != 0
+        {
+            entry.discard(0);
+            return Ok(());
+        }
+    }
+    entry.submit(0);
+    Ok(())
+}
+
 #[classifier]
 pub fn pilotd_tc_lan_ingress(ctx: TcContext) -> i32 {
     let _ = account(&ctx, HOOK_LAN_INGRESS);
-    TC_ACT_OK
+    TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_lan_egress(ctx: TcContext) -> i32 {
     let _ = account(&ctx, HOOK_LAN_EGRESS);
-    TC_ACT_OK
+    TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_wan_ingress(ctx: TcContext) -> i32 {
     let _ = account(&ctx, HOOK_WAN_INGRESS);
-    TC_ACT_OK
+    TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_wan_egress(ctx: TcContext) -> i32 {
     let _ = account(&ctx, HOOK_WAN_EGRESS);
-    TC_ACT_OK
+    TC_ACT_UNSPEC
 }
 
 #[inline(always)]

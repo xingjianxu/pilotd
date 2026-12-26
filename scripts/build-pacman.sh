@@ -159,6 +159,19 @@ for f in \
   git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:$PKG_SOURCE_DIR/$f" > "$STAGE_DIR/$f"
 done
 
+# Compile the same archived revision as the userspace Agent, including for --ref.
+# Keeping the BPF toolchain outside makepkg also works for an offline Arch builder.
+if grep -q "'pilotd-ebpf.o'" "$STAGE_DIR/PKGBUILD"; then
+  (
+    src="$(mktemp -d "$TMPDIR/ebpf-source.XXXXXXXX")"
+    trap 'rm -rf "$src"' EXIT
+    tar xzf "$STAGE_DIR/$TARBALL" --strip-components=1 -C "$src"
+    export PILOTD_EBPF_TARGET_DIR="$PILOTD_BUILD_DIR/pacman/ebpf-target"
+    PILOTD_GIT_SHA="$COMMIT_SHA" PILOTD_GIT_DIRTY=false "$src/scripts/build-ebpf.sh"
+    install -m0644 "$PILOTD_EBPF_TARGET_DIR/bpfel-unknown-none/ebpf-release/pilotd-ebpf" "$STAGE_DIR/pilotd-ebpf.o"
+  )
+fi
+
 sum_tar="$(sha256sum "$STAGE_DIR/$TARBALL" | awk '{print $1}')"
 sum_hub_sysusers="$(sha256sum "$STAGE_DIR/pilotd-hub.sysusers" | awk '{print $1}')"
 sum_agent_sysusers="$(sha256sum "$STAGE_DIR/pilotd-agent.sysusers" | awk '{print $1}')"
@@ -166,6 +179,11 @@ sum_hub_tmpfiles="$(sha256sum "$STAGE_DIR/pilotd-hub.tmpfiles" | awk '{print $1}
 sum_agent_tmpfiles="$(sha256sum "$STAGE_DIR/pilotd-agent.tmpfiles" | awk '{print $1}')"
 
 PKG_SHA_BLOCK="sha256sums=(\n  '${sum_tar}'\n  '${sum_hub_sysusers}'\n  '${sum_agent_sysusers}'\n  '${sum_hub_tmpfiles}'\n  '${sum_agent_tmpfiles}'\n)"
+
+if [[ -f "$STAGE_DIR/pilotd-ebpf.o" ]]; then
+  sum_ebpf="$(sha256sum "$STAGE_DIR/pilotd-ebpf.o" | awk '{print $1}')"
+  PKG_SHA_BLOCK="${PKG_SHA_BLOCK%)}  '$sum_ebpf'\n)"
+fi
 
 awk -v pkgver="$PKGVER" -v pkgrel="$PKGREL" -v block="$PKG_SHA_BLOCK" '
   /^pkgver=/ { print "pkgver=" pkgver; next }

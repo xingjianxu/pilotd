@@ -197,21 +197,23 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
     let ct_interval = interval.max(15_000);
     let ct_source =
         std::sync::Arc::new(SysfsCtnetlinkStatsSource::from_proc_root(&cfg.proc_root()));
+    let mut ebpf = cfg.ebpf.clone();
+    let host = ebpf.resolve_sources();
+    let feed = source::domain_live::SharedFeed::default();
     let tc_plan = TcAttachPlan {
-        obj_path: cfg.ebpf.obj_path.clone(),
-        lan_ifaces: cfg.ebpf.tc_lan_ifaces.clone(),
-        wan_ifaces: cfg.ebpf.tc_wan_ifaces.clone(),
-        max_map_entries: cfg.ebpf.max_map_entries,
-        max_map_bytes: cfg.ebpf.max_map_bytes,
+        obj_path: ebpf.obj_path.clone(),
+        lan_ifaces: ebpf.tc_lan_ifaces.clone(),
+        wan_ifaces: ebpf.tc_wan_ifaces.clone(),
+        max_map_entries: ebpf.max_map_entries,
+        max_map_bytes: ebpf.max_map_bytes,
     };
     let cgroup_plan = CgroupAttachPlan {
-        obj_path: cfg.ebpf.obj_path.clone(),
-        cgroup_paths: cfg.ebpf.cgroup_paths.clone(),
+        obj_path: ebpf.obj_path.clone(),
+        cgroup_paths: ebpf.cgroup_paths.clone(),
         max_entries_per_cgroup: pilotd_ebpf_common::MAX_CGROUP_KEYS,
     };
     let lan_obs_queue = new_shared_lan_obs_queue();
-    let lan_scope = cfg
-        .ebpf
+    let lan_scope = ebpf
         .tc_lan_ifaces
         .first()
         .cloned()
@@ -220,14 +222,15 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         interval,
         cfg.policy.allow_ebpf_tc,
         tc_plan,
-        cfg.ebpf.software_offload_active,
-        default_tc_backend(),
+        ebpf.software_offload_active,
+        default_tc_backend(host, feed.clone()),
     )
     .with_cgroup(
         cfg.policy.allow_ebpf_cgroup,
         cgroup_plan,
         default_cgroup_backend(),
     )
+    .with_domains(cfg.node.node_id.clone(), feed.clone())
     .with_lan_obs_queue(lan_obs_queue.clone());
     let lan_clients_collector = LanClientsCollector::new(
         interval,
@@ -237,14 +240,15 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         lan_scope,
         lan_obs_queue,
     );
-    let domain_obs_available = cfg.policy.allow_ebpf_tc && !cfg.ebpf.tc_lan_ifaces.is_empty();
+    let domain_obs_available = cfg.policy.allow_ebpf_tc && !ebpf.tc_lan_ifaces.is_empty();
     let domain_attr_collector = DomainAttrCollector::new(
         cfg.node.node_id.clone(),
         interval,
         cfg.policy.allow_domain_tracking,
         domain_obs_available,
         new_shared_domain_obs_queue(),
-    );
+    )
+    .with_feed(feed);
     vec![
         Box::new(SysCollector::new(interval).with_systemd_exclusions(cfg.systemd.exclude.clone())),
         Box::new(NetIfCollector::new(interval)),

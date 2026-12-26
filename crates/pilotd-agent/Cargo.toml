@@ -33,3 +33,6 @@ tracing-subscriber.workspace = true
 
 [build-dependencies]
 time = { workspace = true, features = ["formatting"] }
+
+[dev-dependencies]
+tonic = { workspace = true, features = ["router"] }

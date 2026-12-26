@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=9
+pkgrel=10
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -16,9 +16,11 @@ source=(
   'pilotd-agent.sysusers'
   'pilotd-hub.tmpfiles'
   'pilotd-agent.tmpfiles'
+  'pilotd-ebpf.o'
 )
 # Local tarball checksum is filled into the staged PKGBUILD by scripts/build-pacman.sh.
 sha256sums=(
+  'SKIP'
   'SKIP'
   'SKIP'
   'SKIP'
@@ -67,7 +69,7 @@ build() {
   export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/usr/src/${pkgbase}"
 
-  cargo build --frozen --release --bin pilotd-hub --bin pilotd-agent --bin pilotd-shell
+  cargo build --frozen --release --features pilotd-agent/ebpf --bin pilotd-hub --bin pilotd-agent --bin pilotd-shell
 }
 
 check() {
@@ -104,7 +106,8 @@ package_pilotd-hub() {
 
 package_pilotd-agent() {
   pkgdesc='Lightweight distributed telemetry agent for pilotd'
-  depends=('glibc' 'libgcc' 'polkit' 'systemd-libs')
+  depends=('glibc' 'libgcc' 'polkit' 'systemd-libs' 'kmod')
+  options=('!strip' '!debug' '!lto')  # Preserve the relocatable BPF ELF.
   optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket'
               'zellij: persistent sessions for the optional Shell page')
   backup=('etc/pilotd/agent.toml')
@@ -112,6 +115,10 @@ package_pilotd-agent() {
 
   cd "${pkgbase}-${pkgver}"
 
+  install -Dm0644 "$srcdir/pilotd-ebpf.o" "$pkgdir/usr/lib/pilotd/pilotd-ebpf.o"
+  install -Dm0644 deploy/systemd/pilotd-agent-monitoring.conf \
+    "$pkgdir/usr/lib/systemd/system/pilotd-agent.service.d/10-monitoring.conf"
+  install -Dm0644 deploy/modules-load.d/pilotd-agent.conf "$pkgdir/usr/lib/modules-load.d/pilotd-agent.conf"
   install -Dm0755 "$srcdir/target/release/pilotd-shell" "$pkgdir/usr/bin/pilotd-shell"
   install -Dm0644 deploy/config/shell.kdl "$pkgdir/usr/share/pilotd/shell.kdl"
   install -Dm0644 deploy/systemd/pilotd-shell.socket "$pkgdir/usr/lib/systemd/system/pilotd-shell.socket"

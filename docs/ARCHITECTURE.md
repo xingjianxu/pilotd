@@ -14,7 +14,7 @@
 
 * **极低资源占用**：弱性能虚拟机处于静态低频模式时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，平均 CPU 占用低于 0.5%。
 * **零外部进程派生**：所有系统与网络指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、授权的本地文件及 eBPF 直接获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
-* **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、请求提频和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。[持久 Shell](guide/shell.md) 由本机独立的普通用户服务运行 Zellij，本机管理员指定账号并启用套接字后默认可用，Hub 可限制节点，Agent 可单独禁用且只转发受限套接字。监测开关默认允许，本机可逐项禁用。主动探测只使用本机允许的目标，eBPF 挂载仍需本机配置观测点和系统权限。
+* **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、请求提频和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。[持久 Shell](guide/shell.md) 由本机独立的普通用户服务运行 Zellij，本机管理员指定账号并启用套接字后默认可用，Hub 可限制节点，Agent 可单独禁用且只转发受限套接字。监测开关默认允许，本机可逐项禁用。主动探测只使用本机允许的目标，Arch 包随附监测权限和 eBPF 程序，默认由 Agent 在本机选择观测点，可手工指定或关闭。
 * **低写入放大**：高频实时指标与瞬时连接表仅驻留内存。SQLite 批量写入聚合结果、缺口和确认进度，避免频繁刷盘损耗软路由 SSD。
 * **逐核 CPU 按需采集**：启用 `sys` 时持续采集整机 CPU。只有实时分核心图表存在有效明细订阅时才读取和计算逐核计数。逐核 CPU 样本禁止进入普通指标流、断网缓冲、补传、持久化或降采样。
 * **紧凑且可管理的历史存储**：SQLite 指标层共用整数序列字典。按已结束时间桶降采样，限制索引重复存储，并对保留期、积压、容量及实际写入量持续观测。
@@ -29,7 +29,7 @@
 | 类别 | 规范名称 | 说明 |
 | :--- | :--- | :--- |
 | **中心端二进制** | `pilotd-hub` | 节点接入（gRPC）、Web 服务（Axum REST + WS）、SQLite 存储、降采样引擎与前端托管 |
-| **采集端二进制** | `pilotd-agent` | 节点常驻采集进程，可选内嵌纯 Rust `aya` CO-RE eBPF 字节码 |
+| **采集端二进制** | `pilotd-agent` | 节点常驻采集进程，可加载随包安装的纯 Rust Aya eBPF 字节码 |
 | **Workspace Crates** | `pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub` | 编译期隔离重型依赖，确保采集端二进制精简 |
 | **Protobuf 包名** | `pilotd.v1` | 全系统统一协议与 gRPC Service 命名空间 |
 | **systemd 单元** | `pilotd-hub.service`、`pilotd-agent.service` | 独立启停、权限边界与 cgroup 资源限额 |
@@ -117,7 +117,7 @@ pilotd/
 ### 2.3 构建与目录使用
 
 * `crates/pilotd-proto/proto/pilotd/v1/pilotd.proto` 是 Hub 与 Agent 共用的协议定义。该 crate 的 `build.rs` 将 Rust 绑定写到 Cargo 的 `OUT_DIR`，源码通过 `lib.rs` 暴露绑定。
-* 常规 Rust 构建使用 Workspace 的 `default-members` 选择 Hub、Agent 与协议库。启用 eBPF 时，专用构建入口先按 BPF 目标编译 `pilotd-ebpf`，再由 Agent 构建内嵌字节码。`pilotd-ebpf-common` 仅承载两侧共享的数据布局，提供可选流量计量与域名分析。基础监控构建无需 eBPF 工具链。面向常规 Rust 目标的 CI 检查选择默认成员或显式指定 crate，BPF 目标由单独的检查流程验证。Cargo 命令使用 `--workspace` 时仍会选中 eBPF crate。
+* 常规 Rust 构建使用 Workspace 的 `default-members` 选择 Hub、Agent 与协议库。启用 eBPF 时，专用构建入口先按 BPF 目标编译 `pilotd-ebpf`，Arch 包从同一提交构建启用 Aya 的 Agent 和独立 ELF 文件。`pilotd-ebpf-common` 仅承载两侧共享的数据布局，提供可选流量计量与域名分析。基础监控构建无需 eBPF 工具链。面向常规 Rust 目标的 CI 检查选择默认成员或显式指定 crate，BPF 目标由单独的检查流程验证。Cargo 命令使用 `--workspace` 时仍会选中 eBPF crate。
 * 单个 crate 的集成测试放在各自的 `tests/`，跨组件场景放在根目录的 `tests/e2e/`，通过 `scripts/` 中的系统测试入口运行。测试样例数据放在 `tests/fixtures/`，测试实例的配置、数据库和套接字放在独立临时目录。
 * 源码、锁文件、迁移脚本、部署模板、测试代码及样例数据纳入 Git。Web 接口类型按第 4.2 节纳入 Git。Rust 生成绑定、编译产物、Web 静态产物、临时测试数据和开发运行数据留在工作树外，目录约定见 [AGENTS.md](../AGENTS.md#开发目录)。
 
@@ -232,7 +232,7 @@ Agent 声明独立的 `sys` 明细能力，Hub 只向支持该能力的节点发
 | :--- | :--- | :--- |
 | **Agent → Hub** | 远端 TLS 1.3 + 每节点独立 Bearer Token | Agent 校验证书链与服务名。Token 使用高熵随机值，仅签发时显示，Hub 保存 SHA-256 摘要并绑定节点。轮换可短期并存，吊销时拒绝新请求并关闭相关存量流。 |
 | **Web → Hub** | 单用户，密码固定为 `1`，直接监听 `0.0.0.0` | 不强制改密，不显示改密提醒。登录限速，成功后设置 `Secure`、`HttpOnly`、`SameSite=Strict` 会话 Cookie。服务端管理会话有效期，登出或过期时断开关联 WebSocket 并释放租约。 |
-| **Agent 系统权限** | 默认普通用户，额外权限按需启用 | 本机管理员控制能力集、可用模块、探测目标和资源上限。Hub 无权扩大授权范围。 |
+| **Agent 系统权限** | 专用非 root 账号，Arch 包默认提供监测能力集 | 本机管理员控制能力集、可用模块、探测目标和资源上限。Hub 无权扩大授权范围。 |
 
 **管理面暴露范围**：`0.0.0.0` 覆盖所有 IPv4 接口。凡能访问 Web 入口的人都可使用固定密码 `1` 查看敏感数据、修改采集配置、签发或吊销节点 Token。TLS 和登录限速无法阻止知晓密码的人登录。建议通过主机防火墙或网络访问控制限定可信来源。同一端口向远端 Agent 放行时，Web 入口也可能对该来源开放。需要分别限制访问时，可在支持协议分流的代理上按路径实施访问控制，并限制绕过代理的直连。
 
@@ -242,14 +242,14 @@ Web 写操作校验会话与 CSRF 令牌。WebSocket 握手校验会话及受信
 
 在 sys 模块中周期发现已安装和已加载的系统服务。Agent 本机用完整服务名或通配符排除的服务不参与采集，不出现在登录用户的服务列表中，也不允许直接操作。Agent 按 [systemd 配置](reference/agent-config.md) 独立核验规范服务名、启停与日志白名单。固定密码适用于所有操作，管理入口须限制在可信网络。通过 libsystemd 访问系统总线与 journal，阻塞工作并发有界。启停按 systemd 作业结果确认，失联或超时不重放。日志正文只按需经过内存，禁止进入 SQLite、离线缓冲、运行日志及浏览器持久存储。
 
-`basic` 默认清空 Capabilities，Conntrack 仅提供实际可读取的低频指标。`router` 按需增加 `CAP_NET_ADMIN`，原始 ICMP 套接字另需 `CAP_NET_RAW`。`router-ebpf` 按挂载方式补充 `CAP_BPF` 和 `CAP_PERFMON`。TC、cgroup、域名分析及连接明细分别受本地策略限制。域名分析还依赖已授权且可用的观测点。授权撤销后停止对应采集或挂载并释放本实例资源。以下为启用全部增强能力时的示例，配额需在目标硬件上验证。
+基础服务模板清空 Capabilities，Arch 包通过 `10-monitoring.conf` 默认授予下列能力，跨用户 procfs 读取用到 `CAP_SYS_PTRACE` 与 `CAP_DAC_READ_SEARCH`。收紧权限见[部署说明](guide/deployment.md)，Conntrack 仅提供实际可读取的低频指标。`router` 按需增加 `CAP_NET_ADMIN`，原始 ICMP 套接字另需 `CAP_NET_RAW`。`router-ebpf` 按挂载方式补充 `CAP_BPF` 和 `CAP_PERFMON`。TC、cgroup、域名分析及连接明细分别受本地策略限制。域名分析还依赖已授权且可用的观测点。授权撤销后停止对应采集或挂载并释放本实例资源。以下为启用全部增强能力时的示例，配额需在目标硬件上验证。
 
 ```ini
 [Service]
 User=pilotd-agent
 Group=pilotd-agent
-AmbientCapabilities=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON CAP_NET_RAW CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 MemoryMax=64M
 CPUQuota=10%

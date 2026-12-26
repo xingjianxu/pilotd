@@ -7,13 +7,13 @@
 | 子包 | 安装内容 | 适用节点 |
 | :--- | :--- | :--- |
 | `pilotd-hub` | `/usr/bin/pilotd-hub`（内嵌 Web 前端）、`/etc/pilotd/hub.toml`、systemd 单元、`sysusers.d`、`tmpfiles.d`、`SECURITY.md` | 中心节点 / 主软路由 |
-| `pilotd-agent` | `/usr/bin/pilotd-agent`、`/etc/pilotd/agent.toml`、systemd 单元、`sysusers.d`、`tmpfiles.d`、可选权限 drop-in 示例 | 所有被监控主机与软路由 |
+| `pilotd-agent` | `/usr/bin/pilotd-agent`、`/etc/pilotd/agent.toml`、systemd 单元、`sysusers.d`、`tmpfiles.d`、eBPF 字节码和监测权限 drop-in | 所有被监控主机与软路由 |
 
 两个子包各自拥有独立的 `sysusers.d` 与 `tmpfiles.d` 配置，可单独安装或同机共存，互不冲突。`/etc/pilotd/hub.toml` 与 `/etc/pilotd/agent.toml` 均列入 `backup`，升级时保留本地修改；卸载不会删除 `/var/lib/pilotd/` 中的持久化数据与凭据。
 
 ### 本地构建安装包
 
-以非 root 用户执行：
+构建宿主机需要 nightly Rust、rust-src 和 bpf-linker。脚本从目标提交的源码编译 eBPF 字节码并校验，与 Agent 一起打包。以非 root 用户执行：
 
 ```bash
 ./scripts/build-pacman.sh
@@ -31,7 +31,7 @@
 | `--out-dir <dir>` | 覆盖输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`） |
 | `--stage-dir <dir>` | 指定源码归档与暂存 `PKGBUILD` 目录 |
 | `--ref <git-ref>` | 指定要打包的 Git 提交（默认 `HEAD`） |
-| `--source-only` | 仅生成源码归档、真实 `sha256sums` 的 `PKGBUILD` 与 `build.env` |
+| `--source-only` | 仅生成源码归档、eBPF 对象、真实 `sha256sums` 的 `PKGBUILD` 与 `build.env` |
 | `--container` / `--engine <podman\|docker>` / `--image <ref>` | 显式选择容器引擎与镜像 |
 | `--pkgver <ver>` / `--pkgrel <rel>` | 覆盖版本号或修订号，默认从目标提交的 `Cargo.toml` 和 `PKGBUILD` 读取 |
 | `--keep-old` | 保留输出目录中已有的旧版本包 |
@@ -60,34 +60,17 @@ cat manifest.json
 
 ## systemd 权限与可选 Drop-in
 
-默认 `pilotd-hub.service` 与 `pilotd-agent.service` 均清空 `AmbientCapabilities` 与 `CapabilityBoundingSet`，并启用 `NoNewPrivileges=yes`。Arch 包通过 Polkit 允许 Agent 启停系统服务，通过 `systemd-journal` 附加组读取日志。启动前请限制 Hub 网络访问，并按 [Agent 配置](../reference/agent-config.md) 排除敏感服务。
+Hub 默认清空 Capabilities。Arch Agent 以专用账号运行，通过 `/usr/lib/systemd/system/pilotd-agent.service.d/10-monitoring.conf` 默认获得网络、BPF 和跨用户进程监测权限。两者都启用 `NoNewPrivileges=yes`。Agent 保留 systemd-journal 组和原有 Polkit 服务管理授权。启动前限制 Hub 网络访问并检查[权限风险](../SECURITY.md)。
 
-当软路由节点需要开启增强观测时，将随包安装的 drop-in 示例复制到 `/etc/systemd/system/pilotd-agent.service.d/`：
+Arch 包安装或升级时尝试加载 `nf_conntrack_netlink`，开机时由 modules-load 加载。配置节点身份、Hub 连接和 Token 后启动服务。检查 `systemctl show pilotd-agent -p AmbientCapabilities` 和 `/var/lib/pilotd/agent/status.json` 中的模块状态。升级保留已修改的配置，检查 `.pacnew`、旧的本机 drop-in 和探测目标。没有流量时不会生成域名条目。
 
-```bash
-sudo install -d /etc/systemd/system/pilotd-agent.service.d
-
-# router 档位：WireGuard/ctnetlink 读取与可选原始 ICMP 探测
-sudo cp /usr/share/doc/pilotd-agent/systemd/router.conf.example \
-  /etc/systemd/system/pilotd-agent.service.d/router.conf
-
-# router-ebpf 档位：额外授予 CAP_BPF CAP_PERFMON
-sudo cp /usr/share/doc/pilotd-agent/systemd/router-ebpf.conf.example \
-  /etc/systemd/system/pilotd-agent.service.d/router-ebpf.conf
-
-sudo systemctl daemon-reload
-sudo systemctl restart pilotd-agent.service
-```
-
-注意：`router-ebpf.conf.example` 内容为：
+如需退回基础权限，用 `systemctl edit pilotd-agent` 在排序较后的本机 drop-in 中清空两行，再重启服务。若要保留部分权限，先清空再写入所需能力。同步关闭不需要的[采集策略](../reference/agent-config.md)。
 
 ```ini
 [Service]
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON
+AmbientCapabilities=
+CapabilityBoundingSet=
 ```
-
-授予 Capabilities 后，仍须在 `/etc/pilotd/agent.toml` 的 `[policy]` 中显式启用对应开关，否则模块仍保持 `unauthorized`。
 
 ## 远端 Agent TLS 1.3 接入
 

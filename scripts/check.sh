@@ -59,6 +59,13 @@ node --check < deploy/polkit/60-pilotd-agent.rules
 node --check < deploy/polkit/50-pilotd-agent.rules.example
 test -f deploy/systemd/pilotd-agent-router.conf.example
 test -f deploy/systemd/pilotd-agent-router-ebpf.conf.example
+caps='CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_DAC_READ_SEARCH'
+for key in CapabilityBoundingSet AmbientCapabilities; do
+  grep -Fxq "$key=$caps" deploy/systemd/pilotd-agent-monitoring.conf
+done
+grep -Fxq 'nf_conntrack_netlink' deploy/modules-load.d/pilotd-agent.conf
+grep -Fq -- '--features pilotd-agent/ebpf' packaging/archlinux/PKGBUILD
+grep -Fq 'pilotd-agent.service.d/10-monitoring.conf' packaging/archlinux/PKGBUILD
 
 grep -q '^User=pilotd-agent$' deploy/systemd/pilotd-agent.service
 grep -q '^CapabilityBoundingSet=$' deploy/systemd/pilotd-agent.service

@@ -34,7 +34,12 @@
 ./scripts/build-ebpf.sh
 ```
 
-在 `/etc/pilotd/agent.toml` 中按需启用：
+Arch 包已包含启用 eBPF 的 Agent 和同版本的 `/usr/lib/pilotd/pilotd-ebpf.o`。内核需支持 BTF、TC、BPF ring buffer 和 cgroup v2。缺少权限或内核支持时请查看模块状态。安装包默认仅对回环地址执行 ICMP 自检，其他目标由本机管理员授权。
+
+启动时省略整个 `[ebpf]` 节或设置 `auto_detect = true` 会使用本机 Netlink 接口与主路由表。优先选择非默认出口的 `br-lan*` 或 `lan*`。开启 IPv4 转发且仅有一个其他候选接口时选它作为 LAN，默认以太网出口作为 WAN。普通主机在默认出口以本机发送为上传、接收为下载。未发现出口时回退到可用以太网接口。排除回环和桥从接口。默认以 `system.slice` 汇总本机服务流量。拓扑变更后重启 Agent。复杂桥、隧道、多出口、按服务计量等场景请在 `/etc/pilotd/agent.toml` 手工指定观测点。配置任一接口列表后不再自动补全另一侧。
+
+手工配置示例
+
 
 ```toml
 [policy]
@@ -42,7 +47,7 @@ allow_ebpf_tc = true
 allow_ebpf_cgroup = true
 
 [ebpf]
-obj_path = "/path/to/pilotd-ebpf"
+obj_path = "/usr/lib/pilotd/pilotd-ebpf.o"
 tc_lan_ifaces = ["br-lan"]
 tc_wan_ifaces = ["ppp0"]
 cgroup_paths = ["/sys/fs/cgroup/system.slice/nginx.service"]
@@ -58,7 +63,7 @@ max_map_bytes = 16777216
 
 ## 域名归属估算
 
-域名分析默认允许，仍需可用的观测点。可用 `policy.allow_domain_tracking = false` 单独关闭。
+域名分析默认允许。以同一 LAN 接口上的 TC 字节增量为分母，上下行共享该接口、客户端和节点下的域名证据，WAN 和 cgroup 不重复计入。首轮建立基线后等待新流量。仅处理单包内可见、最长 2048 字节的 UDP 53 应答与 TCP ClientHello，不重组分片。512 KiB 环形缓冲满时丢弃新证据并记录丢弃数。可用 `policy.allow_domain_tracking = false` 单独关闭。
 
 - 仅提取可见 DNS 应答（含 CNAME 链路）与 TLS ClientHello SNI 证据，按节点、客户端及观测点严格隔离并遵循 TTL 有效期。
 - 遇到共享 IP、TTL 过期、加密 DNS（DoH/DoT）、TLS ECH（`0xfe0d`）、QUIC、代理复用或无证据流量时，一律归入 `unknown`。

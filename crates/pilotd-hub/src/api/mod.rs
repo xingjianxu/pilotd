@@ -3,6 +3,7 @@ mod diagnostics;
 pub mod dto;
 mod monitor;
 pub mod overview;
+mod peers;
 mod process;
 mod snapshot;
 mod systemd;
@@ -205,6 +206,14 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/nodes/{node_id}/lan_clients/history",
             get(get_node_lan_clients_history),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/lan_clients/peers",
+            get(peers::live),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/lan_clients/peers/history",
+            get(peers::history),
         )
         .route(
             "/api/v1/nodes/{node_id}/processes",

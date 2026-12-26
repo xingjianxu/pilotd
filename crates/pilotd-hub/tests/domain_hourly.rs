@@ -101,6 +101,7 @@ fn make_frame(session_id: &[u8], seq: u64, samples: Vec<MetricSample>) -> Teleme
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: samples.first().map(|s| s.collected_at_ms).unwrap_or(0),
                 samples,
                 topologies: Vec::new(),

@@ -24,6 +24,7 @@ pub struct LanClientsCollector {
     dhcp_lease_file: Option<PathBuf>,
     lan_scope: String,
     enabled: bool,
+    allow_peers: bool,
     obs_queue: SharedLanObsQueue,
     topology: Option<Arc<dyn NetTopologySource>>,
 }
@@ -44,9 +45,15 @@ impl LanClientsCollector {
             dhcp_lease_file,
             lan_scope,
             enabled: allow_ebpf_tc,
+            allow_peers: true,
             obs_queue,
             topology: None,
         }
+    }
+
+    pub fn with_peers(mut self, allowed: bool) -> Self {
+        self.allow_peers = allowed;
+        self
     }
 
     pub fn with_topology(mut self, topology: Arc<dyn NetTopologySource>) -> Self {
@@ -94,13 +101,21 @@ impl Collector for LanClientsCollector {
     }
 
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
-        self.enabled = cfg.enabled && self.allow_ebpf_tc;
+        let enabled = cfg.enabled && self.allow_ebpf_tc;
+        if enabled != self.enabled {
+            if let Ok(mut queue) = self.obs_queue.lock() {
+                *queue = Default::default();
+                queue.disabled = !enabled;
+            }
+        }
+        self.enabled = enabled;
         Ok(())
     }
 
     fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError> {
         if !self.allow_ebpf_tc {
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
@@ -114,6 +129,7 @@ impl Collector for LanClientsCollector {
         }
         if !self.enabled {
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
@@ -126,7 +142,7 @@ impl Collector for LanClientsCollector {
             });
         }
 
-        let observations = {
+        let pending = {
             let mut q = self
                 .obs_queue
                 .lock()
@@ -135,6 +151,9 @@ impl Collector for LanClientsCollector {
         };
 
         let mut issues = Vec::new();
+        if pending.dropped {
+            issues.push("LAN observation queue overflow (gap)".into());
+        }
         let neighbors = match self.topology.as_ref() {
             Some(topo) => match topo.read_neighbors(&HashMap::new()) {
                 Ok(n) => n,
@@ -167,11 +186,43 @@ impl Collector for LanClientsCollector {
             }
         };
 
-        let bound = bind_observations(&observations, &neighbors, &leases);
+        let bound = bind_observations(&pending.observations, &neighbors, &leases);
         let mut samples = Vec::with_capacity(bound.len());
         let any_unknown_identity = bound.iter().any(|r| r.identity_evidence == "unknown");
 
+        let mut peer_windows = pending.windows;
+        let indices: HashMap<_, _> = peer_windows
+            .iter()
+            .enumerate()
+            .map(|(i, w)| ((w.collected_at_ms, w.scope.clone()), i))
+            .collect();
+        let mut pairs = HashMap::new();
         for rec in bound {
+            let mut duration = ctx.expected_interval_ms;
+            if let Some(&i) = indices.get(&(rec.collected_at_ms, rec.scope.clone())) {
+                let w = &mut peer_windows[i];
+                duration = w.duration_ms;
+                if self.allow_peers {
+                    let index = *pairs
+                        .entry((i, rec.ip.clone(), rec.mac.clone(), rec.peer.clone()))
+                        .or_insert_with(|| {
+                            w.rows.push(pilotd_proto::v1::LanPeerDelta {
+                                ip: rec.ip.clone(),
+                                mac: rec.mac.clone(),
+                                hostname: rec.hostname.clone(),
+                                peer: rec.peer.clone(),
+                                ..Default::default()
+                            });
+                            w.rows.len() - 1
+                        });
+                    let row = &mut w.rows[index];
+                    if rec.direction == "upload" {
+                        row.upload = row.upload.saturating_add(rec.bytes_delta);
+                    } else {
+                        row.download = row.download.saturating_add(rec.bytes_delta);
+                    }
+                }
+            }
             let metric_id = if rec.direction == "upload" {
                 metrics::LAN_CLIENTS_UPLOAD_BYTES_DELTA
             } else {
@@ -191,7 +242,7 @@ impl Collector for LanClientsCollector {
                     label("policy", &rec.policy),
                     label("source", "ebpf_tc_lan"),
                 ],
-                Some(ctx.expected_interval_ms),
+                Some(duration),
                 DataQuality::Ok,
                 if rec.identity_evidence == "unknown" || rec.policy == "unknown" {
                     CoverageState::Partial
@@ -212,6 +263,11 @@ impl Collector for LanClientsCollector {
             (ModuleState::Degraded, CoverageState::Partial)
         };
         Ok(CollectOutput {
+            peer_windows: if self.allow_peers {
+                peer_windows
+            } else {
+                Vec::new()
+            },
             samples,
             topologies: Vec::new(),
             state,

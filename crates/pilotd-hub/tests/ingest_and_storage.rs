@@ -191,6 +191,7 @@ async fn trend_correction_uses_the_shorter_window_and_retains_ack_continuity() {
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 1,
                 batch: Some(MetricBatch {
+                    peer_windows: Vec::new(),
                     created_at_ms: now,
                     samples,
                     topologies: vec![],
@@ -271,6 +272,7 @@ async fn negotiated_window_and_backfill_wait_flush_before_the_normal_interval() 
                 body: Some(TelBody::Batch(MetricBatchFrame {
                     seq: 1,
                     batch: Some(MetricBatch {
+                        peer_windows: Vec::new(),
                         created_at_ms: now,
                         samples: vec![MetricSample {
                             collected_at_ms: now - age_ms,
@@ -452,6 +454,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 1,
                 batch: Some(MetricBatch {
+                    peer_windows: Vec::new(),
                     created_at_ms: base_ts + 45_000,
                     samples,
                     topologies: vec![],
@@ -554,6 +557,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 2,
                 batch: Some(MetricBatch {
+                    peer_windows: Vec::new(),
                     created_at_ms: next_day,
                     samples: vec![MetricSample {
                         collected_at_ms: next_day,
@@ -641,6 +645,7 @@ async fn deduplication_idempotency_gap_trimming_session_isolation_and_jump_rejec
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: base_ts + 5_000,
                 samples: vec![MetricSample {
                     collected_at_ms: base_ts + 5_000,
@@ -755,6 +760,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq: 1,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: base_ts + 2_000,
                 samples: vec![MetricSample {
                     collected_at_ms: base_ts + 2_000,
@@ -860,6 +866,9 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
             "ingest_sessions",
             "lan_client_hourly",
             "lan_client_hourly_meta",
+            "lan_peer_buckets",
+            "lan_peer_coverage",
+            "lan_peer_keys",
             "metric_retention_progress",
             "metric_series",
             "metrics_10s",
@@ -899,6 +908,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                peer_windows: Vec::new(),
                 created_at_ms: base_ts + (seq as i64) * 100,
                 samples: (0..4)
                     .map(|k| MetricSample {

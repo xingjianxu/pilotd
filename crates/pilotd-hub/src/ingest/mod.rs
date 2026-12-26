@@ -131,6 +131,7 @@ enum PendingPayload {
         seq: u64,
         samples: Vec<MetricSample>,
         topologies: Vec<TopologySnapshot>,
+        peers: Vec<Arc<pilotd_proto::v1::LanPeerWindow>>,
     },
     Gap {
         first_seq: u64,
@@ -459,10 +460,9 @@ impl IngestService {
                         });
                     }
 
-                    let (mut samples, topologies) = match batch_frame.batch {
-                        Some(b) => (b.samples, b.topologies),
-                        None => (Vec::new(), Vec::new()),
-                    };
+                    let batch = batch_frame.batch.unwrap_or_default();
+                    let (mut samples, topologies) = (batch.samples, batch.topologies);
+                    let peers: Vec<_> = batch.peer_windows.into_iter().map(Arc::new).collect();
                     samples.retain(|sample| {
                         !sample.labels.iter().any(|label| {
                             label.key == "cpu"
@@ -491,9 +491,12 @@ impl IngestService {
                         now,
                     );
 
-                    let is_backfill = samples
+                    let is_backfill = peers
                         .iter()
-                        .any(|s| now.saturating_sub(s.collected_at_ms) >= 5_000);
+                        .any(|w| now.saturating_sub(w.collected_at_ms) >= 5000)
+                        || samples
+                            .iter()
+                            .any(|s| now.saturating_sub(s.collected_at_ms) >= 5_000);
                     if is_backfill && !guard.pending.iter().any(|item| item.is_backfill) {
                         self.backfill_pending.notify_one();
                     }
@@ -507,6 +510,7 @@ impl IngestService {
                             seq,
                             samples,
                             topologies,
+                            peers,
                         },
                         waiters: vec![tx],
                     });
@@ -656,6 +660,7 @@ impl IngestService {
             report.deleted_1h,
             report.deleted_lan_client_hourly,
             report.deleted_domain_hourly,
+            report.deleted_lan_peers,
         ]
         .into_iter()
         .map(|count| count as u64)
@@ -823,6 +828,7 @@ impl IngestService {
         let mut lan_client_deltas: BTreeMap<LanClientHourlyKey, LanClientHourlyDelta> =
             BTreeMap::new();
         let mut domain_deltas: BTreeMap<DomainHourlyKey, DomainHourlyDelta> = BTreeMap::new();
+        let mut windows = Vec::new();
         let mut gaps: Vec<GapRecord> = Vec::new();
         let mut sess_updates: HashMap<SessionKey, SessionCommitUpdate> = HashMap::new();
         let mut latest_sample_by_node: HashMap<String, i64> = HashMap::new();
@@ -851,7 +857,20 @@ impl IngestService {
             upd.acked_seq = upd.acked_seq.max(item.end_seq());
 
             match &item.payload {
-                PendingPayload::Batch { samples, .. } => {
+                PendingPayload::Batch { samples, peers, .. } => {
+                    for w in peers {
+                        if w.collected_at_ms < archive_cutoff {
+                            upd.dropped_expired_delta += 1;
+                            total_expired += 1;
+                        } else if w.collected_at_ms > future_limit
+                            || !crate::storage::peers::valid(w)
+                        {
+                            upd.dropped_anomaly_delta += 1;
+                            total_anomaly += 1;
+                        } else {
+                            windows.push((item.session.node_id.clone(), w.clone()));
+                        }
+                    }
                     batch_count += 1;
                     for s in samples {
                         let q =
@@ -923,6 +942,7 @@ impl IngestService {
                 lan_max_dims,
                 &domain_deltas,
                 domain_max_dims,
+                &windows,
                 &gaps,
                 &updates_vec,
             )

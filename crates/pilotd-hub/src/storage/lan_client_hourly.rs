@@ -249,7 +249,9 @@ fn parse_lan_client_sample(sample: &MetricSample) -> Option<ParsedClientSample> 
             })
         }
         Some(Value::TrafficDelta(td)) => {
-            if td.source != TrafficSource::EbpfTc as i32 {
+            // The raw interface stream is also emitted as identity-bound lan_clients counters.
+            // Keep legacy, explicitly scoped traffic deltas but never add both streams.
+            if td.source != TrafficSource::EbpfTc as i32 || label_val(sample, "scope").is_none() {
                 return None;
             }
             let direction = match TrafficDirection::try_from(td.direction).ok()? {

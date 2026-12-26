@@ -89,6 +89,7 @@ pub struct EbpfNetCollector {
     lan_obs_queue: Option<SharedLanObsQueue>,
     cap_eff_mask: u64,
     initialized: bool,
+    previous_tc: Option<Instant>,
 }
 
 impl EbpfNetCollector {
@@ -128,6 +129,7 @@ impl EbpfNetCollector {
             lan_obs_queue: None,
             cap_eff_mask: 0,
             initialized: false,
+            previous_tc: None,
         }
     }
 
@@ -332,6 +334,7 @@ impl Collector for EbpfNetCollector {
             self.backend.detach();
             self.cgroup_backend.detach_all();
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
@@ -349,6 +352,7 @@ impl Collector for EbpfNetCollector {
             self.cgroup_backend.detach_all();
             self.cgroup_engine.reset();
             return Ok(CollectOutput {
+                peer_windows: Vec::new(),
                 samples: Vec::new(),
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
@@ -452,6 +456,28 @@ impl Collector for EbpfNetCollector {
                                 );
                             }
                         }
+                        let previous = self.previous_tc.replace(ctx.now);
+                        let elapsed = previous
+                            .map(|t| ctx.now.saturating_duration_since(t).as_millis() as u64)
+                            .unwrap_or(0);
+                        if !delta.baseline_established && elapsed > 0 {
+                            if let Some(ref queue) = self.lan_obs_queue {
+                                let partial = delta.insert_failed_delta > 0
+                                    || delta.disappeared_keys > 0
+                                    || delta.counter_resets > 0
+                                    || delta.parse_errors_delta > 0
+                                    || self.software_offload_active == Some(true)
+                                    || elapsed > ctx.expected_interval_ms.saturating_mul(3);
+                                publish_lan(
+                                    queue,
+                                    &self.plan.lan_ifaces,
+                                    &delta.deltas,
+                                    ctx.collected_at_ms,
+                                    elapsed,
+                                    partial,
+                                );
+                            }
+                        }
                         for d in &delta.deltas {
                             let (obs, dir, hook_label) = obs_and_dir(d.key.hook_id);
                             let policy_label = if d.key.mark == 0 {
@@ -475,50 +501,6 @@ impl Collector for EbpfNetCollector {
                             };
 
                             let client_ip_bytes = d.key.client_ip_bytes();
-                            if !d.counter_reset
-                                && matches!(
-                                    dir,
-                                    TrafficDirection::Upload | TrafficDirection::Download
-                                )
-                            {
-                                if let Some(ref queue) = self.lan_obs_queue {
-                                    let ip_str = match client_ip_bytes.len() {
-                                        4 => Some(
-                                            std::net::Ipv4Addr::from(
-                                                <[u8; 4]>::try_from(client_ip_bytes.as_slice())
-                                                    .unwrap(),
-                                            )
-                                            .to_string(),
-                                        ),
-                                        16 => Some(
-                                            std::net::Ipv6Addr::from(
-                                                <[u8; 16]>::try_from(client_ip_bytes.as_slice())
-                                                    .unwrap(),
-                                            )
-                                            .to_string(),
-                                        ),
-                                        _ => None,
-                                    };
-                                    if let (Some(ip), Ok(mut q)) = (ip_str, queue.lock()) {
-                                        q.push(LanClientObservation {
-                                            collected_at_ms: ctx.collected_at_ms,
-                                            scope: d.iface.clone(),
-                                            ip,
-                                            ip_version: d.key.ip_version,
-                                            direction: dir,
-                                            bytes_delta: d.bytes_delta,
-                                            packets_delta: d.packets_delta,
-                                            fwmark: (d.key.mark != 0).then_some(d.key.mark),
-                                        });
-                                        // Bound memory in case lan_clients is disabled or slow.
-                                        if q.len() > 8192 {
-                                            let drain = q.len() - 8192;
-                                            q.drain(0..drain);
-                                        }
-                                    }
-                                }
-                            }
-
                             samples.push(make_sample(
                                 ctx.collected_at_ms,
                                 metrics::EBPF_TC_TRAFFIC_BYTES,
@@ -531,7 +513,7 @@ impl Collector for EbpfNetCollector {
                                     label("ip_version", ip_ver),
                                     label("policy", policy_label),
                                 ],
-                                Some(ctx.expected_interval_ms),
+                                Some(elapsed),
                                 quality,
                                 sample_cov,
                                 if d.counter_reset {
@@ -727,6 +709,7 @@ impl Collector for EbpfNetCollector {
         };
 
         Ok(CollectOutput {
+            peer_windows: Vec::new(),
             samples,
             topologies: Vec::new(),
             state,
@@ -744,5 +727,68 @@ impl Collector for EbpfNetCollector {
         self.engine.reset();
         self.cgroup_backend.detach_all();
         self.cgroup_engine.reset();
+    }
+}
+
+// Queue complete TC scans atomically so a simultaneous consumer never sees half an interval.
+fn publish_lan(
+    queue: &SharedLanObsQueue,
+    scopes: &[String],
+    deltas: &[crate::source::ebpf::TcFlowDelta],
+    at: i64,
+    duration_ms: u64,
+    partial: bool,
+) {
+    let Ok(mut q) = queue.lock() else { return };
+    if q.disabled {
+        return;
+    }
+    if q.observations.len() + deltas.len() > 8192 || q.windows.len() + scopes.len() > 1024 {
+        q.observations.clear();
+        q.windows.clear();
+        q.dropped = true;
+    }
+    let partial = partial || q.dropped;
+    for scope in scopes {
+        q.windows.push(pilotd_proto::v1::LanPeerWindow {
+            scope: scope.clone(),
+            collected_at_ms: at,
+            duration_ms,
+            partial,
+            parts: 1,
+            ..Default::default()
+        });
+    }
+    for d in deltas {
+        if d.counter_reset {
+            continue;
+        }
+        let remote = match d.key.hook_id {
+            HOOK_LAN_INGRESS => d.key.dst_ip,
+            HOOK_LAN_EGRESS => d.key.src_ip,
+            _ => continue,
+        };
+        let fmt = |addr: [u8; 16]| {
+            if d.key.ip_version == 4 {
+                std::net::Ipv4Addr::new(addr[12], addr[13], addr[14], addr[15]).to_string()
+            } else {
+                std::net::Ipv6Addr::from(addr).to_string()
+            }
+        };
+        q.observations.push(LanClientObservation {
+            collected_at_ms: at,
+            scope: d.iface.clone(),
+            ip: fmt(if d.key.hook_id == HOOK_LAN_INGRESS {
+                d.key.src_ip
+            } else {
+                d.key.dst_ip
+            }),
+            peer: fmt(remote),
+            ip_version: d.key.ip_version,
+            direction: obs_and_dir(d.key.hook_id).1,
+            bytes_delta: d.bytes_delta,
+            packets_delta: d.packets_delta,
+            fwmark: (d.key.mark != 0).then_some(d.key.mark),
+        });
     }
 }

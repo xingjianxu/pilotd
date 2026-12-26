@@ -2,6 +2,7 @@ pub mod domain_hourly;
 pub mod lan_client_hourly;
 mod migration;
 pub mod observe;
+pub mod peers;
 pub mod rollup;
 
 pub use migration::{
@@ -163,6 +164,7 @@ impl Metric10sRow {
 
 #[derive(Clone)]
 pub struct HubDb {
+    pub(crate) peers: Arc<Mutex<peers::Live>>,
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
     read_conn: Arc<Mutex<Connection>>,
@@ -201,6 +203,11 @@ impl HubDb {
             include_str!("../../migrations/0008_metric_retention_progress.sql"),
         )?;
 
+        apply_migration(
+            &conn,
+            "0009_lan_peers",
+            include_str!("../../migrations/0009_lan_peers.sql"),
+        )?;
         conn.execute_batch(&format!(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous={sync_mode};
@@ -228,6 +235,7 @@ impl HubDb {
             .unwrap_or(i64::MIN);
         Ok(Self {
             path: path.to_path_buf(),
+            peers: Default::default(),
             conn: Arc::new(Mutex::new(conn)),
             read_conn: Arc::new(Mutex::new(read_conn)),
             raw_retention_floor_ms: Arc::new(AtomicI64::new(raw_retention_floor_ms)),
@@ -325,6 +333,7 @@ impl HubDb {
             lan_client_max_dims_per_node_hour,
             &empty_domains,
             domain_hourly::DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
+            &[],
             gaps,
             sessions,
         )
@@ -341,6 +350,7 @@ impl HubDb {
         lan_client_max_dims_per_node_hour: usize,
         domain_deltas: &BTreeMap<domain_hourly::DomainHourlyKey, domain_hourly::DomainHourlyDelta>,
         domain_max_dims_per_node_hour: usize,
+        windows: &[peers::Window],
         gaps: &[GapRecord],
         sessions: &[SessionCommitUpdate],
     ) -> Result<(), StorageError> {
@@ -380,6 +390,7 @@ impl HubDb {
                 domain_max_dims_per_node_hour,
             )?;
 
+            peers::write(&tx, windows)?;
             for gap in gaps {
                 tx.execute(
                     "INSERT OR IGNORE INTO sequence_gaps
@@ -421,6 +432,11 @@ impl HubDb {
             }
 
             tx.commit()?;
+            if !windows.is_empty() {
+                if let Ok(mut live) = self.peers.lock() {
+                    live.publish(windows, mark_ts);
+                }
+            }
             Ok(())
         })
     }

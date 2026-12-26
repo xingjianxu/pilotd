@@ -79,16 +79,25 @@ pub struct LanClientObservation {
     pub scope: String,
     pub ip: String,
     pub ip_version: u8,
+    pub peer: String,
     pub direction: TrafficDirection,
     pub bytes_delta: u64,
     pub packets_delta: u64,
     pub fwmark: Option<u32>,
 }
 
-pub type SharedLanObsQueue = Arc<Mutex<Vec<LanClientObservation>>>;
+#[derive(Default)]
+pub struct LanQueue {
+    pub disabled: bool,
+    pub observations: Vec<LanClientObservation>,
+    pub windows: Vec<pilotd_proto::v1::LanPeerWindow>,
+    pub dropped: bool,
+}
+
+pub type SharedLanObsQueue = Arc<Mutex<LanQueue>>;
 
 pub fn new_shared_lan_obs_queue() -> SharedLanObsQueue {
-    Arc::new(Mutex::new(Vec::new()))
+    Arc::new(Mutex::new(LanQueue::default()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +106,7 @@ pub struct BoundClientRecord {
     pub scope: String,
     pub ip: String,
     pub ip_version: u8,
+    pub peer: String,
     pub mac: String,
     pub hostname: String,
     pub identity_evidence: &'static str,
@@ -214,6 +224,7 @@ pub fn bind_observations(
             scope: obs.scope.clone(),
             ip: obs.ip.clone(),
             ip_version: obs.ip_version,
+            peer: obs.peer.clone(),
             mac,
             hostname,
             identity_evidence,

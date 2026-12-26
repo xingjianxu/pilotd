@@ -35,6 +35,7 @@ pub struct CollectedBatch {
     pub collected_at_ms: i64,
     pub samples: Vec<MetricSample>,
     pub topologies: Vec<TopologySnapshot>,
+    pub peer_windows: Vec<pilotd_proto::v1::LanPeerWindow>,
 }
 
 #[derive(Debug, Clone)]
@@ -1173,10 +1174,15 @@ fn spawn_module_worker(
                     Ok(Ok(Ok(output))) => Some(CollectionOutputSize {
                         samples: output.samples.len(),
                         encoded_bytes: output
-                            .samples
+                            .peer_windows
                             .iter()
                             .map(Message::encoded_len)
                             .sum::<usize>()
+                            + output
+                                .samples
+                                .iter()
+                                .map(Message::encoded_len)
+                                .sum::<usize>()
                             + output
                                 .topologies
                                 .iter()
@@ -1198,10 +1204,14 @@ fn spawn_module_worker(
             }
             match result {
                 Ok(Ok(Ok(output))) => {
-                    let sample_count = output.samples.len() as u64;
+                    let sample_count = (output.samples.len() + output.peer_windows.len()) as u64;
                     let mut dropped = 0u64;
-                    if !output.samples.is_empty() || !output.topologies.is_empty() {
+                    if !output.samples.is_empty()
+                        || !output.topologies.is_empty()
+                        || !output.peer_windows.is_empty()
+                    {
                         let batch = CollectedBatch {
+                            peer_windows: output.peer_windows,
                             module_id: module_id.clone(),
                             collected_at_ms,
                             samples: output.samples,

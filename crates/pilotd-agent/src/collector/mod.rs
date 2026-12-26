@@ -134,6 +134,7 @@ pub struct CollectContext {
 pub struct CollectOutput {
     pub samples: Vec<MetricSample>,
     pub topologies: Vec<TopologySnapshot>,
+    pub peer_windows: Vec<pilotd_proto::v1::LanPeerWindow>,
     pub state: ModuleState,
     pub coverage: CoverageState,
     pub reason: String,
@@ -147,6 +148,7 @@ impl CollectOutput {
     pub fn ok(samples: Vec<MetricSample>) -> Self {
         Self {
             samples,
+            peer_windows: Vec::new(),
             topologies: Vec::new(),
             state: ModuleState::Ok,
             coverage: CoverageState::Full,
@@ -161,6 +163,7 @@ impl CollectOutput {
     pub fn degraded(samples: Vec<MetricSample>, reason: String) -> Self {
         Self {
             samples,
+            peer_windows: Vec::new(),
             topologies: Vec::new(),
             state: ModuleState::Degraded,
             coverage: CoverageState::Partial,

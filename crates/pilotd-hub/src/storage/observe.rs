@@ -364,6 +364,17 @@ fn sample_tables(
         });
     }
     objects.push(dictionary);
+    for (table, index) in [
+        ("lan_peer_keys", "sqlite_autoindex_lan_peer_keys_1"),
+        ("lan_peer_buckets", "lan_peer_history"),
+        ("lan_peer_coverage", "lan_peer_scope"),
+    ] {
+        objects.push(StorageObjectSizeDto {
+            name: table.into(),
+            table_bytes: sizes.remove(table).unwrap_or(0),
+            index_bytes: sizes.remove(index).unwrap_or(0),
+        });
+    }
     let nodes = {
         let mut stmt = read.prepare(
             "SELECT s.node_id, COUNT(*) FROM metric_series s
@@ -473,7 +484,7 @@ mod tests {
         assert_eq!(files.oldest_rollup_age_ms, Some(60_000));
 
         let tables = sample_tables(&path, now, HistoryRetention::DEFAULT).unwrap();
-        assert_eq!(tables.objects.len(), 4);
+        assert_eq!(tables.objects.len(), 7);
         assert!(tables
             .objects
             .iter()

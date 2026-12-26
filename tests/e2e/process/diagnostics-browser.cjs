@@ -8,7 +8,7 @@ runBrowser(process.argv[2], async (page, { click, requests }) => {
   const lookup = (name) => panel.getByRole("button", { name, exact: true });
   const threads = await responseFor(page, "agent", () => lookup("查看线程").click());
   assert.ok(threads.threads.rows.length > 0);
-  const table = panel.getByRole("table", { name: "Agent 线程", exact: true });
+  const table = panel.getByRole("region", { name: "Agent 线程", exact: true });
   await table.waitFor();
   await lookup("关闭线程").click();
   await table.waitFor({ state: "hidden" });

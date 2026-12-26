@@ -13,16 +13,14 @@ use crate::collector::{
     EffectiveModuleConfig, InitContext,
 };
 use crate::source::{
-    CpuTimes, ProcSource, ProcStatSnapshot, PsiReading, PsiResource, SoftirqCounts, SoftirqTotals,
-    SourceError, SystemSources,
+    CpuTimes, HwmonAttribute, HwmonKind, HwmonSnapshot, ProcSource, ProcStatSnapshot, PsiReading,
+    PsiResource, SoftirqCounts, SoftirqTotals, SourceError, SystemSources,
 };
 
 pub struct SysCollector {
     default_interval_ms: u32,
     sources: Option<SystemSources>,
     systemd_units: Vec<String>,
-    hwmon_available: bool,
-    hwmon_reason: Option<String>,
     systemd_exclude: Vec<String>,
     prev_stat: Option<(CpuTimes, Instant)>,
     prev_softirqs: Option<(SoftirqTotals, Instant)>,
@@ -38,8 +36,6 @@ impl SysCollector {
             default_interval_ms: default_interval_ms.max(1000),
             sources: None,
             systemd_units: Vec::new(),
-            hwmon_available: false,
-            hwmon_reason: None,
             systemd_exclude: Vec::new(),
             prev_stat: None,
             prev_softirqs: None,
@@ -93,17 +89,8 @@ impl Collector for SysCollector {
         }
 
         let mut degraded_reasons = Vec::new();
-        match ctx.sources.hwmon.probe() {
-            Ok(_) => {
-                self.hwmon_available = true;
-                self.hwmon_reason = None;
-            }
-            Err(err) => {
-                self.hwmon_available = false;
-                let msg = format!("hwmon unavailable: {err}");
-                self.hwmon_reason = Some(msg.clone());
-                degraded_reasons.push(msg);
-            }
+        if let Err(err) = ctx.sources.hwmon.probe() {
+            degraded_reasons.push(format!("hwmon unavailable: {err}"));
         }
 
         if !self.systemd_units.is_empty() {
@@ -285,33 +272,21 @@ impl Collector for SysCollector {
             &mut degraded_reasons,
         );
 
-        // 5. Temperatures from hwmon (millicelsius integer)
-        if self.hwmon_available {
-            match sources.hwmon.read_temps() {
-                Ok(readings) if !readings.is_empty() => {
-                    for r in readings {
-                        samples.push(make_sample(
-                            ts,
-                            metrics::SYS_TEMP_MILLICELSIUS,
-                            MetricUnit::Millicelsius,
-                            MetricKind::Temperature,
-                            vec![label("chip", r.chip), label("sensor", r.sensor)],
-                            carry_ms,
-                            DataQuality::Ok,
-                            CoverageState::Full,
-                            Some(Value::TempMillicelsius(r.temp_millicelsius)),
-                        ));
-                    }
+        // Re-scan on every tick so sensors recover after driver load or hotplug.
+        match sources.hwmon.read_health() {
+            Ok(snapshot) => {
+                if snapshot.channels.is_empty() {
+                    degraded_reasons.push("hwmon has no temperature or fan sensors".into());
                 }
-                Ok(_) => {
-                    degraded_reasons.push("hwmon has no readable sensors".into());
+                if snapshot.incomplete {
+                    degraded_reasons.push("hwmon has unreadable or faulty attributes".into());
                 }
-                Err(err) => {
-                    degraded_reasons.push(format!("hwmon read failed: {err}"));
+                if snapshot.truncated {
+                    degraded_reasons.push("hwmon sensor or series limit reached".into());
                 }
+                emit_hwmon(&mut samples, ts, carry_ms, snapshot);
             }
-        } else if let Some(ref reason) = self.hwmon_reason {
-            degraded_reasons.push(reason.clone());
+            Err(err) => degraded_reasons.push(format!("hwmon read failed: {err}")),
         }
 
         // 6. systemd unit states & restart counts over D-Bus
@@ -453,6 +428,81 @@ fn collect_psi(
                 degraded_reasons.push(format!("PSI {} incomplete", resource.name()));
             }
             Ok(_) => {}
+        }
+    }
+}
+
+fn emit_hwmon(
+    samples: &mut Vec<MetricSample>,
+    ts: i64,
+    carry_ms: Option<u64>,
+    snapshot: HwmonSnapshot,
+) {
+    for channel in snapshot.channels {
+        let mut labels = vec![label("chip", channel.chip), label("sensor", channel.sensor)];
+        if let Some(device) = channel.device {
+            labels.push(label("device", device));
+        }
+        if let Some(channel) = channel.channel {
+            labels.push(label("channel", channel));
+        }
+        let emit = |samples: &mut Vec<MetricSample>, metric, unit, labels, value: Option<i64>| {
+            let (coverage, quality) = if value.is_some() {
+                (CoverageState::Full, DataQuality::Ok)
+            } else {
+                (CoverageState::Unavailable, DataQuality::NoData)
+            };
+            let (kind, value) = if unit == MetricUnit::Millicelsius {
+                (MetricKind::Temperature, value.map(Value::TempMillicelsius))
+            } else {
+                (
+                    MetricKind::Gauge,
+                    value.map(|value| Value::GaugeValue(value as f64)),
+                )
+            };
+            // A driver alarm belongs only to the bucket in which it was observed.
+            let duration = if metric == metrics::SYS_HWMON_ALARM {
+                None
+            } else {
+                carry_ms
+            };
+            samples.push(make_sample(
+                ts, metric, unit, kind, labels, duration, quality, coverage, value,
+            ));
+        };
+        let (unit, input_metric, limit_metric) = match channel.kind {
+            HwmonKind::Temperature => (
+                MetricUnit::Millicelsius,
+                metrics::SYS_TEMP_MILLICELSIUS,
+                metrics::SYS_HWMON_TEMP_LIMIT_MILLICELSIUS,
+            ),
+            HwmonKind::Fan => (
+                MetricUnit::Count,
+                metrics::SYS_HWMON_FAN_RPM,
+                metrics::SYS_HWMON_FAN_LIMIT_RPM,
+            ),
+        };
+        emit(samples, input_metric, unit, labels.clone(), channel.value);
+        for (attribute, value) in channel.attributes {
+            let mut labels = labels.clone();
+            let alarm_limit = match attribute {
+                HwmonAttribute::Limit(limit) => {
+                    labels.push(label("limit", limit));
+                    emit(samples, limit_metric, unit, labels, value);
+                    continue;
+                }
+                HwmonAttribute::Alarm(limit) => limit,
+                HwmonAttribute::Fault => "fault",
+            };
+            labels.push(label("limit", alarm_limit));
+            labels.push(label("kind", channel.kind.label()));
+            emit(
+                samples,
+                metrics::SYS_HWMON_ALARM,
+                MetricUnit::Count,
+                labels,
+                value,
+            );
         }
     }
 }

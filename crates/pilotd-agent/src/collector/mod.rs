@@ -42,6 +42,10 @@ pub mod metrics {
     pub const SYS_LOAD_5M: &str = "sys.load.5m";
     pub const SYS_LOAD_15M: &str = "sys.load.15m";
     pub const SYS_TEMP_MILLICELSIUS: &str = "sys.temp.millicelsius";
+    pub const SYS_HWMON_FAN_RPM: &str = "sys.hwmon.fan_rpm";
+    pub const SYS_HWMON_TEMP_LIMIT_MILLICELSIUS: &str = "sys.hwmon.temp_limit_millicelsius";
+    pub const SYS_HWMON_FAN_LIMIT_RPM: &str = "sys.hwmon.fan_limit_rpm";
+    pub const SYS_HWMON_ALARM: &str = "sys.hwmon.alarm";
     pub const SYS_SYSTEMD_UNIT_STATE: &str = "sys.systemd.unit_state";
 
     pub const NET_IF_RX_BYTES_RATE: &str = "net_if.rx_bytes_rate";

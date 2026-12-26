@@ -27,7 +27,7 @@ use thiserror::Error;
 
 pub use dbus::{DbusSystemdSource, SystemdUnitSnapshot};
 pub use disk_io::DiskIoSnapshot;
-pub use hwmon::{FsHwmonSource, HwmonReading};
+pub use hwmon::{FsHwmonSource, HwmonAttribute, HwmonKind, HwmonReading, HwmonSnapshot};
 pub use netlink::{
     query_rtnetlink_neighbors, query_rtnetlink_routes, NeighborReading, NetIfCounterReading,
     NetlinkNetSource, RouteReading, SysfsNetSource,
@@ -74,6 +74,9 @@ pub trait ProcSource: Send + Sync {
 pub trait HwmonSource: Send + Sync {
     fn probe(&self) -> Result<usize, SourceError>;
     fn read_temps(&self) -> Result<Vec<HwmonReading>, SourceError>;
+    fn read_health(&self) -> Result<HwmonSnapshot, SourceError> {
+        self.read_temps().map(HwmonSnapshot::from_temperatures)
+    }
 }
 
 pub trait SystemdSource: Send + Sync {

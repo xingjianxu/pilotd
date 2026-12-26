@@ -20,6 +20,7 @@ pub(super) async fn query(
     let matches: fn(&str) -> bool = match monitor.as_str() {
         "disk-io" => |id| id.starts_with("sys.disk_io."),
         "psi" => |id| id.starts_with("sys.psi."),
+        "hardware" => |id| id == "sys.temp.millicelsius" || id.starts_with("sys.hwmon."),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     Json(window(&state.realtime, &node, matches)).into_response()
@@ -44,6 +45,13 @@ pub(super) async fn catalog(
     }
     let metrics: &[&str] = match monitor.as_str() {
         "disk-io" => &["sys.disk_io.in_flight"],
+        "hardware" => &[
+            "sys.temp.millicelsius",
+            "sys.hwmon.fan_rpm",
+            "sys.hwmon.alarm",
+            "sys.hwmon.temp_limit_millicelsius",
+            "sys.hwmon.fan_limit_rpm",
+        ],
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if range.start_ms >= range.end_ms

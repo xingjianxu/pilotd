@@ -51,7 +51,9 @@ function historical(data: HistoryQueryResponseDto): Data {
   const series = data.series.filter((row) => row.points.length).map((row) => {
     const points = row.points.map((p) => ({
       time: p.bucket_start_ms,
-      value: !p.sample_count || !p.covered_duration_ms ? null
+      value: !p.sample_count ? null
+        : row.metric_id === "sys.hwmon.alarm" ? p.max_val
+        : !p.covered_duration_ms ? null
         : row.metric_id.endsWith("_rate") ? p.effective_rate_per_sec : p.weighted_mean,
     }));
     return {
@@ -62,7 +64,7 @@ function historical(data: HistoryQueryResponseDto): Data {
   const note = [
     `历史 · 每 ${data.granularity_ms / 1000} 秒一桶`,
     data.pending_recompute && "待修正重算", data.gaps.length > 0 && `缺口 ${data.gaps.length}`,
-    data.series.some((s) => s.points.some((p) => p.coverage_ratio < 1)) && "部分时段覆盖不完整",
+    data.series.some((s) => s.metric_id !== "sys.hwmon.alarm" && s.points.some((p) => p.coverage_ratio < 1)) && "部分时段覆盖不完整",
   ].filter(Boolean).join(" · ");
   return { series, note };
 }
@@ -104,14 +106,19 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
       const rows = entries.filter((_, i) => keys[i] !== key);
       const requests = new Map<string, string[]>();
       catalog.series.forEach((s, i) => {
-        if (keys[i] === key) requests.set(s.labels_json, monitor.metrics);
+        if (keys[i] !== key) return;
+        // Disk metrics share a label set. Each hwmon attribute can have a distinct limit.
+        if (monitor.id === "disk-io") requests.set(s.labels_json, monitor.metrics);
+        else requests.set(s.labels_json, [...(requests.get(s.labels_json) ?? []), s.metric_id]);
       });
       let note = "历史 · 暂无数据";
+      const notes = new Set<string>();
       for (const [labels, ids] of requests) {
         const result = historical(await query(ids, labels));
-        note = result.note;
+        for (const item of result.note.split(" · ")) notes.add(item);
         rows.push(...result.series);
       }
+      if (notes.size) note = [...notes].join(" · ");
       if (!signal.aborted) setHistoryKey(key ?? "");
       return { series: rows, note: catalog.truncated ? note + " · 序列已截断" : note };
     }
@@ -178,7 +185,13 @@ function align(lines: Line[]): uPlot.AlignedData {
 
 const colors = ["var(--mt-accent-blue)", "var(--mt-accent-teal)", "var(--mt-accent-orange)"];
 
-export function MonitorChart({ title, unit, theme, lines }: ChartProps) {
+export function MonitorChart({ lines, ...props }: ChartProps) {
+  // Some drivers expose more limits than the bridge's three traces.
+  return <>{Array.from({ length: Math.ceil(lines.length / 3) }, (_, i) =>
+    <TraceGroup key={i} {...props} lines={lines.slice(i * 3, i * 3 + 3)} />)}</>;
+}
+
+function TraceGroup({ title, unit, theme, lines }: ChartProps) {
   const ref = useRef<ChartHandle>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const aligned = useMemo(() => align(lines), [lines]);

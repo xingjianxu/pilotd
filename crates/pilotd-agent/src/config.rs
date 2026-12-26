@@ -189,25 +189,34 @@ pub struct HubLinkConfig {
     pub http2_keepalive_timeout_secs: u64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
-    #[serde(default)]
+    pub allow_disk_query: bool,
     pub allow_ebpf_tc: bool,
-    #[serde(default)]
     pub allow_ebpf_cgroup: bool,
-    #[serde(default)]
     pub allow_conntrack_details: bool,
-    #[serde(default)]
     pub allow_domain_tracking: bool,
-    #[serde(default)]
     pub allow_dhcp_leases: bool,
-    #[serde(default)]
     pub allow_dhcp_query: bool,
-    #[serde(default)]
     pub dhcp_lease_file: Option<PathBuf>,
-    #[serde(default)]
     pub probe_targets: Vec<String>,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            allow_disk_query: true,
+            allow_ebpf_tc: false,
+            allow_ebpf_cgroup: false,
+            allow_conntrack_details: false,
+            allow_domain_tracking: false,
+            allow_dhcp_leases: false,
+            allow_dhcp_query: false,
+            dhcp_lease_file: None,
+            probe_targets: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -745,6 +754,11 @@ uds_path = "/run/pilotd/hub.sock"
         let cfg: AgentConfig = toml::from_str(raw).unwrap();
         cfg.validate(true).unwrap();
         assert_eq!(cfg.profile_name(), "basic");
+        assert!(cfg.policy.allow_disk_query);
+        let policy: PolicyConfig = toml::from_str("allow_dhcp_query = false").unwrap();
+        assert!(policy.allow_disk_query);
+        let denied: PolicyConfig = toml::from_str("allow_disk_query = false").unwrap();
+        assert!(!denied.allow_disk_query);
         assert!(!cfg.policy.allow_ebpf_tc);
         assert!(!cfg.policy.allow_ebpf_cgroup);
         assert!(!cfg.policy.allow_conntrack_details);

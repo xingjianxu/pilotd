@@ -1,6 +1,7 @@
 import type {
   ConntrackSummaryDto,
   DhcpResponseDto,
+  DiskResponseDto,
   HistoryQueryResponseDto,
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
@@ -193,6 +194,13 @@ export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto
 export function fetchDhcpLeases(nodeId: string, signal: AbortSignal) {
   return requestJson<DhcpResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/dhcp`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
+export function fetchDiskSnapshot(nodeId: string, signal: AbortSignal) {
+  return requestJson<DiskResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/disks`,
     { method: "GET", cache: "no-store", signal },
   );
 }

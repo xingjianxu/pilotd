@@ -47,3 +47,10 @@ pub mod dhcp_limits {
     /// Largest timestamp representable by a JavaScript Date, in seconds.
     pub const MAX_DATE_SECS: i64 = 8_640_000_000_000;
 }
+
+pub mod disk_limits {
+    pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+    pub const MAX_ITEMS: usize = 2048;
+    pub const MAX_PATH_BYTES: usize = 4096;
+    pub const MAX_NAME_BYTES: usize = 255;
+}

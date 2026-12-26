@@ -179,7 +179,8 @@ async fn run_transport_loop(
     cancel: CancellationToken,
 ) {
     let systemd = super::systemd::ServiceWorker::new(cfg.clone());
-    let dhcp = super::dhcp::DhcpWorker::new(cfg.policy.clone());
+    let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
     let sess_prefix = session_prefix(&session_id);
     let hostname = read_hostname();
@@ -264,6 +265,7 @@ async fn run_transport_loop(
             arch: arch.clone(),
             supports_systemd: true,
             supports_dhcp: true,
+            supports_disk: true,
         };
         let _ = ctrl_tx
             .send(AgentControl {
@@ -382,7 +384,10 @@ async fn run_transport_loop(
             .then(|| tokio::spawn(systemd.clone().run(client.clone(), conn_id.clone())));
         let dhcp_task = hello_ack
             .supports_dhcp
-            .then(|| tokio::spawn(dhcp.clone().run(client.clone(), conn_id.clone())));
+            .then(|| tokio::spawn(dhcp.clone().run_dhcp(client.clone(), conn_id.clone())));
+        let disk_task = hello_ack
+            .supports_disk
+            .then(|| tokio::spawn(disk.clone().run_disk(client.clone(), conn_id.clone())));
         let cpu_detail_cancel = cancel.child_token();
         let cpu_detail_task = scheduler.as_ref().map(|sched| {
             tokio::spawn(super::cpu_detail::run(
@@ -730,7 +735,7 @@ async fn run_transport_loop(
             task.abort();
             let _ = task.await;
         }
-        if let Some(task) = dhcp_task {
+        for task in [dhcp_task, disk_task].into_iter().flatten() {
             task.abort();
             let _ = task.await;
         }

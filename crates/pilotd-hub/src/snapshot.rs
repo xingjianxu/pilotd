@@ -1,0 +1,382 @@
+//! Connection-bound, on-demand snapshot queries. No snapshots are retained.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pilotd_proto::dhcp_limits::{
+    MAX_CLIENT_ID_BYTES, MAX_DATE_SECS, MAX_HOSTNAME_BYTES, MAX_LEASES, MAX_RESPONSE_BYTES,
+};
+use pilotd_proto::v1::{DhcpRequest, DhcpResponse, DiskRequest, DiskResponse};
+use prost::Message;
+use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Status, Streaming};
+
+use crate::auth::StreamCancel;
+
+const MAX_PENDING_GLOBAL: usize = 16;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum QueryError {
+    Offline,
+    Unsupported,
+    Unavailable,
+    Busy,
+    Denied,
+    Unconfigured,
+    NotFound,
+    PermissionDenied,
+    Failed,
+    Timeout,
+}
+
+impl QueryError {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
+            Self::Busy => "busy",
+            Self::Denied => "denied",
+            Self::Unconfigured => "unconfigured",
+            Self::NotFound => "not_found",
+            Self::PermissionDenied => "permission_denied",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+pub(crate) trait Snapshot: Clone + Send + 'static {
+    type Request: Send + 'static;
+    fn request(request_id: u64) -> Self::Request;
+    fn request_id(&self) -> u64;
+    fn validate(self) -> Result<Self, QueryError>;
+}
+
+type Reply<S> = oneshot::Sender<Result<S, QueryError>>;
+type Outgoing<S> = Result<<S as Snapshot>::Request, Status>;
+
+#[derive(Clone)]
+pub(crate) struct SnapshotBroker<S: Snapshot> {
+    peers: Arc<Mutex<HashMap<String, SnapshotPeer<S>>>>,
+    requests: Arc<Semaphore>,
+}
+
+impl<S: Snapshot> Default for SnapshotBroker<S> {
+    fn default() -> Self {
+        Self {
+            peers: Arc::default(),
+            requests: Arc::new(Semaphore::new(MAX_PENDING_GLOBAL)),
+        }
+    }
+}
+
+impl<S: Snapshot> SnapshotBroker<S> {
+    pub(crate) fn peer(&self, conn_id: &str) -> Result<SnapshotPeer<S>, QueryError> {
+        self.peers
+            .lock()
+            .expect("snapshot peers mutex poisoned")
+            .get(conn_id)
+            .filter(|peer| !peer.transport_cancel.is_cancelled() && !peer.queries.is_closed())
+            .cloned()
+            .ok_or(QueryError::Unavailable)
+    }
+
+    pub(crate) fn attach(
+        &self,
+        conn_id: String,
+        transport_cancel: StreamCancel,
+    ) -> Result<(SnapshotConnection<S>, ReceiverStream<Outgoing<S>>), QueryError> {
+        let mut peers = self.peers.lock().expect("snapshot peers mutex poisoned");
+        if peers.contains_key(&conn_id) {
+            return Err(QueryError::Busy);
+        }
+        let (queries, incoming_queries) = mpsc::channel(1);
+        let (outgoing, rx) = mpsc::channel(2);
+        // Keep room for the terminal status even if the peer is slow.
+        let terminal = outgoing
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| QueryError::Unavailable)?;
+        peers.insert(
+            conn_id.clone(),
+            SnapshotPeer {
+                queries,
+                transport_cancel,
+                in_flight: Arc::new(Semaphore::new(1)),
+                requests: self.requests.clone(),
+            },
+        );
+        Ok((
+            SnapshotConnection {
+                conn_id,
+                broker: self.clone(),
+                incoming_queries,
+                outgoing,
+                terminal: Some(terminal),
+            },
+            ReceiverStream::new(rx),
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SnapshotPeer<S: Snapshot> {
+    queries: mpsc::Sender<Reply<S>>,
+    transport_cancel: StreamCancel,
+    in_flight: Arc<Semaphore>,
+    requests: Arc<Semaphore>,
+}
+
+impl<S: Snapshot> SnapshotPeer<S> {
+    pub(crate) async fn query(&self) -> Result<S, QueryError> {
+        if self.transport_cancel.is_cancelled() {
+            return Err(QueryError::Unavailable);
+        }
+        let _node_permit = self.in_flight.try_acquire().map_err(|_| QueryError::Busy)?;
+        let _hub_permit = self.requests.try_acquire().map_err(|_| QueryError::Busy)?;
+        let (reply, receive) = oneshot::channel();
+        self.queries.try_send(reply).map_err(try_send_error)?;
+        tokio::select! {
+            biased;
+            _ = self.transport_cancel.cancelled() => Err(QueryError::Unavailable),
+            result = tokio::time::timeout(QUERY_TIMEOUT, receive) => match result {
+                Err(_) => Err(QueryError::Timeout),
+                Ok(Err(_)) => Err(QueryError::Unavailable),
+                Ok(Ok(response)) => response,
+            }
+        }
+    }
+}
+
+fn try_send_error<T>(error: mpsc::error::TrySendError<T>) -> QueryError {
+    match error {
+        mpsc::error::TrySendError::Full(_) => QueryError::Busy,
+        mpsc::error::TrySendError::Closed(_) => QueryError::Unavailable,
+    }
+}
+
+pub(crate) struct SnapshotConnection<S: Snapshot> {
+    conn_id: String,
+    broker: SnapshotBroker<S>,
+    incoming_queries: mpsc::Receiver<Reply<S>>,
+    outgoing: mpsc::Sender<Outgoing<S>>,
+    terminal: Option<mpsc::OwnedPermit<Outgoing<S>>>,
+}
+
+impl<S: Snapshot> SnapshotConnection<S> {
+    pub(crate) async fn run(&mut self, mut incoming: Streaming<S>) -> Option<Status> {
+        let mut next_request_id = 1u64;
+        let mut pending: Option<(u64, Reply<S>)> = None;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.outgoing.closed() => return None,
+                reply = self.incoming_queries.recv() => {
+                    let reply = reply?;
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    // An available query slot means any previous waiter has finished or timed out.
+                    let request_id = next_request_id;
+                    next_request_id += 1;
+                    match self.outgoing.try_send(Ok(S::request(request_id))) {
+                        Ok(()) => pending = Some((request_id, reply)),
+                        Err(error) => { let _ = reply.send(Err(try_send_error(error))); }
+                    }
+                }
+                result = incoming.message() => {
+                    let response = match result {
+                        Ok(Some(response)) => response,
+                        Ok(None) => return None,
+                        Err(_) => return Some(Status::invalid_argument("invalid snapshot response")),
+                    };
+                    // A late or unsolicited response cannot fulfill a different query.
+                    if pending.as_ref().is_some_and(|(id, _)| *id == response.request_id()) {
+                        let (_, reply) = pending.take().expect("checked request ID");
+                        if !reply.is_closed() {
+                            let _ = reply.send(response.validate());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn close_with_status(&mut self, status: Status) {
+        if let Some(terminal) = self.terminal.take() {
+            terminal.send(Err(status));
+        }
+    }
+}
+
+impl<S: Snapshot> Drop for SnapshotConnection<S> {
+    fn drop(&mut self) {
+        self.broker
+            .peers
+            .lock()
+            .expect("snapshot peers mutex poisoned")
+            .remove(&self.conn_id);
+    }
+}
+
+fn check_error(code: &str) -> Result<(), QueryError> {
+    if !code.is_empty() {
+        return Err(match code {
+            "busy" => QueryError::Busy,
+            "timeout" => QueryError::Timeout,
+            "denied" => QueryError::Denied,
+            "unconfigured" => QueryError::Unconfigured,
+            "not_found" => QueryError::NotFound,
+            "permission_denied" => QueryError::PermissionDenied,
+            _ => QueryError::Failed,
+        });
+    }
+
+    Ok(())
+}
+
+impl Snapshot for DhcpResponse {
+    type Request = DhcpRequest;
+    fn request(request_id: u64) -> DhcpRequest {
+        DhcpRequest { request_id }
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.leases.len() > MAX_LEASES || self.encoded_len() > MAX_RESPONSE_BYTES {
+            return Err(QueryError::Failed);
+        }
+        check_error(&self.error)?;
+        if !(1..=MAX_DATE_SECS).contains(&self.collected_at_secs)
+            || self.leases.iter().any(|lease| {
+                lease.ip.len() != 4
+                    || lease.mac.len() != 6
+                    || lease.hostname.len() > MAX_HOSTNAME_BYTES
+                    || lease.client_id.len() > MAX_CLIENT_ID_BYTES
+                    || lease.hostname.chars().any(char::is_control)
+                    || lease.client_id.chars().any(char::is_control)
+                    || (lease.expires_at_secs != 0
+                        && (lease.expires_at_secs <= self.collected_at_secs
+                            || lease.expires_at_secs > MAX_DATE_SECS))
+            })
+        {
+            return Err(QueryError::Failed);
+        }
+        Ok(self)
+    }
+}
+
+impl Snapshot for DiskResponse {
+    type Request = DiskRequest;
+    fn request(request_id: u64) -> DiskRequest {
+        DiskRequest { request_id }
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        use pilotd_proto::disk_limits::{
+            MAX_ITEMS, MAX_NAME_BYTES, MAX_PATH_BYTES, MAX_RESPONSE_BYTES,
+        };
+        if self.encoded_len() > MAX_RESPONSE_BYTES
+            || self.devices.len() > MAX_ITEMS
+            || self.filesystems.len() > MAX_ITEMS
+            || self.subvolumes.len() > MAX_ITEMS
+        {
+            return Err(QueryError::Failed);
+        }
+        check_error(&self.error)?;
+        let name = |s: &str| {
+            !s.is_empty() && s.len() <= MAX_NAME_BYTES && !s.chars().any(char::is_control)
+        };
+        let names = |items: &[String]| items.len() <= MAX_ITEMS && items.iter().all(|s| name(s));
+        let path = |s: &str| {
+            s.starts_with('/') && s.len() <= MAX_PATH_BYTES && !s.chars().any(char::is_control)
+        };
+        let mounts = |items: &[String]| {
+            !items.is_empty() && items.len() <= MAX_ITEMS && items.iter().all(|s| path(s))
+        };
+        if !(1..=MAX_DATE_SECS).contains(&self.collected_at_secs)
+            || self.devices.iter().any(|d| {
+                !name(&d.name)
+                    || !name(&d.kind)
+                    || (!d.model.is_empty() && !name(&d.model))
+                    || !names(&d.parents)
+            })
+            || self.filesystems.iter().any(|fs| {
+                let usage_ok = match (fs.total_bytes, fs.used_bytes, fs.available_bytes) {
+                    (Some(total), Some(used), Some(available)) => {
+                        used <= total && available <= total
+                    }
+                    (None, None, None) => true,
+                    _ => false,
+                };
+                !name(&fs.id)
+                    || !name(&fs.fs_type)
+                    || !names(&fs.devices)
+                    || !mounts(&fs.mount_points)
+                    || !usage_ok
+            })
+            || self.subvolumes.iter().any(|v| {
+                let quota_ok = match (
+                    v.quota_status.as_str(),
+                    v.referenced_bytes,
+                    v.exclusive_bytes,
+                ) {
+                    ("ok", Some(referenced), Some(exclusive)) => exclusive <= referenced,
+                    (
+                        "disabled" | "simple" | "inconsistent" | "unavailable"
+                        | "permission_denied",
+                        None,
+                        None,
+                    ) => true,
+                    _ => false,
+                };
+                !name(&v.filesystem_id) || !path(&v.path) || !mounts(&v.mount_points) || !quota_ok
+            })
+        {
+            return Err(QueryError::Failed);
+        }
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pilotd_proto::v1::{DiskDevice, DiskSubvolume};
+
+    #[test]
+    fn reject_oversized_or_misleading_disk_data() {
+        let mut snapshot = DiskResponse {
+            collected_at_secs: 123,
+            subvolumes: vec![DiskSubvolume {
+                filesystem_id: "fs".into(),
+                subvol_id: 256,
+                path: "/@home".into(),
+                mount_points: vec!["/home".into()],
+                quota_status: "ok".into(),
+                referenced_bytes: Some(20),
+                exclusive_bytes: Some(0),
+            }],
+            ..Default::default()
+        };
+        assert!(snapshot.clone().validate().is_ok());
+        snapshot.subvolumes[0].quota_status = "inconsistent".into();
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.subvolumes.clear();
+        snapshot.devices = vec![
+            DiskDevice {
+                name: "a".into(),
+                kind: "disk".into(),
+                ..Default::default()
+            };
+            pilotd_proto::disk_limits::MAX_ITEMS + 1
+        ];
+        assert!(snapshot.validate().is_err());
+    }
+}

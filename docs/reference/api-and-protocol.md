@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流和 DHCP 查询流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、磁盘查询流和 DHCP 查询流。
 
 ```protobuf
 service PilotdService {
@@ -31,6 +31,7 @@ service PilotdService {
 | `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
+| `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
 
@@ -60,6 +61,7 @@ service PilotdService {
 | `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计，`capacity` 返回生效历史保留期及后台缓存的 SQLite 容量、增长、进程写入和 checkpoint 采样 |
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
+| `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
@@ -80,6 +82,12 @@ service PilotdService {
 | `POST /api/v1/tokens/{token_id}/rotate` | 会话 + CSRF | 轮换 Token 并支持短期宽限期共存 |
 | `POST /api/v1/tokens/{token_id}/revoke` | 会话 + CSRF | 吊销 Token 并关闭关联的存量 gRPC 流 |
 | `DELETE /api/v1/tokens/{token_id}` | 会话 + CSRF | 同 `revoke` 吊销语义 |
+
+### 磁盘快照
+
+`HelloReq` 和 `HelloAck` 均启用 `supports_disk` 时，Agent 开启与当前控制连接绑定的 `DiskStream`。Hub 按请求 ID 匹配响应，单节点最多一个在途磁盘请求，全局最多 16 个，超时 8 秒。未协商时返回 `unsupported`，本机策略关闭时返回 `denied`。其他查询错误沿用 DHCP 的离线、连接、权限、繁忙、超时和失败错误码。
+
+响应包含 `collected_at_secs`（Unix 秒）、`devices`（通过 `parents` 关联的内核设备名）、`filesystems`（成员设备、挂载点及总量、已用和可用字节）、`subvolumes`（通过 `filesystem_id` 关联文件系统，含子卷 ID、路径、挂载点及配额统计）。缺失的字节数为 `null`。只有 `quota_status=ok` 返回引用量和独占量。其他值为 `disabled`、`simple`、`inconsistent`、`unavailable` 和 `permission_denied`。部分读取失败标记 `partial`，达到列表上限（每组 2048 条）或编码上限（1 MiB）等限制时标记 `truncated`。
 
 ### DHCP 租约快照
 

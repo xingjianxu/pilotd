@@ -877,6 +877,55 @@ pub struct UpdateNodeConfigRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DiskDeviceDto {
+    pub name: String,
+    pub kind: String,
+    pub model: String,
+    pub parents: Vec<String>,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DiskFilesystemDto {
+    pub id: String,
+    pub fs_type: String,
+    pub devices: Vec<String>,
+    pub mount_points: Vec<String>,
+    #[ts(type = "number | null")]
+    pub total_bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    pub used_bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    pub available_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DiskSubvolumeDto {
+    pub filesystem_id: String,
+    #[ts(type = "number")]
+    pub subvol_id: u64,
+    pub path: String,
+    pub mount_points: Vec<String>,
+    pub quota_status: String,
+    #[ts(type = "number | null")]
+    pub referenced_bytes: Option<u64>,
+    #[ts(type = "number | null")]
+    pub exclusive_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DiskResponseDto {
+    #[ts(type = "number")]
+    pub collected_at_secs: i64,
+    pub devices: Vec<DiskDeviceDto>,
+    pub filesystems: Vec<DiskFilesystemDto>,
+    pub subvolumes: Vec<DiskSubvolumeDto>,
+    pub truncated: bool,
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DhcpLeaseDto {
     pub ip: String,
     pub mac: String,
@@ -1076,6 +1125,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigDetailDto::export_all_to(out_dir)?;
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
+    DiskResponseDto::export_all_to(out_dir)?;
     DhcpResponseDto::export_all_to(out_dir)?;
     SystemdServicesResponseDto::export_all_to(out_dir)?;
     SystemdActionRequestDto::export_all_to(out_dir)?;

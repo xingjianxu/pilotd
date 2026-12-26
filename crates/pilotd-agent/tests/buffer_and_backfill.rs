@@ -317,6 +317,17 @@ impl PilotdService for MockHub {
         panic!("agent must not open dhcp stream without negotiation");
     }
 
+    type DiskStreamStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::DiskRequest, Status>> + Send>,
+    >;
+
+    async fn disk_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::DiskResponse>>,
+    ) -> Result<Response<Self::DiskStreamStream>, Status> {
+        panic!("agent must not open disk stream without negotiation");
+    }
+
     type SystemdStreamStream = Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::SystemdRequest, Status>>
@@ -367,6 +378,7 @@ impl PilotdService for MockHub {
                                 resync_required: false,
                                 supports_systemd: false,
                                 supports_dhcp: false,
+                                supports_disk: false,
                             })),
                         }))
                         .await;

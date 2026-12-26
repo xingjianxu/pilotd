@@ -49,6 +49,7 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 | `allow_ebpf_cgroup` | bool | `false` | 允许 `cgroup_skb` 本机服务流量计量 |
 | `allow_conntrack_details` | bool | `false` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
 | `allow_domain_tracking` | bool | `false` | 允许单独授权的 DNS/TLS SNI 域名归属估算 |
+| `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
 | `allow_dhcp_leases` | bool | `false` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `false` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
 | `dhcp_lease_file` | path \| none | 无 | 本地 dnsmasq 租约文件路径，两项租约授权共用 |

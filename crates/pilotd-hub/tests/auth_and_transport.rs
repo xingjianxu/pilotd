@@ -524,7 +524,6 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         b_in.message().await.unwrap().unwrap().body,
         Some(HubCtrlBody::HelloAck(_))
     ));
-    drop(b_tx);
 
     // node-a establishes ControlStream + TelemetryStream + FlowStream over TLS 1.3
     let mut client_a = AgentGrpcClient::new(tls_ch.clone(), "node-a", Some(tok_a_plain.clone()));
@@ -536,6 +535,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 session_id: vec![0xAA; 16],
                 supports_systemd: true,
                 supports_dhcp: true,
+                supports_disk: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
             })),
@@ -545,7 +545,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let mut a_ctrl_in = client_a.open_control_stream(a_ctrl_rx).await.unwrap();
     let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
         Some(HubCtrlBody::HelloAck(a)) => {
-            assert!(a.supports_systemd && a.supports_dhcp);
+            assert!(a.supports_systemd && a.supports_dhcp && a.supports_disk);
             a.conn_id
         }
         other => panic!("expected HelloAck, got {other:?}"),
@@ -591,6 +591,90 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .unwrap();
     let path = "/api/v1/nodes/node-a/systemd";
     let cookie = || vec![(COOKIE.as_str(), cookie_pair.clone())];
+    // Legacy peers keep other streams, but cannot open or answer disk queries.
+    let disks = "/api/v1/nodes/node-a/disks";
+    let (status, ..) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        "/api/v1/nodes/node-b/disks",
+        cookie(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (_other_tx, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_disk_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (disk_tx, disk_rx) = mpsc::channel(2);
+    let mut disk_in = client_a
+        .open_disk_stream(&conn_id_a, disk_rx)
+        .await
+        .unwrap();
+    let (status, ..) = https_h1_request(port, &ca_pem, "GET", disks, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) = https_h1_request(port, &ca_pem, "POST", disks, cookie(), None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let query = https_h1_request(port, &ca_pem, "GET", disks, cookie(), None);
+    let respond = async {
+        use pilotd_proto::v1::{DiskFilesystem, DiskResponse, DiskSubvolume};
+        let id = tokio::time::timeout(Duration::from_secs(3), disk_in.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .request_id;
+        let (status, ..) = https_h1_request(port, &ca_pem, "GET", disks, cookie(), None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        disk_tx
+            .send(DiskResponse {
+                request_id: id + 1,
+                error: "denied".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        disk_tx
+            .send(DiskResponse {
+                request_id: id,
+                collected_at_secs: 1000,
+                filesystems: vec![DiskFilesystem {
+                    id: "fs".into(),
+                    fs_type: "btrfs".into(),
+                    mount_points: vec!["/".into()],
+                    total_bytes: Some(100),
+                    used_bytes: Some(30),
+                    available_bytes: Some(60),
+                    ..Default::default()
+                }],
+                subvolumes: vec![DiskSubvolume {
+                    filesystem_id: "fs".into(),
+                    subvol_id: 256,
+                    path: "/@".into(),
+                    mount_points: vec!["/".into()],
+                    quota_status: "disabled".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let ((), (status, headers, body, _)) = tokio::join!(respond, query);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["filesystems"][0]["available_bytes"], 60);
+    assert_eq!(result["subvolumes"][0]["path"], "/@");
+    assert!(result["subvolumes"][0]["referenced_bytes"].is_null());
+    drop(b_tx);
+
     let dhcp = "/api/v1/nodes/node-a/dhcp";
     let (_other_tx, other_rx) = mpsc::channel(1);
     assert_eq!(
@@ -749,6 +833,10 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(st_rev, StatusCode::OK);
     let rev_json: Value = serde_json::from_str(&rev_body).unwrap();
     assert!(rev_json["closed_streams"].as_u64().unwrap() >= 4);
+    let disk_end = tokio::time::timeout(Duration::from_secs(2), disk_in.message())
+        .await
+        .unwrap();
+    assert!(!matches!(disk_end, Ok(Some(_))));
     let dhcp_end = tokio::time::timeout(Duration::from_secs(2), dhcp_in.message())
         .await
         .unwrap();

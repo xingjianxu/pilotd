@@ -158,6 +158,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
@@ -280,6 +281,8 @@ max_flow_entries = 2000
 | `lan_clients` | eBPF TC、邻居表及可选的本地授权 DHCP 租约。获准连接明细可提供按需连接数 | 关联采集时刻的 IP、MAC 和租约身份，提供上下行流量和订阅范围内的终端活跃连接数。未能识别身份时保留未知项。 |
 | `probe` | 异步 Socket，原始 ICMP 需 `CAP_NET_RAW`，TCP/DNS 无需额外能力 | 对本地允许的目标执行有并发和超时限制的探测。输出 RTT、抖动、发送数、丢失数及 DNS 耗时。 |
 | `ebpf_net` | 纯 Rust Aya，TC 观测终端和策略流量，`cgroup_skb` 观测本机服务。权限见第 5 节 | 按观测点、方向、终端 IP、可确认的策略标记或 cgroup 计量。报告 Map 使用率、淘汰、缺口和覆盖状态。使用事件通道时另报 `kernel_ring_drops`。 |
+
+**按需磁盘快照**。双方在 Hello 中协商 `supports_disk`，Agent 仅在本机 `policy.allow_disk_query` 允许时响应当前连接上的请求。直接读取 sysfs 块设备关系、主机挂载表及 Btrfs 成员和 qgroup 信息，通过校验挂载身份后的文件描述符读取容量。主机挂载表不可读时改用 Agent 视图并标记覆盖不完整。一个文件系统只报告一份容量，已挂载的 Btrfs 子卷按文件系统和子卷 ID 区分。查询有并发、时限及响应大小限制，结果不进入遥测、补传或持久化流程。
 
 **CPU 与软中断**。普通模式只解析 `/proc/stat` 的整机 CPU 行，遍历 `/proc/softirqs` 的 `NET_RX` 和 `NET_TX` 行时只计算整机汇总，不分配逐核样本或保留逐核基线。明细租约开始时才建立逐核基线，结束时清除基线。CPU 新增、移除或计数回退时，仅连续且有效的计数区间参与对应核心速率计算。SoftIRQ 时间占比依据 CPU 时间差，`NET_RX` / `NET_TX` 报告次数每秒。
 
@@ -478,6 +481,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 
 | 场景 | 操作与通过条件 |
 | :--- | :--- |
+| 磁盘与分区 | 对照真实设备和挂载表验证未挂载分区、绑定挂载、共享容量、子卷配额及降级。核对本地关闭、旧节点、跨节点拒绝、断线和切页停止查询 |
 | DHCP 租约 | 隔离网络中让客户端通过 dnsmasq 获取 IPv4 地址，核对文件、Hub API 和 Web 显示。验证未授权、文件缺失、空结果、过期与无限租期、超限、断线、旧节点及切页停止查询 |
 | 系统服务 | 在隔离节点核验默认监控、动态发现、通配符排除、授权启停、拒绝越权、翻页、实时跟随、断线释放和日志正文不落盘。旧版本继续监控 |
 | 弱机低频 | 发布构建，仅 `sys` 和基础 `net_if`，分别以 15 秒、60 秒联网采集。预热后各观察 30 分钟。记录 RSS 中位数和峰值，目标为 10 MB 量级。进程 CPU 时间增量除以墙钟时间，按单逻辑核心计，平均低于 0.5%。确认采集期间不派生外部命令 |

@@ -43,6 +43,9 @@ async function run() {
     const demands = () => page.evaluate(() =>
       window.__PILOTD_APP__.getSubscription().requests.map((r) => r.module_id));
     await resize(1920);
+    for (const path of ["/nodes/test.example/missing.js", "/assets/missing.js", "/api/missing"]) {
+      assert.equal((await page.request.get(process.argv[2] + path)).status(), 404);
+    }
     await page.goto(process.argv[2] + "/nodes/dev-local/memory");
     await page.getByPlaceholder("输入访问密码").fill("1");
     await button("登录").click();

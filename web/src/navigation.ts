@@ -54,7 +54,12 @@ export type Route =
   | { page: "detail"; nodeId: string; section: DetailSubTab };
 
 export function routePath(route: Route): string {
-  if (route.page === "detail") return `/nodes/${encodeURIComponent(route.nodeId)}/${route.section}`;
+  if (route.page === "detail") {
+    // Browsers collapse dot segments, even percent-encoded ones. A literal @ in an ID encodes as %40.
+    const id = route.nodeId;
+    const segment = id === "." || id === ".." ? `@${id}` : encodeURIComponent(id);
+    return `/nodes/${segment}/${route.section}`;
+  }
   return route.page === "overview" ? "/" : `/${route.page}`;
 }
 
@@ -69,7 +74,9 @@ export function readRoute(): Route {
       const item = group.items.find(({ id }) => id === match[2]);
       if (!item) continue;
       try {
-        return { page: "detail", nodeId: decodeURIComponent(match[1]), section: item.id };
+        const segment = match[1];
+        const nodeId = segment === "@." || segment === "@.." ? segment.slice(1) : decodeURIComponent(segment);
+        return { page: "detail", nodeId, section: item.id };
       } catch {
         // An incomplete percent escape in a pasted URL is not a node ID.
         break;

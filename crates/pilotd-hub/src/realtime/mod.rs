@@ -33,6 +33,8 @@ pub struct SeriesKey {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RealtimePoint {
+    #[serde(skip)]
+    pub interval_ms: u32,
     pub collected_at_ms: i64,
     pub value: Option<f64>,
     pub delta: Option<u64>,
@@ -889,6 +891,10 @@ fn sample_to_point(sample: &MetricSample, commit_id: u64, provisional: bool) -> 
     }
 
     RealtimePoint {
+        interval_ms: sample
+            .covered_duration_ms
+            .unwrap_or_default()
+            .min(u32::MAX as u64) as u32,
         collected_at_ms: sample.collected_at_ms,
         value,
         delta,

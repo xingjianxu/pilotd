@@ -58,6 +58,7 @@ import {
   type OverviewState,
 } from "../stores/overviewStore";
 import { DhcpLeases } from "./DhcpLeases";
+import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";
 import { SystemLogs } from "../components/SystemdJournal";
 import { SystemdServices } from "./SystemdServices";
@@ -65,7 +66,7 @@ import { SystemdServices } from "./SystemdServices";
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks";
+export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -109,6 +110,8 @@ type Props = {
   wsState: WsConnectionState;
   followJournal: FollowJournal;
   subTab: DetailSubTab;
+  memoryLive: boolean;
+  onMemoryLiveChange: (live: boolean) => void;
   onBack: () => void;
   onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
@@ -187,6 +190,8 @@ export function NodeDetailPage({
   wsState,
   followJournal,
   subTab,
+  memoryLive,
+  onMemoryLiveChange,
   onBack,
   onSelectNode,
   onHistoryModeChange,
@@ -295,35 +300,44 @@ export function NodeDetailPage({
 
   const activeCpu = availableCpus.includes(selectedCpu) ? selectedCpu : (availableCpus[0] ?? "total");
   const cpuRequest = cpuDetailsLive ? (activeCpu === "total" ? "cores" : activeCpu) : "total";
-  const aggregateRefresh = cpuDetailsLive ? 0 : overview.deltaCount + overview.snapshotCount;
+  const fetchMemory = subTab === "memory" && memoryLive && !pageHidden;
+  const [memoryError, setMemoryError] = useState(false);
+  const aggregateRefresh = cpuDetailsLive || fetchMemory ? 0 : overview.deltaCount + overview.snapshotCount;
 
   useEffect(() => {
     if (!cpuDetailsLive) setDetailSeries((series) => series?.cpu === "total" ? series : null);
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (historyMode) return;
+    if (historyMode && !fetchMemory) return;
+    const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
     const load = async () => {
       try {
         const res = await fetchNodeDetailSeries(nodeId, {
           cpu: cpuRequest,
+          memory: fetchMemory,
+          signal: controller.signal,
           iface: activeIface || undefined,
         });
-        if (alive) setDetailSeries(res);
+        if (alive) {
+          setDetailSeries(res);
+          setMemoryError(false);
+        }
       } catch {
-        // Keep the last valid data while the next update is pending.
+        if (alive && fetchMemory) setMemoryError(true);
       } finally {
-        if (alive && cpuDetailsLive) refresh = window.setTimeout(load, 1000);
+        if (alive && (cpuDetailsLive || fetchMemory)) refresh = window.setTimeout(load, 1000);
       }
     };
     void load();
     return () => {
       alive = false;
+      controller.abort();
       window.clearTimeout(refresh);
     };
-  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive]);
+  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory]);
 
   useEffect(() => {
     if (subTab !== "clients" || clientsHistoryMode) return;
@@ -1792,6 +1806,13 @@ export function NodeDetailPage({
             </Button>
             <Button
               size="small"
+              aria-pressed={subTab === "memory"}
+              onClick={() => onSubTabChange("memory")}
+            >
+              内存
+            </Button>
+            <Button
+              size="small"
               aria-pressed={subTab === "flows"}
               onClick={() => onSubTabChange("flows")}
             >
@@ -1973,6 +1994,18 @@ export function NodeDetailPage({
             columns={moduleColumns}
             dataSource={node?.modules ?? []}
             scroll={{ x: 860 }}
+          />
+        ) : subTab === "memory" ? (
+          <MemoryPanel
+            key={nodeId}
+            nodeId={nodeId}
+            online={node?.online === true}
+            theme={theme}
+            hidden={pageHidden}
+            live={memoryLive}
+            onLiveChange={onMemoryLiveChange}
+            realtime={detailSeries?.node_id === nodeId ? detailSeries.memory : undefined}
+            failed={memoryError}
           />
         ) : subTab === "flows" ? (
           <div style={{ display: "grid", gap: 10 }}>

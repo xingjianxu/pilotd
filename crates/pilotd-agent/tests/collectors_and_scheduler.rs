@@ -192,9 +192,10 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
             mem: MemInfo {
                 total_bytes: 8_000_000_000,
                 available_bytes: 2_000_000_000,
-                free_bytes: 1_000_000_000,
-                swap_total_bytes: 1_000_000_000,
-                swap_free_bytes: 750_000_000,
+                free_bytes: Some(1_000_000_000),
+                swap_total_bytes: Some(1_000_000_000),
+                swap_free_bytes: Some(750_000_000),
+                ..MemInfo::default()
             },
             load: LoadAvg {
                 load1: 0.75,
@@ -299,6 +300,20 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
         _ => panic!("expected rate"),
     }
 
+    let layer = |name| {
+        find_sample(
+            &out2.samples,
+            pilotd_proto::memory::BREAKDOWN,
+            Some(("layer", name)),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        layer("apps").value,
+        Some(Value::GaugeValue(7_000_000_000.0))
+    );
+    assert_eq!(layer("slab").quality, DataQuality::NoData as i32);
+    assert_eq!(layer("slab").value, None);
     let mem_used_pct = find_sample(&out2.samples, metrics::SYS_MEM_USED_PCT, None).unwrap();
     match mem_used_pct.value {
         Some(Value::GaugeValue(v)) => assert!((v - 75.0).abs() < 1e-6),
@@ -363,9 +378,10 @@ fn net_if_collector_handles_known_traffic_real_zero_counter_reset_and_device_rep
             mem: MemInfo {
                 total_bytes: 1,
                 available_bytes: 1,
-                free_bytes: 1,
-                swap_total_bytes: 0,
-                swap_free_bytes: 0,
+                free_bytes: Some(1),
+                swap_total_bytes: Some(0),
+                swap_free_bytes: Some(0),
+                ..MemInfo::default()
             },
             load: LoadAvg {
                 load1: 0.0,
@@ -543,9 +559,10 @@ fn real_netlink_observes_loopback_udp_traffic() {
             mem: MemInfo {
                 total_bytes: 1,
                 available_bytes: 1,
-                free_bytes: 1,
-                swap_total_bytes: 0,
-                swap_free_bytes: 0,
+                free_bytes: Some(1),
+                swap_total_bytes: Some(0),
+                swap_free_bytes: Some(0),
+                ..MemInfo::default()
             },
             load: LoadAvg {
                 load1: 0.0,
@@ -713,9 +730,10 @@ async fn scheduler_degrades_independently_clamps_intervals_and_defaults_to_sys_n
             mem: MemInfo {
                 total_bytes: 1024 * 1024,
                 available_bytes: 512 * 1024,
-                free_bytes: 256 * 1024,
-                swap_total_bytes: 0,
-                swap_free_bytes: 0,
+                free_bytes: Some(256 * 1024),
+                swap_total_bytes: Some(0),
+                swap_free_bytes: Some(0),
+                ..MemInfo::default()
             },
             load: LoadAvg {
                 load1: 0.1,

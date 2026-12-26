@@ -626,6 +626,55 @@ pub fn build_node_view(
     (overview, series)
 }
 
+/// All memory gauges share a sampling instant. Key columns by the total
+/// samples so a missing or evicted layer never shifts subsequent values.
+pub(crate) fn memory_series(node: &str, realtime: &RealtimeStore) -> super::dto::MemorySeriesDto {
+    use pilotd_proto::memory;
+    let total = realtime.series_points(node, "sys.mem.total_bytes", "{}");
+    let timestamps_ms: Vec<_> = total.iter().map(|p| p.collected_at_ms).collect();
+    let mut values = BTreeMap::new();
+    let mut provisional = vec![false; total.len()];
+    let mut add = |key: &str, points: &[RealtimePoint]| {
+        let mut column = vec![None; timestamps_ms.len()];
+        for point in points {
+            // A single collection can span several independently staged batches.
+            if let Ok(i) = timestamps_ms.binary_search(&point.collected_at_ms) {
+                provisional[i] |= point.provisional;
+                if point.quality == DataQuality::Ok as i32 {
+                    column[i] = point.value;
+                }
+            }
+        }
+        values.insert(key.to_owned(), column);
+    };
+    add("sys.mem.total_bytes", &total);
+    for id in [
+        "sys.mem.used_bytes",
+        "sys.mem.available_bytes",
+        "sys.swap.total_bytes",
+        "sys.swap.used_bytes",
+        memory::COMMITTED,
+        memory::MAPPED,
+        memory::ACTIVE,
+        memory::INACTIVE,
+    ] {
+        add(id, &realtime.series_points(node, id, "{}"));
+    }
+    for layer in memory::LAYERS {
+        let labels = serde_json::json!({"layer":layer}).to_string();
+        add(
+            layer,
+            &realtime.series_points(node, memory::BREAKDOWN, &labels),
+        );
+    }
+    super::dto::MemorySeriesDto {
+        timestamps_ms,
+        intervals_ms: total.iter().map(|p| p.interval_ms).collect(),
+        provisional,
+        values,
+    }
+}
+
 pub fn build_node_detail_series(
     node_id: &str,
     iface_req: Option<&str>,
@@ -668,6 +717,7 @@ pub fn build_node_detail_series(
     };
 
     NodeDetailSeriesDto {
+        memory: None,
         node_id: node_id.to_string(),
         cpu: "total".to_owned(),
         iface,
@@ -1172,5 +1222,46 @@ pub fn build_node_domains_dto(
         estimated: any_estimated,
         domains,
         coverage_by_obs,
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use pilotd_proto::v1::{metric_sample::Value, Label, MetricSample};
+
+    #[test]
+    fn aligns_layers_by_node_and_time_even_across_batches_and_rollback() {
+        let rt = RealtimeStore::default();
+        let total = |ts| MetricSample {
+            collected_at_ms: ts,
+            covered_duration_ms: Some(15000),
+            metric_id: "sys.mem.total_bytes".into(),
+            quality: DataQuality::Ok as i32,
+            value: Some(Value::GaugeValue(1024.0)),
+            ..Default::default()
+        };
+        rt.stage_samples("node", &[total(30_000), total(15_000)], 1, 30_000);
+        rt.mark_committed(&[1], &["node".into()]);
+        let layer = |ts| MetricSample {
+            metric_id: pilotd_proto::memory::BREAKDOWN.into(),
+            labels: vec![Label {
+                key: "layer".into(),
+                value: "free".into(),
+            }],
+            value: Some(Value::GaugeValue(0.0)),
+            ..total(ts)
+        };
+        rt.stage_samples("other", &[layer(15_000)], 2, 30_000);
+        rt.stage_samples("node", &[layer(30_000)], 3, 30_000);
+        let data = memory_series("node", &rt);
+        assert_eq!(data.timestamps_ms, [15_000, 30_000]);
+        assert_eq!(data.intervals_ms, [15000, 15000]);
+        assert_eq!(data.provisional, [false, true]);
+        assert_eq!(data.values["free"], [None, Some(0.0)]);
+        rt.rollback_staged(&[3], &["node".into()], "test");
+        assert_eq!(memory_series("node", &rt).values["free"], [None, None]);
+        let dto = build_node_detail_series("node", None, &rt);
+        assert!(serde_json::to_value(dto).unwrap().get("memory").is_none());
     }
 }

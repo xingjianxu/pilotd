@@ -166,6 +166,7 @@ export async function fetchNodeHistory(
     startMs: number;
     endMs: number;
     maxPoints?: number;
+    signal?: AbortSignal;
     labelsJson?: string;
   },
 ): Promise<HistoryQueryResponseDto> {
@@ -180,7 +181,7 @@ export async function fetchNodeHistory(
   }
   return requestJson<HistoryQueryResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/history?${sp.toString()}`,
-    { method: "GET" },
+    { method: "GET", signal: params.signal },
   );
 }
 
@@ -305,15 +306,16 @@ export async function fetchNodeConntrack(nodeId: string): Promise<ConntrackSumma
 
 export async function fetchNodeDetailSeries(
   nodeId: string,
-  params?: { cpu?: string; iface?: string },
+  params?: { cpu?: string; iface?: string; memory?: boolean; signal?: AbortSignal },
 ): Promise<NodeDetailSeriesDto> {
   const sp = new URLSearchParams();
+  if (params?.memory) sp.set("memory", "true");
   if (params?.cpu) sp.set("cpu", params.cpu);
   if (params?.iface) sp.set("iface", params.iface);
   const qs = sp.toString();
   return requestJson<NodeDetailSeriesDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/series${qs ? `?${qs}` : ""}`,
-    { method: "GET" },
+    { method: "GET", signal: params?.signal },
   );
 }
 

@@ -27,6 +27,7 @@ export type { LanClientHourlyRankDto } from "./LanClientHourlyRankDto";
 export type { LanClientPolicyRankDto } from "./LanClientPolicyRankDto";
 export type { LanClientRankDto } from "./LanClientRankDto";
 export type { LoginRequestDto } from "./LoginRequestDto";
+export type { MemorySeriesDto } from "./MemorySeriesDto";
 export type { MetricDatumDto } from "./MetricDatumDto";
 export type { ModuleCapabilityDto } from "./ModuleCapabilityDto";
 export type { ModuleConfigDto } from "./ModuleConfigDto";

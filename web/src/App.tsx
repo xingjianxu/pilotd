@@ -46,6 +46,7 @@ export default function App() {
   const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
   const [detailHistoryMode, setDetailHistoryMode] = useState(false);
   const [detailCpuMode, setDetailCpuMode] = useState<"total" | "cores">("total");
+  const [memoryLive, setMemoryLive] = useState(false);
   const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>("metrics");
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
@@ -168,6 +169,15 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
+      if (detailHistoryMode && detailSubTab === "memory" && memoryLive) {
+        return {
+          type: "subscribe",
+          node_ids: [detailNodeId],
+          modules: ["sys"],
+          requests: [{ node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: false }],
+          view: "detail",
+        };
+      }
       if (detailHistoryMode) {
         return {
           type: "subscribe",
@@ -236,6 +246,7 @@ export default function App() {
     detailHistoryMode,
     detailNodeId,
     detailSubTab,
+    memoryLive,
     domainAttrEnabled,
     domainsHistoryMode,
     flowPaused,
@@ -306,6 +317,7 @@ export default function App() {
     setDetailHistoryMode(false);
     setDetailCpuMode("total");
     setDetailSubTab("metrics");
+    setMemoryLive(false);
     setFlowPaused(false);
     setActiveTab("detail");
   }, []);
@@ -435,6 +447,8 @@ export default function App() {
             wsState={wsState}
             followJournal={followJournal}
             subTab={detailSubTab}
+            memoryLive={memoryLive}
+            onMemoryLiveChange={setMemoryLive}
             onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
@@ -443,6 +457,7 @@ export default function App() {
             onDomainsHistoryModeChange={setDomainsHistoryMode}
             onSubTabChange={(t) => {
               setDetailSubTab(t);
+              if (t !== "memory") setMemoryLive(false);
               if (t !== "flows") {
                 setFlowPaused(false);
               }

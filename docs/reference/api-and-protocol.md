@@ -69,7 +69,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/systemd/logs` | 会话 | 必填 `unit`，可选 `cursor`，返回 `entries` 和 `has_more`，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |
 | `GET /api/v1/nodes/{node_id}/history` | 会话 | 参数：`metric_ids`（逗号分隔，最多 `16` 个）、`labels_json`、`start_ms`、`end_ms`（跨度上限 `366` 天）、`max_points`（默认 `300`，上限 `2000`） |
-| `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线。默认 `cpu=total`。有有效逐核订阅时，`cpu=cores` 取首个可用核心，`cpu=cpu0` 等选择相应核心。可用 `iface` 选择接口 |
+| `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线。默认 `cpu=total`。有有效逐核订阅时，`cpu=cores` 取首个可用核心，`cpu=cpu0` 等选择相应核心。可用 `iface` 选择接口。传 `memory=true` 附带[内存序列](#内存序列) |
 | `GET /api/v1/nodes/{node_id}/topology` | 会话 | 接口、路由、邻居与 WireGuard Peer 快照 |
 | `GET /api/v1/nodes/{node_id}/probes` | 会话 | 主动探测目标汇总（RTT、抖动、`loss_ppm`、DNS 耗时） |
 | `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 低频 Conntrack 容量、使用率与每 CPU 异常统计 |
@@ -83,6 +83,22 @@ service PilotdService {
 | `POST /api/v1/tokens/{token_id}/rotate` | 会话 + CSRF | 轮换 Token 并支持短期宽限期共存 |
 | `POST /api/v1/tokens/{token_id}/revoke` | 会话 + CSRF | 吊销 Token 并关闭关联的存量 gRPC 流 |
 | `DELETE /api/v1/tokens/{token_id}` | 会话 + CSRF | 同 `revoke` 吊销语义 |
+
+### 内存序列
+
+`sys` 读取一次 `/proc/meminfo`，以字节上报 Gauge。历史接口查询 `metric_ids=sys.mem.breakdown_bytes`，通过 `labels_json` 中的 `layer` 区分各层。参考 [Munin memory](https://gallery.munin-monitoring.org/plugins/munin/memory/) 和 [Linux 内核字段说明](https://docs.kernel.org/filesystems/proc.html)。
+
+| `layer` | 计算口径 |
+| --- | --- |
+| `apps` | `MemTotal` 减去以下已知物理分层的合计 |
+| `page_tables`、`per_cpu`、`swap_cache` | `PageTables`、`Percpu`、`SwapCached` |
+| `slab`、`shmem` | `Slab`、`Shmem` |
+| `cached` | `Cached - Shmem`，避免重复计入共享内存 |
+| `buffers`、`free` | `Buffers`、`MemFree` |
+
+另有无标签的 `sys.mem.committed_bytes`、`sys.mem.mapped_bytes`、`sys.mem.active_bytes`、`sys.mem.inactive_bytes`，对应 `Committed_AS`、`Mapped`、`Active`、`Inactive`。沿用 `sys.mem.total_bytes`、`sys.mem.available_bytes`、`sys.mem.used_bytes`、`sys.swap.total_bytes` 和 `sys.swap.used_bytes`。缺少可选字段时该层无数据，未分类容量留在 `apps`。缺少空闲值或分层计算下溢时整个物理栈无数据。Swap 用量为 `SwapTotal - SwapFree`，独立于物理栈。
+
+实时 `/series?memory=true` 的 `memory` 字段以总量采样的 `timestamps_ms` 为时间轴，`intervals_ms` 为采样周期，`provisional` 表示该时刻存在尚未确认的样本。`values` 按层名或无标签指标的完整 ID 返回等长数组，缺失值为 `null`。省略参数时响应不含 `memory`。
 
 ### 系统日志
 

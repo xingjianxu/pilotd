@@ -24,6 +24,26 @@ pub fn is_per_core_cpu_metric(metric_id: &str, cpu: &str) -> bool {
             .is_some_and(|index| index.parse::<u32>().is_ok())
 }
 
+/// Fixed-label, byte-valued gauges, in physical stack order.
+pub mod memory {
+    pub const BREAKDOWN: &str = "sys.mem.breakdown_bytes";
+    pub const LAYERS: [&str; 9] = [
+        "apps",
+        "page_tables",
+        "per_cpu",
+        "swap_cache",
+        "slab",
+        "shmem",
+        "cached",
+        "buffers",
+        "free",
+    ];
+    pub const COMMITTED: &str = "sys.mem.committed_bytes";
+    pub const MAPPED: &str = "sys.mem.mapped_bytes";
+    pub const ACTIVE: &str = "sys.mem.active_bytes";
+    pub const INACTIVE: &str = "sys.mem.inactive_bytes";
+}
+
 pub const META_NODE_ID: &str = "x-node-id";
 pub const META_CONN_ID: &str = "x-conn-id";
 pub const META_AUTHORIZATION: &str = "authorization";

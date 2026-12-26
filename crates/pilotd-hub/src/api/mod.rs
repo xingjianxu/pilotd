@@ -108,6 +108,8 @@ struct NodeHistoryQuery {
 
 #[derive(Deserialize)]
 struct NodeDetailSeriesQuery {
+    #[serde(default)]
+    memory: bool,
     cpu: Option<String>,
     iface: Option<String>,
 }
@@ -1205,6 +1207,9 @@ async fn get_node_detail_series(
         return resp;
     }
     let mut dto = build_node_detail_series(&node_id, query.iface.as_deref(), &state.realtime);
+    if query.memory {
+        dto.memory = Some(overview::memory_series(&node_id, &state.realtime));
+    }
     let cpu_req = query.cpu.as_deref().map(str::trim);
     let requested = cpu_req
         .and_then(|cpu| cpu.strip_prefix("cpu"))

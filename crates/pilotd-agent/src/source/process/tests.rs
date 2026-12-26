@@ -257,11 +257,9 @@ fn recognizes_the_running_agent_process_on_live_procfs() {
         .unwrap();
     let snapshot: Value = serde_json::from_slice(&snapshot).unwrap();
     assert_eq!(snapshot["io_available"], false);
-    assert!(
-        snapshot["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| { row["read_bps"].is_null() && row["write_bps"].is_null() })
-    );
+    assert!(snapshot["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| { row["read_bps"].is_null() && row["write_bps"].is_null() }));
 }

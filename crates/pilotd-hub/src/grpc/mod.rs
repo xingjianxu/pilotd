@@ -7,8 +7,9 @@ use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer};
 use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
-    DhcpRequest, DhcpResponse, ErrorCode, ErrorNotice, FlowSnapshot, FlowStreamAck, HelloAck,
-    HubControl, MetricAck, ModuleConfig, SystemdRequest, SystemdResponse, TelemetryFrame,
+    DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
+    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, SystemdRequest, SystemdResponse,
+    TelemetryFrame,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -26,10 +27,10 @@ use tonic::{Request, Response, Status, Streaming};
 use tracing::info;
 
 use crate::auth::{CancelReason, StreamCancel, StreamRegistry, TokenStore, VerifiedToken};
-use crate::dhcp::DhcpError;
 use crate::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
 use crate::node::NodeRegistry;
 use crate::realtime::{LeaseConfig, LeaseManager, RealtimeStore};
+use crate::snapshot::{QueryError, Snapshot, SnapshotBroker};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -218,10 +219,65 @@ impl PilotdGrpcService {
         }
     }
 
+    #[allow(clippy::result_large_err)]
+    fn open_snapshot<S: Snapshot>(
+        &self,
+        request: Request<Streaming<S>>,
+        broker: &SnapshotBroker<S>,
+        negotiated: fn(&NodeRegistry, &str, &str) -> bool,
+    ) -> Result<Response<SnapshotStream<S::Request>>, Status> {
+        let token = authenticate_rpc(&self.tokens, request.metadata())?;
+        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
+        if binding.node_id != token.node_id {
+            return Err(Status::unauthenticated("x-node-id mismatch"));
+        }
+        let streams = self.tokens.streams().clone();
+        let cancel = streams
+            .attach_data_stream(&token.token_id, &token.node_id, &binding.conn_id)
+            .ok_or_else(|| {
+                Status::unauthenticated("x-conn-id is not active for authenticated node/token")
+            })?;
+        let guard = DataStreamGuard {
+            streams,
+            token_id: token.token_id,
+            conn_id: binding.conn_id,
+            cancel,
+        };
+        if guard.cancel.is_cancelled() || !self.tokens.is_token_active(&guard.token_id) {
+            return Err(data_cancel_status(&guard.cancel));
+        }
+        if !negotiated(&self.nodes, &token.node_id, &guard.conn_id) {
+            return Err(Status::failed_precondition(
+                "snapshot capability was not negotiated",
+            ));
+        }
+        let (mut stream, outgoing) = broker
+            .attach(guard.conn_id.clone(), guard.cancel.clone())
+            .map_err(|error| match error {
+                QueryError::Busy => Status::already_exists("snapshot stream already connected"),
+                _ => Status::internal("could not open snapshot stream"),
+            })?;
+        let inbound = request.into_inner();
+        tokio::spawn(async move {
+            let guard = guard;
+            let status = tokio::select! {
+                biased;
+                _ = guard.cancel.cancelled() => Some(data_cancel_status(&guard.cancel)),
+                status = stream.run(inbound) => status,
+            };
+            if let Some(status) = status {
+                stream.close_with_status(status);
+            }
+        });
+        Ok(Response::new(Box::pin(outgoing)))
+    }
+
     pub fn into_server(self) -> PilotdServiceServer<Self> {
         PilotdServiceServer::new(self)
     }
 }
+
+type SnapshotStream<R> = Pin<Box<dyn tokio_stream::Stream<Item = Result<R, Status>> + Send>>;
 
 #[tonic::async_trait]
 impl PilotdService for PilotdGrpcService {
@@ -230,8 +286,8 @@ impl PilotdService for PilotdGrpcService {
     type TelemetryStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<MetricAck, Status>> + Send>>;
 
-    type DhcpStreamStream =
-        Pin<Box<dyn tokio_stream::Stream<Item = Result<DhcpRequest, Status>> + Send>>;
+    type DiskStreamStream = SnapshotStream<DiskRequest>;
+    type DhcpStreamStream = SnapshotStream<DhcpRequest>;
     type SystemdStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<SystemdRequest, Status>> + Send>>;
 
@@ -397,6 +453,7 @@ impl PilotdService for PilotdGrpcService {
                                 resync_required,
                                 supports_systemd: hello.supports_systemd,
                                 supports_dhcp: hello.supports_dhcp,
+                                supports_disk: hello.supports_disk,
                             })),
                         };
                         if tx.send(Ok(ack)).await.is_err() {
@@ -755,52 +812,14 @@ impl PilotdService for PilotdGrpcService {
         &self,
         request: Request<Streaming<DhcpResponse>>,
     ) -> Result<Response<Self::DhcpStreamStream>, Status> {
-        let token = authenticate_rpc(&self.tokens, request.metadata())?;
-        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
-        if binding.node_id != token.node_id {
-            return Err(Status::unauthenticated("x-node-id mismatch"));
-        }
-        let streams = self.tokens.streams().clone();
-        let cancel = streams
-            .attach_data_stream(&token.token_id, &token.node_id, &binding.conn_id)
-            .ok_or_else(|| {
-                Status::unauthenticated("x-conn-id is not active for authenticated node/token")
-            })?;
-        let guard = DataStreamGuard {
-            streams,
-            token_id: token.token_id,
-            conn_id: binding.conn_id,
-            cancel,
-        };
-        if guard.cancel.is_cancelled() || !self.tokens.is_token_active(&guard.token_id) {
-            return Err(data_cancel_status(&guard.cancel));
-        }
-        if !self.nodes.supports_dhcp_on(&token.node_id, &guard.conn_id) {
-            return Err(Status::failed_precondition(
-                "DHCP capability was not negotiated",
-            ));
-        }
-        let (mut stream, outgoing) = self
-            .nodes
-            .dhcp
-            .attach(guard.conn_id.clone(), guard.cancel.clone())
-            .map_err(|error| match error {
-                DhcpError::Busy => Status::already_exists("DHCP stream already connected"),
-                _ => Status::internal("could not open DHCP stream"),
-            })?;
-        let inbound = request.into_inner();
-        tokio::spawn(async move {
-            let guard = guard;
-            let status = tokio::select! {
-                biased;
-                _ = guard.cancel.cancelled() => Some(data_cancel_status(&guard.cancel)),
-                status = stream.run(inbound) => status,
-            };
-            if let Some(status) = status {
-                stream.close_with_status(status);
-            }
-        });
-        Ok(Response::new(Box::pin(outgoing)))
+        self.open_snapshot(request, &self.nodes.dhcp, NodeRegistry::supports_dhcp_on)
+    }
+
+    async fn disk_stream(
+        &self,
+        request: Request<Streaming<DiskResponse>>,
+    ) -> Result<Response<Self::DiskStreamStream>, Status> {
+        self.open_snapshot(request, &self.nodes.disk, NodeRegistry::supports_disk_on)
     }
 
     async fn systemd_stream(

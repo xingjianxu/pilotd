@@ -20,6 +20,10 @@
 - **本机 UDS**：`/run/pilotd/hub.sock` 置于 `2750 pilotd-hub:pilotd-ipc` 目录并以 `0660` 创建，隔离跨用户访问且仍对每条 RPC 校验节点 ID、Token 与 `x-conn-id`。
 - **日志脱敏**：服务日志不记录密码、会话 Cookie、`csrf_token`、Token 明文或私钥内容。
 
+## 磁盘与分区
+
+默认允许所有登录用户查看设备名、型号、挂载路径、Btrfs 子卷路径及空间统计，包括升级前未配置此项的节点。路径可能透露主机目录命名，需要限制时在 Agent 的 `[policy]` 下设置 `allow_disk_query = false` 并重启。Hub 只能发送请求 ID。Agent 不接受外部路径，不遍历目录内容，不挂载设备或修改配额，无需新增 Linux 权限。快照不写入历史库、应用日志或浏览器持久存储。
+
 ## DHCP 租约
 
 本机开启 `allow_dhcp_query` 后，所有已登录用户都能查看租约中的 IP、MAC、主机名和客户端 ID。仅在可信管理网络启用，为 Agent 提供受信任租约文件的只读权限。Hub 无法选择文件路径或写入租约。查询结果不进入日志、历史库或浏览器持久存储。原有 `allow_dhcp_leases` 只控制终端流量关联。

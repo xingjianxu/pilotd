@@ -1,12 +1,12 @@
 pub mod api;
 pub mod auth;
 pub mod config;
-mod dhcp;
 pub mod grpc;
 pub mod ingest;
 pub mod node;
 pub mod realtime;
 pub mod server;
+mod snapshot;
 pub mod storage;
 mod systemd;
 pub mod version;

@@ -8,6 +8,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
@@ -185,6 +186,7 @@ message HelloReq {
   string arch = 14;
   bool supports_systemd = 15;
   bool supports_dhcp = 16;
+  bool supports_disk = 17;
 }
 
 message HelloAck {
@@ -197,6 +199,7 @@ message HelloAck {
   bool resync_required = 7;
   bool supports_systemd = 8;
   bool supports_dhcp = 9;
+  bool supports_disk = 10;
 }
 
 message ErrorNotice {
@@ -537,6 +540,49 @@ message JournalEntry {
 }
 
 // On-demand IPv4 lease snapshot. No paths, configuration or actions on the wire.
+message DiskRequest {
+  uint64 request_id = 1;
+}
+
+message DiskDevice {
+  string name = 1;
+  string kind = 2;
+  string model = 3;
+  repeated string parents = 4;
+  uint64 size_bytes = 5;
+}
+
+message DiskFilesystem {
+  string id = 1;
+  string fs_type = 2;
+  repeated string devices = 3;
+  repeated string mount_points = 4;
+  optional uint64 total_bytes = 5;
+  optional uint64 used_bytes = 6;
+  optional uint64 available_bytes = 7;
+}
+
+message DiskSubvolume {
+  string filesystem_id = 1;
+  uint64 subvol_id = 2;
+  string path = 3;
+  repeated string mount_points = 4;
+  string quota_status = 5;
+  optional uint64 referenced_bytes = 6;
+  optional uint64 exclusive_bytes = 7;
+}
+
+message DiskResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  int64 collected_at_secs = 3;
+  repeated DiskDevice devices = 4;
+  repeated DiskFilesystem filesystems = 5;
+  repeated DiskSubvolume subvolumes = 6;
+  bool truncated = 7;
+  bool partial = 8;
+}
+
 message DhcpRequest {
   uint64 request_id = 1;
 }

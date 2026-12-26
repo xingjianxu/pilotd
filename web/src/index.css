@@ -235,3 +235,41 @@ body {
 .mt-table-placeholder > .mt-table-cell > .mt-table-expanded-row-fixed {
   padding: var(--mt-table-cell-padding);
 }
+
+.disk-stack,
+.disk-table-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.disk-stack {
+  gap: 16px;
+}
+
+.disk-table-section {
+  gap: 6px;
+}
+
+.disk-search {
+  width: 320px;
+  max-width: 100%;
+}
+
+.disk-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.disk-paths {
+  display: grid;
+  gap: 2px;
+}
+
+.disk-code,
+.disk-paths code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12px;
+}

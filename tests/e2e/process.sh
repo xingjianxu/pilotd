@@ -5,6 +5,10 @@ if [[ "${PILOTD_TEST_PROCESS:-}" != 1 ]]; then
   echo "SKIP process E2E (set PILOTD_TEST_PROCESS=1 with user namespaces available)"
   exit 0
 fi
+if [[ "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 && "$EUID" == 0 ]]; then
+  echo "Process operation E2E requires a non-root test user" >&2
+  exit 1
+fi
 source "$(dirname "$0")/../../scripts/lib/env.sh"
 cd "$PILOTD_REPO_ROOT"
 bin="${PILOTD_TEST_BIN_DIR:-$CARGO_TARGET_DIR/debug}"
@@ -78,6 +82,7 @@ target_scope() {
 suffix="${root: -6}"
 parent_name="pd-a-$suffix"
 worker_name="pd-b-$suffix"
+spare_name="pd-c-$suffix"
 secret="pilotd-fixture-argument-$suffix"
 start_agent() {
   rm -f "$root/fixture.json" "$root/worker.stop"
@@ -169,11 +174,22 @@ touch "$root/worker.stop"
 wait_for --arg name "$worker_name" '.sampled_at_ms > 0 and all(.rows[]; .name != $name)'
 stop_agent
 wait_for '.error == "offline"'
-if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 ]]; then
-  printf 'allow_io_table = true\nallow_memory_inspect = true\nallow_fd_summary = true\n' >>"$root/etc/agent.toml"
+if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 || "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 ]]; then
+  if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 ]]; then
+    printf 'allow_io_table = true\nallow_memory_inspect = true\nallow_fd_summary = true\n' >>"$root/etc/agent.toml"
+  fi
+  if [[ "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 ]]; then
+    printf 'allow_actions = true\nallowed_target_uids = [%s]\nallowed_signals = ["TERM","KILL","STOP","CONT"]\n' \
+      "$EUID" >>"$root/etc/agent.toml"
+  fi
   start_agent "$root/bin/pilotd-agent"
   wait_for --arg name "$worker_name" 'any(.rows[]?; .name == $name)'
-  source tests/e2e/process/details.sh
+  if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 ]]; then
+    source tests/e2e/process/details.sh
+  fi
+  if [[ "${PILOTD_TEST_PROCESS_ACTIONS:-}" == 1 ]]; then
+    source tests/e2e/process/actions.sh
+  fi
   stop_agent
   wait_for '.error == "offline"'
 fi
@@ -187,7 +203,7 @@ else
 fi
 
 # Check live SQLite files, Agent state files, logs and the metric series dictionary.
-python3 - "$root" "$parent_name" "$worker_name" "$secret" <<'PY'
+python3 - "$root" "$parent_name" "$worker_name" "$spare_name" "$secret" <<'PY'
 from pathlib import Path
 import json
 import sqlite3

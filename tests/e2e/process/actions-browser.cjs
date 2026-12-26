@@ -1,0 +1,30 @@
+const assert = require("node:assert/strict");
+const { responseFor, runBrowser } = require("./browser.cjs");
+
+const [, , url, processName, pid] = process.argv;
+runBrowser(url, async (page, { click }) => {
+  await responseFor(page, "list", () => click("进程管理"));
+  const management = page.getByRole("region", { name: "节点进程管理", exact: true });
+  const target = management.getByRole("button", { name: processName, exact: true });
+  await target.click();
+  const panel = page.getByRole("region", { name: "进程操作", exact: true });
+  const prepare = await responseFor(page, "prepare",
+    () => panel.getByRole("button", { name: "强制终止", exact: true }).click());
+  assert.equal(prepare.pid, Number(pid));
+  assert.equal(prepare.signal, "KILL");
+
+  const dialog = page.getByRole("dialog", { name: "确认强制终止进程", exact: true });
+  const confirm = dialog.getByRole("button", { name: "确认强制终止", exact: true });
+  const input = dialog.getByLabel("输入目标 PID 确认");
+  assert.ok(await confirm.isDisabled());
+  await input.fill(String(Number(pid) + 1));
+  assert.ok(await confirm.isDisabled());
+  await input.fill(pid);
+  const result = await responseFor(page, "commit", () => confirm.click());
+  assert.equal(result.status, "sent");
+  await target.waitFor({ state: "hidden" });
+  console.log("Authorized process operations browser E2E PASS");
+}).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

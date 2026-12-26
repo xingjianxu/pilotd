@@ -43,7 +43,8 @@ def allow_observation(agent_pid: int) -> None:
 def run_worker(root: Path, name: str, agent_pid: int) -> None:
     set_name(name)
     detailed = os.environ.get("PILOTD_TEST_PROCESS_DETAILS") == "1"
-    if detailed:
+    controllable = os.environ.get("PILOTD_TEST_PROCESS_ACTIONS") == "1"
+    if detailed or controllable:
         allow_observation(agent_pid)
     if not detailed:
         work_until_stop(root)
@@ -89,6 +90,15 @@ def main() -> int:
         "worker_start": start_ticks(worker),
         "uid": os.getuid(),
     }
+    if os.environ.get("PILOTD_TEST_PROCESS_ACTIONS") == "1":
+        spare = os.fork()
+        if spare == 0:
+            set_name(worker_name.replace("pd-b-", "pd-c-", 1))
+            allow_observation(agent.pid)
+            while True:
+                time.sleep(30)
+        metadata.update(spare=spare, spare_start=start_ticks(spare))
+
     temp = root / "fixture.tmp"
     temp.write_text(json.dumps(metadata))
     temp.replace(root / "fixture.json")

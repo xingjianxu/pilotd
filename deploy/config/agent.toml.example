@@ -55,5 +55,9 @@ allow_io_table = false
 allow_agent_diagnostics = true
 allow_memory_inspect = false
 allow_fd_summary = false
+# Direct signals require an approved non-root UID and explicit signal names.
+allow_actions = false
+allowed_target_uids = []
+allowed_signals = []
 min_interval_ms = 1000
 max_rows = 2000

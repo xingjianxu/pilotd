@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use pilotd_proto::v1::ProcessRequest;
 use rand::{rngs::OsRng, TryRngCore};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use crate::config::AgentConfig;
 use crate::source::process::{ProcessDir, ProcessStat};
@@ -93,6 +94,7 @@ impl Target {
         let (stat, identity) = target.identity(cfg, pid as u32, start_ticks)?;
         // The proc read must have been from a still-live instance associated
         // with the pidfd. Signal 0 also probes the ordinary kernel permissions.
+        require_ordinary_signal_permissions()?;
         send_signal(target.pidfd.as_fd(), 0)?;
         Ok((target, stat, identity))
     }
@@ -220,7 +222,7 @@ fn executable_identity(dir: BorrowedFd<'_>) -> Result<(libc::dev_t, libc::ino_t)
     Ok((stat.st_dev, stat.st_ino))
 }
 
-fn send_signal(fd: BorrowedFd<'_>, signal: libc::c_int) -> Result<()> {
+fn require_ordinary_signal_permissions() -> Result<()> {
     // The real signal and its permission probe must use ordinary UID checks.
     let mut status = String::new();
     std::fs::File::open("/proc/thread-self/status")
@@ -233,6 +235,10 @@ fn send_signal(fd: BorrowedFd<'_>, signal: libc::c_int) -> Result<()> {
     if status.len() > 32_768 || !effective.is_some_and(|mask| mask & CAP_KILL_BIT == 0) {
         return Err("denied");
     }
+    Ok(())
+}
+
+fn send_signal(fd: BorrowedFd<'_>, signal: libc::c_int) -> Result<()> {
     // SAFETY: fd stays open for this call. Use the kernel's own signal info.
     if unsafe {
         libc::syscall(
@@ -332,7 +338,12 @@ impl Actions {
         self.tickets.retain(|_, ticket| ticket.expires > now);
     }
 
-    pub(crate) fn handle(&mut self, cfg: &AgentConfig, request: &ProcessRequest) -> Result<Value> {
+    pub(crate) fn handle(
+        &mut self,
+        cfg: &AgentConfig,
+        request: &ProcessRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
         self.expire();
         if request.actor.is_empty() || request.actor.len() > 128 || !request.actor.is_ascii() {
             return Err("invalid_request");
@@ -353,7 +364,7 @@ impl Actions {
                 Ok(json!({ "signals": signals, "state": stat.state }))
             }
             "prepare" => self.prepare(cfg, request),
-            "commit" => self.commit(cfg, request),
+            "commit" => self.commit(cfg, request, cancel),
             "observe" => self.ticket(request)?.observation(cfg),
             "cancel" => {
                 self.ticket(request)?;
@@ -413,7 +424,12 @@ impl Actions {
         Ok(summary)
     }
 
-    fn commit(&mut self, cfg: &AgentConfig, request: &ProcessRequest) -> Result<Value> {
+    fn commit(
+        &mut self,
+        cfg: &AgentConfig,
+        request: &ProcessRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
         if self.ticket(request)?.sent {
             return Err("ticket_expired");
         }
@@ -428,8 +444,12 @@ impl Actions {
         if !ticket.signal.allowed(cfg, &stat.state) {
             return Err("denied");
         }
+        require_ordinary_signal_permissions()?;
         if ticket.expires <= Instant::now() {
             return Err("ticket_expired");
+        }
+        if cancel.is_cancelled() {
+            return Err("result_unknown");
         }
         send_signal(ticket.target.pidfd.as_fd(), ticket.signal.number())?;
         let response = json!({ "status": "sent", "pid": ticket.pid, "start_ticks": ticket.start_ticks.to_string(), "signal": ticket.signal.name() });
@@ -524,7 +544,9 @@ uds_path = "/run/pilotd/hub.sock"
         request.scope = "prepare".into();
         request.signal = signal.name().into();
         request.ticket.clear();
-        let result = actions.handle(cfg, request).unwrap();
+        let result = actions
+            .handle(cfg, request, &CancellationToken::new())
+            .unwrap();
         request.ticket = result["ticket"].as_str().unwrap().into();
         request.scope = "commit".into();
     }
@@ -538,7 +560,9 @@ uds_path = "/run/pilotd/hub.sock"
         request.scope = "observe".into();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let state = actions.handle(cfg, request).unwrap();
+            let state = actions
+                .handle(cfg, request, &CancellationToken::new())
+                .unwrap();
             if state["status"] == want {
                 return;
             }
@@ -553,15 +577,29 @@ uds_path = "/run/pilotd/hub.sock"
         let mut actions = Actions::default();
         let pid1 = request("permissions", "", 1, 0);
         cfg.process.allow_actions = false;
-        assert_eq!(actions.handle(&cfg, &pid1), Err("denied"));
-        cfg.process.allow_actions = true;
-        assert_eq!(actions.handle(&cfg, &pid1), Err("protected"));
         assert_eq!(
-            actions.handle(&cfg, &request("permissions", "", std::process::id(), 0)),
+            actions.handle(&cfg, &pid1, &CancellationToken::new()),
+            Err("denied")
+        );
+        cfg.process.allow_actions = true;
+        assert_eq!(
+            actions.handle(&cfg, &pid1, &CancellationToken::new()),
             Err("protected")
         );
         assert_eq!(
-            actions.handle(&cfg, &request("prepare", "HUP", 42, 0)),
+            actions.handle(
+                &cfg,
+                &request("permissions", "", std::process::id(), 0),
+                &CancellationToken::new()
+            ),
+            Err("protected")
+        );
+        assert_eq!(
+            actions.handle(
+                &cfg,
+                &request("prepare", "HUP", 42, 0),
+                &CancellationToken::new()
+            ),
             Err("invalid_request")
         );
     }
@@ -575,29 +613,46 @@ uds_path = "/run/pilotd/hub.sock"
         let mut actions = Actions::default();
         let mut wrong_identity = request.clone();
         wrong_identity.start_ticks += 1;
-        assert_eq!(actions.handle(&cfg, &wrong_identity), Err("target_changed"));
+        assert_eq!(
+            actions.handle(&cfg, &wrong_identity, &CancellationToken::new()),
+            Err("target_changed")
+        );
         prepare(&mut actions, &cfg, &mut request, Signal::Kill);
         assert!(actions.next_expiry().is_some());
 
         let mut wrong_actor = request.clone();
         wrong_actor.actor = "other-web-session".into();
-        assert_eq!(actions.handle(&cfg, &wrong_actor), Err("ticket_expired"));
+        assert_eq!(
+            actions.handle(&cfg, &wrong_actor, &CancellationToken::new()),
+            Err("ticket_expired")
+        );
         let mut wrong_signal = request.clone();
         wrong_signal.signal = "TERM".into();
-        assert_eq!(actions.handle(&cfg, &wrong_signal), Err("ticket_expired"));
+        assert_eq!(
+            actions.handle(&cfg, &wrong_signal, &CancellationToken::new()),
+            Err("ticket_expired")
+        );
         actions.tickets.get_mut(&request.actor).unwrap().expires = Instant::now();
-        assert_eq!(actions.handle(&cfg, &request), Err("ticket_expired"));
+        assert_eq!(
+            actions.handle(&cfg, &request, &CancellationToken::new()),
+            Err("ticket_expired")
+        );
         assert!(actions.next_expiry().is_none());
         assert!(child.0.try_wait().unwrap().is_none());
 
         prepare(&mut actions, &cfg, &mut request, Signal::Term);
         request.scope = "cancel".into();
         assert_eq!(
-            actions.handle(&cfg, &request).unwrap()["status"],
+            actions
+                .handle(&cfg, &request, &CancellationToken::new())
+                .unwrap()["status"],
             "cancelled"
         );
         request.scope = "commit".into();
-        assert_eq!(actions.handle(&cfg, &request), Err("ticket_expired"));
+        assert_eq!(
+            actions.handle(&cfg, &request, &CancellationToken::new()),
+            Err("ticket_expired")
+        );
         assert!(child.0.try_wait().unwrap().is_none());
     }
 
@@ -610,16 +665,34 @@ uds_path = "/run/pilotd/hub.sock"
         let mut actions = Actions::default();
 
         prepare(&mut actions, &cfg, &mut request, Signal::Stop);
-        assert_eq!(actions.handle(&cfg, &request).unwrap()["status"], "sent");
-        assert_eq!(actions.handle(&cfg, &request), Err("ticket_expired"));
+        assert_eq!(
+            actions
+                .handle(&cfg, &request, &CancellationToken::new())
+                .unwrap()["status"],
+            "sent"
+        );
+        assert_eq!(
+            actions.handle(&cfg, &request, &CancellationToken::new()),
+            Err("ticket_expired")
+        );
         observed(&mut actions, &cfg, &mut request, "stopped");
 
         prepare(&mut actions, &cfg, &mut request, Signal::Cont);
-        assert_eq!(actions.handle(&cfg, &request).unwrap()["status"], "sent");
+        assert_eq!(
+            actions
+                .handle(&cfg, &request, &CancellationToken::new())
+                .unwrap()["status"],
+            "sent"
+        );
         observed(&mut actions, &cfg, &mut request, "continued");
 
         prepare(&mut actions, &cfg, &mut request, Signal::Term);
-        assert_eq!(actions.handle(&cfg, &request).unwrap()["status"], "sent");
+        assert_eq!(
+            actions
+                .handle(&cfg, &request, &CancellationToken::new())
+                .unwrap()["status"],
+            "sent"
+        );
         observed(&mut actions, &cfg, &mut request, "exited");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGTERM));
@@ -634,14 +707,20 @@ uds_path = "/run/pilotd/hub.sock"
         let mut actions = Actions::default();
         prepare(&mut actions, &cfg, &mut request, Signal::Kill);
         cfg.process.allowed_signals.clear();
-        assert_eq!(actions.handle(&cfg, &request), Err("denied"));
+        assert_eq!(
+            actions.handle(&cfg, &request, &CancellationToken::new()),
+            Err("denied")
+        );
         assert!(child.0.try_wait().unwrap().is_none());
 
         cfg.process.allowed_signals = vec!["KILL".into()];
         prepare(&mut actions, &cfg, &mut request, Signal::Kill);
         child.0.kill().unwrap();
         child.0.wait().unwrap();
-        assert_eq!(actions.handle(&cfg, &request), Err("target_changed"));
+        assert_eq!(
+            actions.handle(&cfg, &request, &CancellationToken::new()),
+            Err("target_changed")
+        );
     }
 
     #[test]
@@ -652,9 +731,32 @@ uds_path = "/run/pilotd/hub.sock"
         };
         let mut actions = Actions::default();
         prepare(&mut actions, &cfg, &mut request, Signal::Kill);
-        assert_eq!(actions.handle(&cfg, &request).unwrap()["status"], "sent");
+        assert_eq!(
+            actions
+                .handle(&cfg, &request, &CancellationToken::new())
+                .unwrap()["status"],
+            "sent"
+        );
         observed(&mut actions, &cfg, &mut request, "exited");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(child.0.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
+
+    #[test]
+    fn cancelled_connection_consumes_confirmation_without_signaling() {
+        let cfg = configured();
+        let Some((mut child, mut request)) = isolated_task(&cfg) else {
+            return;
+        };
+        let mut actions = Actions::default();
+        prepare(&mut actions, &cfg, &mut request, Signal::Kill);
+        let disconnected = CancellationToken::new();
+        disconnected.cancel();
+        assert_eq!(
+            actions.handle(&cfg, &request, &disconnected),
+            Err("result_unknown")
+        );
+        assert!(actions.next_expiry().is_none());
+        assert!(child.0.try_wait().unwrap().is_none());
     }
 }

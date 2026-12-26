@@ -35,6 +35,8 @@ impl fmt::Debug for CreatedSession {
 pub struct SessionInfo {
     pub csrf_token: String,
     pub expires_at_ms: i64,
+    // Correlates multi-step process operations. This value is not a credential.
+    pub(crate) process_actor: String,
 }
 
 impl fmt::Debug for SessionInfo {
@@ -48,6 +50,7 @@ impl fmt::Debug for SessionInfo {
 
 struct SessionRecord {
     csrf_token: String,
+    process_actor: String,
     expires_at: Instant,
     expires_at_ms: i64,
     ws_tokens: Vec<CancellationToken>,
@@ -110,6 +113,7 @@ impl SessionStore {
     pub fn create(&self) -> Result<CreatedSession, ring::error::Unspecified> {
         let session_id = self.random_token()?;
         let csrf_token = self.random_token()?;
+        let process_actor = self.random_token()?;
         let now = Instant::now();
         let expires_at = now + self.ttl;
         let expires_at_ms =
@@ -134,6 +138,7 @@ impl SessionStore {
                 session_id.clone(),
                 SessionRecord {
                     csrf_token: csrf_token.clone(),
+                    process_actor,
                     expires_at,
                     expires_at_ms,
                     ws_tokens: Vec::new(),
@@ -157,6 +162,7 @@ impl SessionStore {
         Some(SessionInfo {
             csrf_token: rec.csrf_token.clone(),
             expires_at_ms: rec.expires_at_ms,
+            process_actor: rec.process_actor.clone(),
         })
     }
 

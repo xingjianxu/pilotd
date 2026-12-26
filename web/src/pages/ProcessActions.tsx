@@ -46,6 +46,7 @@ function actionErrorLabel(error: unknown): string {
 
 function unknownResult(error: unknown): boolean {
   return !(error instanceof ApiError)
+    || error.status === 401
     || error.status >= 500
     || ["offline", "timeout", "unavailable", "result_unknown"].includes(error.message);
 }

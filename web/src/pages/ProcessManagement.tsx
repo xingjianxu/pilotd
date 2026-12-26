@@ -6,6 +6,7 @@ import { ApiError } from "../api/client";
 import { processErrorLabel, processQuery, type ProcessRow, type ProcessSnapshot, type ProcessTarget } from "../api/process";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import { formatBytes, formatDurationSecs } from "../stores/overviewStore";
+import { ProcessActions } from "./ProcessActions";
 import {
   buildProcessItems, mayBeParent,
   compareRows,
@@ -199,7 +200,7 @@ function ProcessTrend({
 }
 
 function ProcessDetails({
-  selection, shown, snapshot, theme, changeFollow, close, locate, onDiagnostics, onService, paused,
+  selection, shown, snapshot, theme, changeFollow, close, locate, actions, onDiagnostics, onService, paused,
   nodeId, csrfToken, available, intervalMs, manualRefresh, showFamily, selectParent,
 }: {
   selection: Selection;
@@ -219,6 +220,7 @@ function ProcessDetails({
   manualRefresh: number;
   showFamily: () => void;
   selectParent?: () => void;
+  actions?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const { row, seenAt, samples, following, target } = selection;
@@ -291,6 +293,7 @@ function ProcessDetails({
           <ProcessTrend samples={samples} kind="rss" theme={theme} />
         </div>
       )}
+      {actions}
     </aside>
   );
 }
@@ -534,6 +537,8 @@ export function ProcessManagement({
 
   const selected = selection?.target.session === snapshot?.session ? selection : null;
   const parent = selected && rows.find((candidate) => candidate.pid === selected.row.ppid && mayBeParent(candidate, selected.row));
+  const selectedCurrent = selected && snapshot?.rows.some(row =>
+    row.pid === selected.target.pid && row.start_ticks === selected.target.start_ticks);
   const selectedKey = selected ? processKey(selected.target) : undefined;
   const selectedIndex = items.findIndex((item) => item.key === selectedKey);
   const effectivePage = selected?.following && selectedIndex >= 0
@@ -784,6 +789,15 @@ export function ProcessManagement({
                 setSelection({ target: { session: snapshot.session, pid: parent.pid, start_ticks: parent.start_ticks },
                   row: parent, seenAt: snapshot.sampled_at_ms, samples: [processSample(parent, snapshot.sampled_at_ms)], following: true });
               } : undefined}
+              actions={selectedCurrent && (
+                <ProcessActions
+                  nodeId={nodeId}
+                  row={selected.row}
+                  session={selected.target.session}
+                  active={available && !paused && !error}
+                  csrfToken={csrfToken}
+                />
+              )}
             />
           </div>
         )}

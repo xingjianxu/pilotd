@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use pilotd_proto::v1::{ProcessRequest, ProcessResponse};
 use pilotd_proto::MAX_PROCESS_FRAME;
 use tokio::sync::{mpsc, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use super::AgentGrpcClient;
 use crate::config::AgentConfig;
 use crate::source::process::Scanner;
+use crate::source::process_actions::Actions;
 use crate::source::process_detail::{Details, InspectionLimits};
 
 type Sample = Result<Vec<u8>, &'static str>;
@@ -40,6 +42,7 @@ struct View {
     diagnostics: Diagnostics,
     agent_frame: Option<(Instant, Value, bool)>,
     details: Details,
+    actions: Actions,
 }
 
 impl View {
@@ -62,6 +65,7 @@ impl View {
             self.diagnostics = Diagnostics::default();
         }
         self.details.expire();
+        self.actions.expire();
     }
 
     fn next_expiry(&self) -> Option<Instant> {
@@ -70,6 +74,7 @@ impl View {
             .map(|(at, ..)| *at + IDLE)
             .chain(self.agent_frame.iter().map(|(at, ..)| *at + IDLE))
             .chain(self.details.next_expiry())
+            .chain(self.actions.next_expiry())
             .min()
     }
 
@@ -182,6 +187,8 @@ impl ProcessWorker {
             match client.open_process_stream(&conn_id, rx).await {
                 Ok(mut requests) => {
                     let mut view = self.new_view();
+                    let connection = CancellationToken::new();
+                    let _cancel_connection = connection.clone().drop_guard();
                     loop {
                         let wait = async {
                             match view.next_expiry() {
@@ -202,10 +209,21 @@ impl ProcessWorker {
                         // blocking syscall exits, including across reconnects.
                         let sample = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
                             let worker = self.clone();
+                            let cancel = connection.child_token();
+                            let _cancel_request = cancel.clone().drop_guard();
                             let job = tokio::task::spawn_blocking(move || {
                                 let _permit = permit;
                                 view.expire();
-                                let sample = if request.scope == "agent" {
+                                let sample = if matches!(
+                                    request.scope.as_str(),
+                                    "permissions" | "prepare" | "commit" | "observe" | "cancel"
+                                ) {
+                                    view.actions
+                                        .handle(&worker.cfg, &request, &cancel)
+                                        .and_then(|value| {
+                                            serde_json::to_vec(&value).map_err(|_| "failed")
+                                        })
+                                } else if request.scope == "agent" {
                                     view.agent(&worker, &request)
                                 } else {
                                     view.read(&worker.cfg, &request)

@@ -196,3 +196,13 @@ max_rows = 2000
 `allow_agent_diagnostics` 默认开启，允许实时查看 Agent 自身，不依赖 `allow_list`。若 `systemd.exclude` 排除 Agent 则拒绝查询。手动精查由 `allow_memory_inspect` 和 `allow_fd_summary` 分别授权，默认都关闭。详见[自身诊断](../guide/agent-diagnostics.md)。
 
 启用 `allow_list` 后可以查看可读取的单进程资源和线程。内存精查和文件描述符分类分别需要 `allow_memory_inspect` 和 `allow_fd_summary`，两项默认关闭。精查仅响应显式点击，每节点对同类读取执行 30 秒冷却。诊断数据在普通与实时刷新档均不保存。文件描述符只返回计数和类别。参见[深入查看进程](../guide/process-details.md)。
+
+### 进程操作授权
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `allow_actions` | `false` | 为当前 Agent 开放指定进程实例的信号操作，同时要求 `allow_list = true` |
+| `allowed_target_uids` | `[]` | 非 root 的数字 UID 白名单，目标仍须与 Agent 同 UID |
+| `allowed_signals` | `[]` | 可选 `TERM`、`KILL`、`STOP`、`CONT` |
+
+Agent 复核 Linux 权限与服务归属。无 `pidfd` 的节点继续提供只读进程查看。配置示例、操作条件及影响见[进程操作](../guide/process-actions.md)。

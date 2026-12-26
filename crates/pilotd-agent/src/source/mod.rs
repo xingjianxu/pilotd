@@ -11,6 +11,7 @@ pub mod lan_clients;
 pub mod netlink;
 pub mod probe;
 pub(crate) mod process;
+pub(crate) mod process_actions;
 pub(crate) mod process_detail;
 pub mod procfs;
 pub mod wireguard;

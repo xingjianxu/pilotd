@@ -8,8 +8,8 @@ use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer
 use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
-    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, SystemdRequest, SystemdResponse,
-    TelemetryFrame,
+    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, ProcessRequest, ProcessResponse,
+    SystemdRequest, SystemdResponse, TelemetryFrame,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -287,6 +287,7 @@ impl PilotdService for PilotdGrpcService {
         Pin<Box<dyn tokio_stream::Stream<Item = Result<MetricAck, Status>> + Send>>;
 
     type DiskStreamStream = SnapshotStream<DiskRequest>;
+    type ProcessStreamStream = SnapshotStream<ProcessRequest>;
     type DhcpStreamStream = SnapshotStream<DhcpRequest>;
     type SystemdStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<SystemdRequest, Status>> + Send>>;
@@ -452,6 +453,7 @@ impl PilotdService for PilotdGrpcService {
                                 server_time_ms: now_ms(),
                                 resync_required,
                                 supports_systemd: hello.supports_systemd,
+                                supports_process: hello.supports_process,
                                 supports_dhcp: hello.supports_dhcp,
                                 supports_system_logs: hello.supports_systemd
                                     && hello.supports_system_logs,
@@ -808,6 +810,17 @@ impl PilotdService for PilotdGrpcService {
             }
         }
         Ok(Response::new(CpuDetailStreamAck { received_snapshots }))
+    }
+
+    async fn process_stream(
+        &self,
+        request: Request<Streaming<ProcessResponse>>,
+    ) -> Result<Response<Self::ProcessStreamStream>, Status> {
+        self.open_snapshot(
+            request,
+            &self.nodes.process,
+            NodeRegistry::supports_process_on,
+        )
     }
 
     async fn dhcp_stream(

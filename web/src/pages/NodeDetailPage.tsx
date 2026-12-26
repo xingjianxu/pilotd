@@ -60,13 +60,14 @@ import {
 import { DhcpLeases } from "./DhcpLeases";
 import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";
+import { ProcessManagement } from "./ProcessManagement";
 import { SystemLogs } from "../components/SystemdJournal";
 import { SystemdServices } from "./SystemdServices";
 
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks";
+export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks" | "processes";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -309,7 +310,7 @@ export function NodeDetailPage({
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (historyMode && !fetchMemory) return;
+    if (subTab === "processes" || (historyMode && !fetchMemory)) return;
     const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
@@ -337,7 +338,7 @@ export function NodeDetailPage({
       controller.abort();
       window.clearTimeout(refresh);
     };
-  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory]);
+  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, subTab]);
 
   useEffect(() => {
     if (subTab !== "clients" || clientsHistoryMode) return;
@@ -485,7 +486,7 @@ export function NodeDetailPage({
   );
 
   useEffect(() => {
-    if (!historyMode) return;
+    if (!historyMode || subTab === "processes") return;
     if (customRange) {
       void loadHistory(customRange.startMs, customRange.endMs);
       return;
@@ -494,7 +495,7 @@ export function NodeDetailPage({
     const span = opt?.spanMs ?? 3_600_000;
     const endMs = Date.now() + 10_000;
     void loadHistory(endMs - span, endMs);
-  }, [historyMode, rangePreset, customRange, loadHistory]);
+  }, [historyMode, rangePreset, customRange, loadHistory, subTab]);
 
   const cpuChartData = useMemo(() => {
     if (historyMode) {
@@ -1562,7 +1563,7 @@ export function NodeDetailPage({
           )}
         </div>
 
-        <div className="module-badges tabular">
+        {subTab !== "processes" && <div className="module-badges tabular">
           {RANGE_OPTIONS.map((opt) => (
             <Button
               key={opt.key}
@@ -1646,10 +1647,11 @@ export function NodeDetailPage({
           {memStats && memStats.slow_client_disconnects > 0 && (
             <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
           )}
-        </div>
-        {historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
+        </div>}
+        {subTab !== "processes" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
       </Card>
 
+      {subTab !== "processes" && <>
       <div className="charts-grid">
         <Card>
           <div className="cursor-bar tabular">
@@ -1793,6 +1795,7 @@ export function NodeDetailPage({
           )}
         </Card>
       </div>
+      </>}
 
       <Card>
         <div className="section-header">
@@ -1859,6 +1862,13 @@ export function NodeDetailPage({
               onClick={() => onSubTabChange("systemd")}
             >
               系统服务
+            </Button>
+            <Button
+              size="small"
+              aria-pressed={subTab === "processes"}
+              onClick={() => onSubTabChange("processes")}
+            >
+              进程管理
             </Button>
             <Button
               size="small"
@@ -2245,6 +2255,27 @@ export function NodeDetailPage({
                 />
               </div>
             </div>
+          )
+        ) : subTab === "processes" ? (
+          historyMode ? (
+            <div className="topbar-group">
+              <Alert tone="info" title="未保存进程历史。请切回实时查看当前进程。" />
+              <Button size="small" onClick={() => handleSelectRange("live")}>返回实时查看</Button>
+            </div>
+          ) : (
+            <ProcessManagement
+              key={nodeId}
+              nodeId={nodeId}
+              csrfToken={csrfToken}
+              online={node?.online === true}
+              connected={wsState === "connected"}
+              pageHidden={pageHidden}
+              theme={theme}
+              cpuLabel={node ? formatPercentDatum(node.cpu_utilization) : "—"}
+              memoryLabel={node ? formatPercentDatum(node.mem_used_pct) : "—"}
+              loadLabel={node?.load_1m?.quality === "ok" ? node.load_1m.value?.toFixed(2) ?? "—" : "—"}
+              onService={() => onSubTabChange("systemd")}
+            />
           )
         ) : subTab === "dhcp" ? (
           <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />

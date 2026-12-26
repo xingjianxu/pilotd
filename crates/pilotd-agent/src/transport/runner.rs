@@ -179,6 +179,7 @@ async fn run_transport_loop(
     cancel: CancellationToken,
 ) {
     let systemd = super::systemd::ServiceWorker::new(cfg.clone());
+    let processes = super::process::ProcessWorker::new(cfg.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
@@ -264,6 +265,7 @@ async fn run_transport_loop(
             kernel_release: kernel_release.clone(),
             arch: arch.clone(),
             supports_systemd: true,
+            supports_process: true,
             supports_dhcp: true,
             supports_system_logs: true,
             supports_disk: true,
@@ -387,6 +389,9 @@ async fn run_transport_loop(
                 hello_ack.supports_system_logs,
             ))
         });
+        let process_task = hello_ack
+            .supports_process
+            .then(|| tokio::spawn(processes.clone().run(client.clone(), conn_id.clone())));
         let dhcp_task = hello_ack
             .supports_dhcp
             .then(|| tokio::spawn(dhcp.clone().run_dhcp(client.clone(), conn_id.clone())));
@@ -740,7 +745,7 @@ async fn run_transport_loop(
             task.abort();
             let _ = task.await;
         }
-        for task in [dhcp_task, disk_task].into_iter().flatten() {
+        for task in [dhcp_task, disk_task, process_task].into_iter().flatten() {
             task.abort();
             let _ = task.await;
         }

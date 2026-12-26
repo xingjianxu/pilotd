@@ -28,6 +28,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub systemd: SystemdConfig,
     #[serde(default)]
+    pub process: ProcessConfig,
+    #[serde(default)]
     pub limits: LimitsConfig,
     #[serde(default)]
     pub probe: ProbeConfig,
@@ -215,6 +217,38 @@ impl Default for PolicyConfig {
             allow_dhcp_query: false,
             dhcp_lease_file: None,
             probe_targets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProcessConfig {
+    pub allow_list: bool,
+    pub allow_io_table: bool,
+    pub allow_agent_diagnostics: bool,
+    pub allow_memory_inspect: bool,
+    pub allow_fd_summary: bool,
+    pub allow_actions: bool,
+    pub allowed_target_uids: Vec<u32>,
+    pub allowed_signals: Vec<String>,
+    pub min_interval_ms: u64,
+    pub max_rows: usize,
+}
+
+impl Default for ProcessConfig {
+    fn default() -> Self {
+        Self {
+            allow_list: false,
+            allow_io_table: false,
+            allow_agent_diagnostics: true,
+            allow_memory_inspect: false,
+            allow_fd_summary: false,
+            allow_actions: false,
+            allowed_target_uids: vec![],
+            allowed_signals: vec![],
+            min_interval_ms: 1000,
+            max_rows: 2000,
         }
     }
 }
@@ -660,6 +694,17 @@ impl AgentConfig {
             return Err(ConfigError::Invalid(
                 "probe.max_targets must be 1..=64".into(),
             ));
+        }
+        let process = &self.process;
+        if !(1000..=10_000).contains(&process.min_interval_ms)
+            || !(1..=2000).contains(&process.max_rows)
+            || process.allowed_target_uids.contains(&0)
+            || process
+                .allowed_signals
+                .iter()
+                .any(|s| !matches!(s.as_str(), "TERM" | "KILL" | "STOP" | "CONT"))
+        {
+            return Err(ConfigError::Invalid("process requires min_interval_ms 1000..=10000, max_rows 1..=2000, non-root UIDs and only TERM/KILL/STOP/CONT".into()));
         }
         for raw in &self.policy.probe_targets {
             crate::source::probe::parse_allow_rule(raw).map_err(|e| {

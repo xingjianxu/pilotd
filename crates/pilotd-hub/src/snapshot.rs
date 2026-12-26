@@ -1,14 +1,16 @@
 //! Connection-bound, on-demand snapshot queries. No snapshots are retained.
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use pilotd_proto::dhcp_limits::{
     MAX_CLIENT_ID_BYTES, MAX_DATE_SECS, MAX_HOSTNAME_BYTES, MAX_LEASES, MAX_RESPONSE_BYTES,
 };
-use pilotd_proto::v1::{DhcpRequest, DhcpResponse, DiskRequest, DiskResponse};
+use pilotd_proto::v1::{
+    DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ProcessRequest, ProcessResponse,
+};
 use prost::Message;
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, OnceCell, Semaphore};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Status, Streaming};
 
@@ -48,14 +50,15 @@ impl QueryError {
     }
 }
 
-pub(crate) trait Snapshot: Clone + Send + 'static {
-    type Request: Send + 'static;
-    fn request(request_id: u64) -> Self::Request;
+pub(crate) trait Snapshot: Clone + Send + Sync + 'static {
+    type Request: Default + Send + 'static;
+    fn bind(request: &mut Self::Request, request_id: u64);
     fn request_id(&self) -> u64;
     fn validate(self) -> Result<Self, QueryError>;
 }
 
 type Reply<S> = oneshot::Sender<Result<S, QueryError>>;
+type Query<S> = (<S as Snapshot>::Request, Reply<S>);
 type Outgoing<S> = Result<<S as Snapshot>::Request, Status>;
 
 #[derive(Clone)]
@@ -107,6 +110,7 @@ impl<S: Snapshot> SnapshotBroker<S> {
                 transport_cancel,
                 in_flight: Arc::new(Semaphore::new(1)),
                 requests: self.requests.clone(),
+                shared: Arc::default(),
             },
         );
         Ok((
@@ -122,9 +126,14 @@ impl<S: Snapshot> SnapshotBroker<S> {
     }
 }
 
+// Concurrent clients share one request. Weak references do not retain
+// snapshots when the last HTTP handler completes or is cancelled.
+type SharedRead<S> = Weak<OnceCell<Result<S, QueryError>>>;
+
 #[derive(Clone)]
 pub(crate) struct SnapshotPeer<S: Snapshot> {
-    queries: mpsc::Sender<Reply<S>>,
+    queries: mpsc::Sender<Query<S>>,
+    shared: Arc<Mutex<[SharedRead<S>; 2]>>,
     transport_cancel: StreamCancel,
     in_flight: Arc<Semaphore>,
     requests: Arc<Semaphore>,
@@ -132,13 +141,27 @@ pub(crate) struct SnapshotPeer<S: Snapshot> {
 
 impl<S: Snapshot> SnapshotPeer<S> {
     pub(crate) async fn query(&self) -> Result<S, QueryError> {
+        self.send(Default::default(), false).await
+    }
+
+    async fn send(&self, request: S::Request, wait: bool) -> Result<S, QueryError> {
         if self.transport_cancel.is_cancelled() {
             return Err(QueryError::Unavailable);
         }
-        let _node_permit = self.in_flight.try_acquire().map_err(|_| QueryError::Busy)?;
         let _hub_permit = self.requests.try_acquire().map_err(|_| QueryError::Busy)?;
+        // Bounded wait for concurrent process views on the same node.
+        let _node_permit = if wait {
+            tokio::time::timeout(Duration::from_secs(1), self.in_flight.acquire())
+                .await
+                .map_err(|_| QueryError::Busy)?
+                .map_err(|_| QueryError::Unavailable)?
+        } else {
+            self.in_flight.try_acquire().map_err(|_| QueryError::Busy)?
+        };
         let (reply, receive) = oneshot::channel();
-        self.queries.try_send(reply).map_err(try_send_error)?;
+        self.queries
+            .try_send((request, reply))
+            .map_err(try_send_error)?;
         tokio::select! {
             biased;
             _ = self.transport_cancel.cancelled() => Err(QueryError::Unavailable),
@@ -161,7 +184,7 @@ fn try_send_error<T>(error: mpsc::error::TrySendError<T>) -> QueryError {
 pub(crate) struct SnapshotConnection<S: Snapshot> {
     conn_id: String,
     broker: SnapshotBroker<S>,
-    incoming_queries: mpsc::Receiver<Reply<S>>,
+    incoming_queries: mpsc::Receiver<Query<S>>,
     outgoing: mpsc::Sender<Outgoing<S>>,
     terminal: Option<mpsc::OwnedPermit<Outgoing<S>>>,
 }
@@ -175,14 +198,15 @@ impl<S: Snapshot> SnapshotConnection<S> {
                 biased;
                 _ = self.outgoing.closed() => return None,
                 reply = self.incoming_queries.recv() => {
-                    let reply = reply?;
+                    let (mut request, reply) = reply?;
                     if reply.is_closed() {
                         continue;
                     }
                     // An available query slot means any previous waiter has finished or timed out.
                     let request_id = next_request_id;
                     next_request_id += 1;
-                    match self.outgoing.try_send(Ok(S::request(request_id))) {
+                    S::bind(&mut request, request_id);
+                    match self.outgoing.try_send(Ok(request)) {
                         Ok(()) => pending = Some((request_id, reply)),
                         Err(error) => { let _ = reply.send(Err(try_send_error(error))); }
                     }
@@ -238,10 +262,57 @@ fn check_error(code: &str) -> Result<(), QueryError> {
     Ok(())
 }
 
+impl SnapshotPeer<ProcessResponse> {
+    pub(crate) async fn process(
+        &self,
+        request: ProcessRequest,
+    ) -> Result<ProcessResponse, QueryError> {
+        if request.scope != "list" {
+            return self.send(request, true).await;
+        }
+        let shared = {
+            let mut slots = self.shared.lock().expect("snapshot sharing poisoned");
+            let slot = &mut slots[usize::from(request.io)];
+            slot.upgrade().unwrap_or_else(|| {
+                let next = Arc::new(OnceCell::new());
+                *slot = Arc::downgrade(&next);
+                next
+            })
+        };
+        shared
+            .get_or_init(|| self.send(request, true))
+            .await
+            .clone()
+    }
+}
+
+impl Snapshot for ProcessResponse {
+    type Request = ProcessRequest;
+
+    fn bind(request: &mut ProcessRequest, request_id: u64) {
+        request.request_id = request_id;
+    }
+
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.encoded_len() > pilotd_proto::MAX_PROCESS_FRAME {
+            return Err(QueryError::Failed);
+        }
+        if self.error == "unsupported" {
+            return Err(QueryError::Unsupported);
+        }
+        check_error(&self.error)?;
+        Ok(self)
+    }
+}
+
 impl Snapshot for DhcpResponse {
     type Request = DhcpRequest;
-    fn request(request_id: u64) -> DhcpRequest {
-        DhcpRequest { request_id }
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
     }
     fn request_id(&self) -> u64 {
         self.request_id
@@ -272,8 +343,8 @@ impl Snapshot for DhcpResponse {
 
 impl Snapshot for DiskResponse {
     type Request = DiskRequest;
-    fn request(request_id: u64) -> DiskRequest {
-        DiskRequest { request_id }
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
     }
     fn request_id(&self) -> u64 {
         self.request_id

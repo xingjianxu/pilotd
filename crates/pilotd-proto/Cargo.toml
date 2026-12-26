@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 prost.workspace = true
+serde.workspace = true
 prost-types.workspace = true
 thiserror.workspace = true
 tonic = { workspace = true, features = ["codegen", "prost", "channel"] }

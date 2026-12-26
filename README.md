@@ -52,3 +52,7 @@
 - `packaging/archlinux/`：Arch Linux `makepkg` 拆分包定义
 - `scripts/`：构建、检查、测试、打包与开发部署脚本
 - `tests/`：跨组件端到端测试与固定测试样例
+
+## 进程查看与隔离测试
+
+在 [Agent 本机启用进程查看](docs/reference/agent-config.md#进程查看) 后，可在「节点详情 → 进程管理」查看列表、进程树和短时曲线。进程信息仅按需读取，不保存历史。隔离测试使用 `PILOTD_TEST_PROCESS=1 ./scripts/test-e2e.sh`，需允许创建用户与 PID 命名空间。可设置 `PILOTD_TEST_OLD_AGENT` 验证旧节点兼容。

@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、磁盘查询流和 DHCP 查询流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、磁盘、进程和 DHCP 查询流。
 
 ```protobuf
 service PilotdService {
@@ -12,6 +12,8 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
+  rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
@@ -32,6 +34,7 @@ service PilotdService {
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
+| `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
 
@@ -62,6 +65,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
+| `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
@@ -105,6 +109,10 @@ service PilotdService {
 `category` 为空时返回全部精选事件，也可使用 `alert`（全部警告及以上）、`host`、`login`、`oom` 或 `service`。`max_priority` 限制级别数值上限（0–7）。每条记录包含 `cursor`、`timestamp_ms`、`priority`、`source`、`category` 和最多 4 KiB 的 `message`。
 
 每次最多检查 4096 条候选记录。返回 `entries` 和 `has_more`。向前翻页传入上一页的 `scan_cursor`，即使空页也能前进。跟随从最新一页的 `newest_cursor` 开始。切换条件应清空游标。过期返回 HTTP 410，旧 Agent 返回 501，本机关闭或权限不足返回 403。
+
+### 进程快照
+
+Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通独立查询流。请求 ID 只在当前流内匹配。Hub 合并并发同类请求，Agent 在最小间隔内共享一次采样。快照包含 `session`（当前连接的公开标识）、`sampled_at_ms`、`rows`、`min_interval_ms`、`scanned`、`incomplete`（扫描不完整）、`truncated`（返回截断）。`pid` 和字符串 `start_ticks` 连同节点和连接标识用于区分进程实例。可选的 `io` 仅当本机允许时生效。未获得速率或权限时对应值为 null。错误以 `error` 返回，如 `unsupported`、`offline`、`denied`、`busy`、`timeout`。不产生普通指标、补传或历史。
 
 ### 磁盘快照
 

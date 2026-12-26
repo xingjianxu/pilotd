@@ -54,14 +54,15 @@ function unknownResult(error: unknown): boolean {
 export function ProcessActions(props: Props) {
   const { active, nodeId, session, row } = props;
   if (!active) return <small className="muted">恢复实时查看后可执行进程操作。</small>;
-  if (row.is_agent || row.pid <= 1 || row.state === "Z") {
+  if (row.is_agent || row.pid <= 1) {
     return <small className="muted">该进程受保护，无法在此发送信号。</small>;
   }
   if (row.unit) return <small className="muted">此进程由 systemd 管理，请在系统服务中操作。</small>;
   return <ActiveProcessActions key={JSON.stringify([nodeId, session, row.pid, row.start_ticks])} {...props} />;
 }
 
-function ActiveProcessActions({ nodeId, session, row, csrfToken, present }: Props) {
+function ActiveProcessActions({ nodeId, session, row, csrfToken, present: listed }: Props) {
+  const present = listed && row.state !== "Z";
   const { pid, start_ticks } = row;
   const [available, setAvailable] = useState<Signal[]>([]);
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
@@ -229,6 +230,7 @@ function ActiveProcessActions({ nodeId, session, row, csrfToken, present }: Prop
 
   return (
     <section aria-label="进程操作">
+      {listed && row.state === "Z" && <p className="muted">进程已退出，等待父进程回收。</p>}
       {present && permissionNotice && <p className="muted">{permissionNotice}</p>}
       <div className="form-row">
         {present && available.map(signal => (

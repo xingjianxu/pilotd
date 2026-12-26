@@ -98,36 +98,38 @@ export function ConsoleLayout({
 
   const navigation = (
     <nav aria-label="主导航">
-      <div className="node-switcher">
-        <Select
-          label="切换节点"
-          searchable="popup"
-          searchPlaceholder="搜索节点 ID"
-          trigger={
-            <Button className="node-switcher-button" title={scopeTitle}>
-              <ScopeIcon size={16} />
-              <span className="node-switcher-label">{scopeTitle}</span>
-              <ChevronDown className="node-switcher-arrow" size={14} />
-            </Button>
-          }
-          options={[
-            { value: "overview", label: overviewTitle },
-            ...nodes.map(({ id, online, cached }) => ({
-              value: `node:${id}`,
-              label: `${id} (${cached ? "上次" : ""}${online ? "在线" : "离线"})`,
-              searchText: id,
-            })),
-          ]}
-          // The overview option must remain actionable on either management page.
-          value={nodeId ? `node:${nodeId}` : page === "overview" ? "overview" : null}
-          onValueChange={(value) => {
-            if (value === null) return;
-            setOpen(false);
-            if (value === "overview") onNavigate("overview");
-            else onSelectNode(value.slice("node:".length));
-          }}
-        />
-      </div>
+      <NavGroup>
+        <div className="node-switcher">
+          <Select
+            label="切换节点"
+            searchable="popup"
+            searchPlaceholder="搜索节点 ID"
+            trigger={
+              <Button className="node-switcher-button" title={scopeTitle}>
+                <ScopeIcon size={16} />
+                <span className="node-switcher-label">{scopeTitle}</span>
+                <ChevronDown className="node-switcher-arrow" size={14} />
+              </Button>
+            }
+            options={[
+              { value: "overview", label: overviewTitle },
+              ...nodes.map(({ id, online, cached }) => ({
+                value: `node:${id}`,
+                label: `${id} (${cached ? "上次" : ""}${online ? "在线" : "离线"})`,
+                searchText: id,
+              })),
+            ]}
+            // The overview option must remain actionable on either management page.
+            value={nodeId ? `node:${nodeId}` : page === "overview" ? "overview" : null}
+            onValueChange={(value) => {
+              if (value === null) return;
+              setOpen(false);
+              if (value === "overview") onNavigate("overview");
+              else onSelectNode(value.slice("node:".length));
+            }}
+          />
+        </div>
+      </NavGroup>
       {detail ? groups.map(({ title, items }) => (
         <NavGroup label={title} key={title}>
           {items.map(({ id, title, icon: Icon }) => (

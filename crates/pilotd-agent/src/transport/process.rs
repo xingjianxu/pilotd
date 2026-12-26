@@ -25,7 +25,6 @@ pub(super) struct ProcessWorker {
     status: Arc<Mutex<TransportStatus>>,
     scheduler: Option<SchedulerHandle>,
     // The manual inspection cooldown must survive idle expiry and reconnect.
-    inspection: Arc<Mutex<Diagnostics>>,
     inspection_limits: Arc<InspectionLimits>,
 }
 
@@ -86,11 +85,7 @@ impl View {
             return Err("denied");
         }
         if req.inspect {
-            let value = worker
-                .inspection
-                .lock()
-                .map_err(|_| "failed")?
-                .inspect(cfg)?;
+            let value = Diagnostics::inspect(cfg, &worker.inspection_limits)?;
             return serde_json::to_vec(&value).map_err(|_| "failed");
         }
         let interval = Duration::from_millis(cfg.process.min_interval_ms);
@@ -169,7 +164,6 @@ impl ProcessWorker {
             cfg: Arc::new(cfg),
             status,
             scheduler,
-            inspection: Default::default(),
             slot: Arc::new(Semaphore::new(1)),
             inspection_limits: Arc::default(),
         }

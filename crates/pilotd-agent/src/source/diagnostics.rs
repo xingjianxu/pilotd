@@ -21,7 +21,6 @@ const THREAD_CAP: usize = 128;
 const FD_CAP: usize = 4096;
 const FD_SUMMARY_CAP: usize = 256;
 const SLOW_INTERVAL: Duration = Duration::from_secs(5);
-const INSPECT_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Diagnostics {
@@ -29,7 +28,6 @@ pub(crate) struct Diagnostics {
     previous_threads: Option<ThreadBaseline>,
     previous_traffic: Option<TrafficBaseline>,
     slow: Option<(Instant, SlowFields)>,
-    last_inspect: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -251,20 +249,23 @@ impl Diagnostics {
         }))
     }
 
-    pub(crate) fn inspect(&mut self, cfg: &AgentConfig) -> Result<Value, &'static str> {
+    pub(crate) fn inspect(
+        cfg: &AgentConfig,
+        limits: &crate::source::process_detail::InspectionLimits,
+    ) -> Result<Value, &'static str> {
         if !cfg.process.allow_agent_diagnostics
             || (!cfg.process.allow_memory_inspect && !cfg.process.allow_fd_summary)
         {
             return Err("denied");
         }
         let now = Instant::now();
-        if self
-            .last_inspect
-            .is_some_and(|at| now.duration_since(at) < INSPECT_COOLDOWN)
-        {
-            return Err("busy");
-        }
-        self.last_inspect = Some(now);
+        limits
+            .reserve(
+                cfg.process.allow_memory_inspect,
+                cfg.process.allow_fd_summary,
+                now,
+            )
+            .map_err(|e| if e == "cooldown" { "busy" } else { e })?;
         let proc = Path::new(SELF_PROC);
         let memory = cfg.process.allow_memory_inspect.then(|| {
             read_text(&proc.join("smaps_rollup"), 16_384)
@@ -703,11 +704,12 @@ mod tests {
         sampler.previous_threads.as_mut().unwrap().at -= Duration::from_secs(20);
         sampler.sample(&cfg, &status, None, false).unwrap();
         assert!(sampler.previous_threads.is_none());
-        assert_eq!(sampler.inspect(&cfg), Err("denied"));
+        let limits = Default::default();
+        assert_eq!(Diagnostics::inspect(&cfg, &limits), Err("denied"));
         cfg.process.allow_fd_summary = true;
-        let summary = sampler.inspect(&cfg).unwrap();
+        let summary = Diagnostics::inspect(&cfg, &limits).unwrap();
         assert!(summary["memory"].is_null());
         assert!(summary["fd_summary"].is_object());
-        assert_eq!(sampler.inspect(&cfg), Err("busy"));
+        assert_eq!(Diagnostics::inspect(&cfg, &limits), Err("busy"));
     }
 }

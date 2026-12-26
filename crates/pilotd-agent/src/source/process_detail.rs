@@ -44,8 +44,7 @@ pub(crate) struct Details {
 
 #[derive(Default)]
 pub(crate) struct InspectionLimits {
-    last_memory_read: Mutex<Option<Instant>>,
-    last_fd_read: Mutex<Option<Instant>>,
+    slots: Mutex<[Option<Instant>; 2]>,
 }
 
 #[derive(Default)]
@@ -196,12 +195,12 @@ impl Details {
                 }
             }
             "memory" => {
-                reserve_inspection(&self.limits.last_memory_read, now)?;
+                self.limits.reserve(true, false, now)?;
                 detailed_memory(&dir)?
             }
             "fds" => {
-                reserve_inspection(&self.limits.last_fd_read, now)?;
-                fd_summary(&dir)?
+                self.limits.reserve(false, true, now)?;
+                fd_summary(&dir, pid == std::process::id())?
             }
             _ => unreachable!("inspection kind previously validated"),
         };
@@ -251,13 +250,29 @@ fn verify_instance(dir: &ProcessDir, target: Instance) -> Result<ProcessStat, &'
     Ok(stat)
 }
 
-fn reserve_inspection(last: &Mutex<Option<Instant>>, now: Instant) -> Result<(), &'static str> {
-    let mut last = last.lock().map_err(|_| "failed")?;
-    if last.is_some_and(|at| now.duration_since(at) < INSPECTION_COOLDOWN) {
-        return Err("cooldown");
+impl InspectionLimits {
+    // Self-diagnostics and single-PID reads share per-kind slots. A combined
+    // inspection must reserve both or neither, even across reconnects.
+    pub(crate) fn reserve(
+        &self,
+        memory: bool,
+        fds: bool,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        let mut slots = self.slots.lock().map_err(|_| "failed")?;
+        let requested = [memory, fds];
+        if slots.iter().zip(requested).any(|(last, want)| {
+            want && last.is_some_and(|at| now.saturating_duration_since(at) < INSPECTION_COOLDOWN)
+        }) {
+            return Err("cooldown");
+        }
+        for (last, want) in slots.iter_mut().zip(requested) {
+            if want {
+                *last = Some(now);
+            }
+        }
+        Ok(())
     }
-    *last = Some(now);
-    Ok(())
 }
 
 fn proc_error(error: io::Error) -> &'static str {
@@ -495,7 +510,7 @@ fn detailed_memory(dir: &ProcessDir) -> Result<Value, &'static str> {
     }))
 }
 
-fn fd_summary(dir: &ProcessDir) -> Result<Value, &'static str> {
+fn fd_summary(dir: &ProcessDir, own: bool) -> Result<Value, &'static str> {
     let fd_dir = dir.open_child_dir(c"fd").map_err(proc_error)?;
     let items = fs::read_dir(directory_path(&fd_dir)).map_err(proc_error)?;
     let now = Instant::now();
@@ -523,6 +538,11 @@ fn fd_summary(dir: &ProcessDir) -> Result<Value, &'static str> {
             }
         });
         classes[category] += 1;
+    }
+    // When reading our own FD table, the PID directory, FD directory and
+    // read_dir handle are all open in the very table we just enumerated.
+    if own && !truncated {
+        classes[3] = classes[3].saturating_sub(3);
     }
     let limits = read_text(dir, c"limits").unwrap_or_default();
     let soft_limit = limits
@@ -577,20 +597,20 @@ mod tests {
             .any(|item| item["tid"] == pid));
         let memory = detailed_memory(&dir).unwrap();
         assert!(memory["pss_bytes"].as_u64().unwrap() > 0);
-        let fds = fd_summary(&dir).unwrap();
+        let fds = fd_summary(&dir, true).unwrap();
         assert!(fds["count"].as_u64().unwrap() <= MAX_FDS as u64);
     }
 
     #[test]
     fn inspection_slots_cool_down_without_extending_on_rejection() {
         let now = Instant::now();
-        let last = Mutex::new(None);
-        assert!(reserve_inspection(&last, now).is_ok());
+        let last = InspectionLimits::default();
+        assert!(last.reserve(true, false, now).is_ok());
         assert_eq!(
-            reserve_inspection(&last, now + Duration::from_secs(1)),
+            last.reserve(true, false, now + Duration::from_secs(1)),
             Err("cooldown")
         );
-        assert!(reserve_inspection(&last, now + INSPECTION_COOLDOWN).is_ok());
+        assert!(last.reserve(true, false, now + INSPECTION_COOLDOWN).is_ok());
     }
 
     #[test]
@@ -624,6 +644,12 @@ uds_path = "/run/pilotd/hub.sock"
 
         config.process.allow_fd_summary = true;
         assert!(first.sample(&config, pid, start, "fds").is_ok());
+        config.process.allow_memory_inspect = true;
+        assert_eq!(
+            crate::source::diagnostics::Diagnostics::inspect(&config, &limits),
+            Err("busy")
+        );
+        assert!(first.sample(&config, pid, start, "memory").is_ok());
         let mut next_connection = Details::with_limits(limits);
         assert_eq!(
             next_connection.sample(&config, pid, start, "fds"),

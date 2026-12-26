@@ -11,6 +11,7 @@ import {
   fetchNodeLanClientsHistory,
   fetchNodeProbes,
 } from "../api/client";
+import type { FollowJournal, WsConnectionState } from "../api/ws";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import type {
   ActiveLeaseDto,
@@ -56,11 +57,12 @@ import {
   formatPercentDatum,
   type OverviewState,
 } from "../stores/overviewStore";
+import { SystemdServices } from "./SystemdServices";
 
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology";
+export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -99,6 +101,10 @@ type Props = {
   clientsHistoryMode: boolean;
   domainsHistoryMode: boolean;
   flowPaused: boolean;
+  csrfToken: string;
+  pageHidden: boolean;
+  wsState: WsConnectionState;
+  followJournal: FollowJournal;
   subTab: DetailSubTab;
   onBack: () => void;
   onSelectNode?: (nodeId: string) => void;
@@ -173,6 +179,10 @@ export function NodeDetailPage({
   clientsHistoryMode,
   domainsHistoryMode,
   flowPaused,
+  csrfToken,
+  pageHidden,
+  wsState,
+  followJournal,
   subTab,
   onBack,
   onSelectNode,
@@ -1805,6 +1815,13 @@ export function NodeDetailPage({
             >
               网络与拓扑
             </Button>
+            <Button
+              size="small"
+              aria-pressed={subTab === "systemd"}
+              onClick={() => onSubTabChange("systemd")}
+            >
+              系统服务
+            </Button>
           </div>
           {subTab === "flows" && (
             <div className="topbar-group">
@@ -2172,6 +2189,16 @@ export function NodeDetailPage({
               </div>
             </div>
           )
+        ) : subTab === "systemd" ? (
+          <SystemdServices
+            key={nodeId}
+            nodeId={nodeId}
+            online={node?.online === true}
+            csrfToken={csrfToken}
+            pageHidden={pageHidden}
+            wsState={wsState}
+            followJournal={followJournal}
+          />
         ) : (
           <div style={{ display: "grid", gap: 12 }}>
             {topology && (topology.coverage !== "full" || topology.degraded_reason) && (

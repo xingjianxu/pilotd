@@ -19,3 +19,9 @@
 - **节点 Token 生命周期**：每节点独立随机 Token（`plt_...`），明文仅在签发或轮换响应中返回一次；SQLite 仅保存 32 字节 SHA-256 摘要（`node_tokens.token_hash`）。轮换支持短期并存宽限窗口；吊销后立即拒绝新 RPC 并主动关闭该 Token 绑定的存量 `ControlStream`、`TelemetryStream`、`FlowStream`。
 - **本机 UDS**：`/run/pilotd/hub.sock` 置于 `2750 pilotd-hub:pilotd-ipc` 目录并以 `0660` 创建，隔离跨用户访问且仍对每条 RPC 校验节点 ID、Token 与 `x-conn-id`。
 - **日志脱敏**：服务日志不记录密码、会话 Cookie、`csrf_token`、Token 明文或私钥内容。
+
+## 系统服务与日志
+
+登录用户均可查看在线节点的系统服务列表。获准的启停与日志读取沿用固定密码，无二次验证。能接触管理入口的用户可能中断服务或读到日志中的敏感信息，务必先用网络隔离限制来源。启停可能触发 systemd 依赖关系，停止网络或 Agent 服务可能导致失联。
+
+Agent 只接受类型化请求并独立核验本机白名单与服务身份。按[权限配置](reference/agent-config.md)授予所需的系统权限，保持默认普通用户与空 Capabilities。启停操作在 Hub 记录来源、节点、服务、动作及结果。日志正文只按需转发，禁止写入 pilotd 日志、SQLite、补传队列和浏览器持久存储。上游 journald 仍按主机自身策略保留原始记录。外部代理也应禁用响应正文日志和缓存。

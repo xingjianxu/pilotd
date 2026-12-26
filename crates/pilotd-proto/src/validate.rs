@@ -21,6 +21,39 @@ pub enum ProtocolError {
     MissingMetadata(&'static str),
 }
 
+/// Accept only a complete system service name, with optional escaped bytes.
+/// Uninstantiated templates are for listing only.
+pub fn valid_systemd_service_name(name: &str, allow_template: bool) -> bool {
+    let Some(stem) = name.strip_suffix(".service") else {
+        return false;
+    };
+    if name.len() > 255 || stem.is_empty() || stem.starts_with('@') {
+        return false;
+    }
+    if let Some((_, instance)) = stem.split_once('@') {
+        if instance.contains('@') || (!allow_template && instance.is_empty()) {
+            return false;
+        }
+    }
+
+    let mut bytes = stem.as_bytes().iter().copied();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                if bytes.next() != Some(b'x')
+                    || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                    || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
+                {
+                    return false;
+                }
+            }
+            b if b.is_ascii_alphanumeric() || b":_.-@".contains(&b) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 impl ProtocolError {
     pub fn into_status(self) -> Status {
         match self {

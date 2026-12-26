@@ -534,6 +534,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             body: Some(AgentCtrlBody::Hello(HelloReq {
                 node_id: "node-a".into(),
                 session_id: vec![0xAA; 16],
+                supports_systemd: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
             })),
@@ -542,7 +543,10 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .unwrap();
     let mut a_ctrl_in = client_a.open_control_stream(a_ctrl_rx).await.unwrap();
     let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
-        Some(HubCtrlBody::HelloAck(a)) => a.conn_id,
+        Some(HubCtrlBody::HelloAck(a)) => {
+            assert!(a.supports_systemd);
+            a.conn_id
+        }
         other => panic!("expected HelloAck, got {other:?}"),
     };
     let (_a_tel_tx, a_tel_rx) = mpsc::channel::<TelemetryFrame>(4);
@@ -558,6 +562,96 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .send_flow_stream(&cid_for_flow, a_flow_rx)
             .await
     });
+
+    // Only the authenticated node and current control connection can respond.
+    use pilotd_proto::v1::{JournalEntry, SystemdOperation, SystemdResponse};
+    let (_bad_tx, bad_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_a
+            .open_systemd_stream("unknown", bad_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (_other_tx, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_systemd_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (services_tx, services_rx) = mpsc::channel(2);
+    let mut services_in = client_a
+        .open_systemd_stream(&conn_id_a, services_rx)
+        .await
+        .unwrap();
+    let path = "/api/v1/nodes/node-a/systemd";
+    let cookie = || vec![(COOKIE.as_str(), cookie_pair.clone())];
+    let (status, ..) = https_h1_request(
+        port,
+        &ca_pem,
+        "GET",
+        &format!("{path}/services"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("{path}/actions"),
+        cookie(),
+        Some(json!({"unit":"test.service","action":"stop"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, ..) = https_h1_request(
+        port,
+        &ca_pem,
+        "POST",
+        &format!("{path}/actions"),
+        vec![
+            (COOKIE.as_str(), cookie_pair.clone()),
+            ("x-csrf-token", csrf.clone()),
+        ],
+        Some(json!({"unit":"test.service","action":"restart"})),
+    )
+    .await;
+    assert!(status.is_client_error());
+    let agent = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), services_in.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.operation(), SystemdOperation::Logs);
+        assert_eq!(req.unit, "test.service");
+        assert_eq!(req.cursor, "first");
+        let response = SystemdResponse {
+            request_id: req.request_id,
+            entries: vec![JournalEntry {
+                cursor: "old".into(),
+                message: "journal-test-marker".into(),
+                priority: 6,
+                timestamp_ms: 123456,
+            }],
+            ..Default::default()
+        };
+        services_tx.send(response).await.unwrap();
+    };
+    let log_url = format!("{path}/logs?unit=test.service&cursor=first");
+    let read = https_h1_request(port, &ca_pem, "GET", &log_url, cookie(), None);
+    let ((), (status, headers, body, _)) = tokio::join!(agent, read);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["entries"][0]["message"], "journal-test-marker");
+    assert_eq!(page["entries"][0]["timestamp_ms"], 123456);
 
     // 7. Rotate node-a token: both old and new tokens authenticate during grace window.
     let (st_rot, _, rot_body, _) = https_h1_request(
@@ -601,7 +695,11 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     .await;
     assert_eq!(st_rev, StatusCode::OK);
     let rev_json: Value = serde_json::from_str(&rev_body).unwrap();
-    assert!(rev_json["closed_streams"].as_u64().unwrap() >= 3);
+    assert!(rev_json["closed_streams"].as_u64().unwrap() >= 4);
+    let service_end = tokio::time::timeout(Duration::from_secs(2), services_in.message())
+        .await
+        .unwrap();
+    assert!(!matches!(service_end, Ok(Some(_))));
 
     // Control stream receives ErrorNotice(TOKEN_REVOKED) or Unauthenticated
     let ctrl_msg = tokio::time::timeout(Duration::from_secs(2), a_ctrl_in.message())

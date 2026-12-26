@@ -877,6 +877,51 @@ pub struct UpdateNodeConfigRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SystemdServiceDto {
+    pub name: String,
+    pub description: String,
+    pub active_state: String,
+    pub sub_state: String,
+    pub unit_file_state: String,
+    pub can_control: bool,
+    pub can_log: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SystemdServicesResponseDto {
+    pub services: Vec<SystemdServiceDto>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemdActionDto {
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SystemdActionRequestDto {
+    pub unit: String,
+    pub action: SystemdActionDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct JournalEntryDto {
+    pub cursor: String,
+    #[ts(type = "number")]
+    pub timestamp_ms: i64,
+    pub priority: u32,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SystemdLogsResponseDto {
+    pub entries: Vec<JournalEntryDto>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsClientMessage {
     Subscribe {
@@ -892,6 +937,13 @@ pub enum WsClientMessage {
     Ping {
         id: String,
     },
+    JournalFollow {
+        node_id: String,
+        unit: String,
+        #[serde(default)]
+        cursor: String,
+    },
+    JournalCancel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -927,6 +979,12 @@ pub enum WsServerMessage {
     },
     Error {
         message: String,
+    },
+    Journal {
+        node_id: String,
+        unit: String,
+        entries: Vec<JournalEntryDto>,
+        error: String,
     },
 }
 
@@ -999,6 +1057,9 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigDetailDto::export_all_to(out_dir)?;
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
+    SystemdServicesResponseDto::export_all_to(out_dir)?;
+    SystemdActionRequestDto::export_all_to(out_dir)?;
+    SystemdLogsResponseDto::export_all_to(out_dir)?;
     WsClientMessage::export_all_to(out_dir)?;
     WsServerMessage::export_all_to(out_dir)?;
 

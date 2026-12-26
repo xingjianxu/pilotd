@@ -18,6 +18,9 @@ import type {
   RotateTokenRequestDto,
   RotateTokenResponseDto,
   SessionResponseDto,
+  SystemdActionRequestDto,
+  SystemdLogsResponseDto,
+  SystemdServicesResponseDto,
   TokenListResponseDto,
   UpdateNodeConfigRequestDto,
 } from "../generated";
@@ -184,6 +187,72 @@ export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/topology`,
     { method: "GET" },
   );
+}
+
+export function fetchSystemdServices(nodeId: string, signal: AbortSignal) {
+  return requestJson<SystemdServicesResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/systemd/services`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
+export function sendSystemdAction(
+  nodeId: string,
+  csrfToken: string,
+  request: SystemdActionRequestDto,
+  signal: AbortSignal,
+) {
+  return requestJson<SystemdServicesResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/systemd/actions`,
+    { method: "POST", headers: { "X-CSRF-Token": csrfToken }, body: JSON.stringify(request), signal },
+  );
+}
+
+export function fetchSystemdLogs(
+  nodeId: string,
+  unit: string,
+  cursor: string | undefined,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ unit });
+  if (cursor) params.set("cursor", cursor);
+  return requestJson<SystemdLogsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/systemd/logs?${params}`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
+export function systemdErrorLabel(error: unknown): string {
+  if (error instanceof ApiError && error.status === 401) return "会话已失效，请重新登录。";
+  const code = error instanceof ApiError ? error.message : error;
+  switch (code) {
+    case "denied":
+      return "Agent 本机未授权此操作。";
+    case "invalid":
+      return "服务名称或日志游标无效。";
+    case "unsupported":
+      return "该节点不支持此功能，或 systemd 与 journald 不可用。";
+    case "permission_denied":
+      return "Agent 缺少系统权限，请检查节点的 Polkit 或 journal 读取授权。";
+    case "not_found":
+      return "该服务已不存在，请刷新服务列表。";
+    case "cursor_expired":
+      return "日志游标已失效，请查看最新日志。";
+    case "failed":
+      return "systemd 操作失败，请检查服务状态和日志。";
+    case "timeout":
+      return "节点响应超时，请稍后刷新。";
+    case "busy":
+      return "节点正在处理其他系统服务请求，请稍后再试。";
+    case "offline":
+      return "节点离线。";
+    case "unavailable":
+      return "节点的系统服务连接暂不可用。";
+    case "result_unknown":
+      return "操作结果未知。请先确认服务的最新状态，再决定是否重试。";
+    default:
+      return "无法获取系统服务数据，请稍后刷新。";
+  }
 }
 
 export async function fetchNodeProbes(nodeId: string): Promise<NodeProbesResponseDto> {

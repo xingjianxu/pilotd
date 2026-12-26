@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流与一条可选的系统服务管理流。
 
 ```protobuf
 service PilotdService {
@@ -12,6 +12,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 ```
 
@@ -29,6 +30,9 @@ service PilotdService {
 | `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
+| `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
+
+仅当 `HelloReq` 与 `HelloAck` 均设置 `supports_systemd` 时开启服务流，沿用当前节点、Token 及 `x-conn-id` 校验。操作限定为 List、Start、Stop、Logs、Follow 和 Cancel。按请求 ID 关联响应，连接切换即丢弃旧请求，严禁补传。Logs 返回游标之前的记录，Follow 返回之后的记录，均不含游标本身。空游标读取最新一页。每页按时间升序，最多 200 条，内容受 256 KiB 预算限制。
 
 编码约定：IPv4/IPv6/MAC/WireGuard 公钥采用紧凑原始 `bytes`（4/16/6/32 字节）；丢包率使用百万分比整数 `loss_ppm`；温度使用毫摄氏度 `temp_millicelsius`；真实零值设置 `DATA_QUALITY_OK` 与显式零值，无数据设置 `DATA_QUALITY_NO_DATA` 且省略数值字段。
 
@@ -52,6 +56,9 @@ service PilotdService {
 | `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计，`capacity` 返回生效历史保留期及后台缓存的 SQLite 容量、增长、进程写入和 checkpoint 采样 |
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
+| `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
+| `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
+| `GET /api/v1/nodes/{node_id}/systemd/logs` | 会话 | 必填 `unit`，可选 `cursor`，返回 `entries` 和 `has_more`，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/metrics` | 会话 | 参数：`metric_id`（必填）、`labels_json`、`start_ms`、`end_ms` |
 | `GET /api/v1/nodes/{node_id}/history` | 会话 | 参数：`metric_ids`（逗号分隔，最多 `16` 个）、`labels_json`、`start_ms`、`end_ms`（跨度上限 `366` 天）、`max_points`（默认 `300`，上限 `2000`） |
 | `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线。默认 `cpu=total`。有有效逐核订阅时，`cpu=cores` 取首个可用核心，`cpu=cpu0` 等选择相应核心。可用 `iface` 选择接口 |
@@ -94,6 +101,8 @@ service PilotdService {
 }
 ```
 
+服务日志独立使用 `{"type":"journal_follow","node_id":"router-main","unit":"nginx.service","cursor":""}` 跟随，每条连接最多跟随一个服务。发送 `{"type":"journal_cancel"}` 取消。游标失效时重新查询。
+
 也支持心跳消息：`{ "type": "ping", "id": "req-1" }`。
 
 ### 服务端消息（`WsServerMessage`）
@@ -106,5 +115,6 @@ service PilotdService {
 | `flow_cleared` | `node_id`，最后一个订阅释放或授权撤销时清空前端明细视图 |
 | `topology` | `topology`（`NodeTopologyDto`），最新拓扑快照 |
 | `lease_status` | `node_id`、`leases`（`ActiveLeaseDto[]`），当前生效的提频租约 |
+| `journal` | `node_id`、`unit`、`entries` 和 `error`，仅发送给请求方 |
 | `pong` | `id`、`server_time_ms`，心跳应答 |
 | `error` | `message`，订阅参数或权限错误提示 |

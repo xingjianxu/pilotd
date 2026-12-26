@@ -24,10 +24,10 @@ features:
     details: 直接读取 /proc、/sys、Netlink、systemd D-Bus 与 Socket，禁止周期性派生外部命令。基础模式默认清空 Capabilities 且零监听端口。
   - title: 单端口复用与 UDS 一致化
     details: pilotd-hub 在 0.0.0.0:8443 同时复用 TLS 1.3 Web/REST、WebSocket 与 HTTP/2 gRPC；同机采集通过 /run/pilotd/hub.sock 共享同一数据模型。
-  - title: 三路逻辑流与有界断网补传
+  - title: 独立逻辑流与有界断网补传
     details: ControlStream、TelemetryStream 与 FlowStream 分离；断网期间在有界内存环内缓存并按序补传，溢出显式登记 SequenceGap，累计 ACK 幂等防重。
-  - title: 只读观测与本地最小权限策略
-    details: 不提供远程命令执行 RPC。Hub 下发配置与提频租约一律受 Agent 本地策略与资源上限钳制，拒绝或钳制后回报实际生效值。
+  - title: 系统服务与本地最小权限策略
+    details: 按本机白名单启停服务、按需查看日志，日志正文不另存。Hub 下发配置与提频租约一律受 Agent 本地策略与资源上限钳制，拒绝或钳制后回报实际生效值。
   - title: 可选纯 Rust Aya eBPF 与域名归属
     details: 独立可选构建 eBPF TC 与 cgroup_skb 计量字节码，区分卸载覆盖与策略标记；单独授权后支持 DNS/TLS SNI 域名归属估算与 30 天排行。
   - title: 单二进制内嵌 Web 与 Arch 打包

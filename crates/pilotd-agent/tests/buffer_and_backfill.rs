@@ -306,6 +306,20 @@ struct MockHub {
 
 #[tonic::async_trait]
 impl PilotdService for MockHub {
+    type SystemdStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::SystemdRequest, Status>>
+                + Send,
+        >,
+    >;
+
+    async fn systemd_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::SystemdResponse>>,
+    ) -> Result<Response<Self::SystemdStreamStream>, Status> {
+        panic!("agent must not open systemd stream without negotiation");
+    }
+
     type ControlStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<HubControl, Status>> + Send>>;
     type TelemetryStreamStream =
@@ -340,6 +354,7 @@ impl PilotdService for MockHub {
                                 protocol_version: 1,
                                 server_time_ms: 0,
                                 resync_required: false,
+                                supports_systemd: false,
                             })),
                         }))
                         .await;
@@ -453,6 +468,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
     let _ = addr;
 
     let cfg = AgentConfig {
+        systemd: Default::default(),
         node: NodeConfig {
             node_id: "n-evict".into(),
             state_dir: dir.join("state"),

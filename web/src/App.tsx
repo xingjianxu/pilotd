@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Card, MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchNodeTopology, fetchOverview, fetchSession, logout } from "./api/client";
-import { PilotdWsClient, type SubscribeMessage, type WsConnectionState } from "./api/ws";
+import { PilotdWsClient, type FollowJournal, type SubscribeMessage, type WsConnectionState } from "./api/ws";
 import type {
   ActiveLeaseDto,
   FlowSnapshotDto,
@@ -11,7 +11,7 @@ import type {
 } from "./generated";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
-import { NodeDetailPage } from "./pages/NodeDetailPage";
+import { NodeDetailPage, type DetailSubTab } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 import {
@@ -23,7 +23,6 @@ import {
 } from "./stores/overviewStore";
 
 type ActiveTab = "overview" | "detail" | "config" | "tokens";
-type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology";
 
 declare global {
   interface Window {
@@ -60,6 +59,10 @@ export default function App() {
   const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
 
   const wsRef = useRef<PilotdWsClient | null>(null);
+  const followJournal: FollowJournal = useCallback(
+    (request, onMessage) => wsRef.current?.followJournal(request, onMessage) ?? null,
+    [],
+  );
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
   const wsStateRef = useRef(wsState);
@@ -427,6 +430,10 @@ export default function App() {
             clientsHistoryMode={clientsHistoryMode}
             domainsHistoryMode={domainsHistoryMode}
             flowPaused={flowPaused}
+            csrfToken={session.csrf_token}
+            pageHidden={pageHidden}
+            wsState={wsState}
+            followJournal={followJournal}
             subTab={detailSubTab}
             onBack={() => setActiveTab("overview")}
             onSelectNode={handleOpenNodeDetail}

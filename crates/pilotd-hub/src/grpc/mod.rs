@@ -8,7 +8,7 @@ use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer
 use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     ErrorCode, ErrorNotice, FlowSnapshot, FlowStreamAck, HelloAck, HubControl, MetricAck,
-    ModuleConfig, TelemetryFrame,
+    ModuleConfig, SystemdRequest, SystemdResponse, TelemetryFrame,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -229,6 +229,9 @@ impl PilotdService for PilotdGrpcService {
     type TelemetryStreamStream =
         Pin<Box<dyn tokio_stream::Stream<Item = Result<MetricAck, Status>> + Send>>;
 
+    type SystemdStreamStream =
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<SystemdRequest, Status>> + Send>>;
+
     async fn control_stream(
         &self,
         request: Request<Streaming<AgentControl>>,
@@ -389,6 +392,7 @@ impl PilotdService for PilotdGrpcService {
                                 protocol_version: PROTOCOL_VERSION,
                                 server_time_ms: now_ms(),
                                 resync_required,
+                                supports_systemd: hello.supports_systemd,
                             })),
                         };
                         if tx.send(Ok(ack)).await.is_err() {
@@ -741,5 +745,69 @@ impl PilotdService for PilotdGrpcService {
             }
         }
         Ok(Response::new(CpuDetailStreamAck { received_snapshots }))
+    }
+
+    async fn systemd_stream(
+        &self,
+        request: Request<Streaming<SystemdResponse>>,
+    ) -> Result<Response<Self::SystemdStreamStream>, Status> {
+        let token = authenticate_rpc(&self.tokens, request.metadata())?;
+        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
+        if binding.node_id != token.node_id {
+            return Err(Status::unauthenticated("x-node-id mismatch"));
+        }
+        let streams = self.tokens.streams().clone();
+        let cancel = streams
+            .attach_data_stream(&token.token_id, &token.node_id, &binding.conn_id)
+            .ok_or_else(|| {
+                Status::unauthenticated("x-conn-id is not active for authenticated node/token")
+            })?;
+        let guard = DataStreamGuard {
+            streams,
+            token_id: token.token_id,
+            conn_id: binding.conn_id,
+            cancel,
+        };
+        if guard.cancel.is_cancelled() || !self.tokens.is_token_active(&guard.token_id) {
+            return Err(data_cancel_status(&guard.cancel));
+        }
+        if !self
+            .nodes
+            .supports_systemd_on(&token.node_id, &guard.conn_id)
+        {
+            return Err(Status::failed_precondition(
+                "systemd capability was not negotiated",
+            ));
+        }
+        let (mut stream, outgoing) = self
+            .nodes
+            .systemd
+            .attach(guard.conn_id.clone(), guard.cancel.clone())
+            .map_err(|error| match error {
+                crate::systemd::SystemdError::Busy => {
+                    Status::already_exists("systemd stream already connected")
+                }
+                _ => Status::internal("could not open systemd stream"),
+            })?;
+        let mut inbound = request.into_inner();
+        tokio::spawn(async move {
+            let guard = guard;
+            let status = loop {
+                tokio::select! {
+                    biased;
+                    _ = guard.cancel.cancelled() => break Some(data_cancel_status(&guard.cancel)),
+                    _ = stream.closed_by_client() => break None,
+                    result = inbound.message() => match result {
+                        Ok(Some(response)) => stream.reply(response),
+                        Ok(None) => break None,
+                        Err(_) => break Some(Status::invalid_argument("invalid systemd response")),
+                    }
+                }
+            };
+            if let Some(status) = status {
+                stream.close_with_status(status);
+            }
+        });
+        Ok(Response::new(Box::pin(outgoing)))
     }
 }

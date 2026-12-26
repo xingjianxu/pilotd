@@ -32,3 +32,9 @@ max_flow_entries = 2000
 [runtime]
 status_file = "/var/lib/pilotd/agent/status.json"
 pid_file = "/var/lib/pilotd/agent/agent.pid"
+
+# Exact canonical system service names only. These lists are independent of
+# collector.systemd_units. Host Polkit / journal permissions are also required.
+[systemd]
+control_allowlist = []
+log_allowlist = []

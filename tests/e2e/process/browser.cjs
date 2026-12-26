@@ -6,9 +6,9 @@ function matches(request, scope) {
     request.postDataJSON()?.scope === scope;
 }
 
-async function responseFor(page, scope, action) {
+async function responseFor(page, scope, action, accept = () => true) {
   const [response] = await Promise.all([
-    page.waitForResponse((response) => matches(response.request(), scope) && response.ok()),
+    page.waitForResponse((response) => matches(response.request(), scope) && accept(response.request().postDataJSON()) && response.ok()),
     action(),
   ]);
   return response.json();

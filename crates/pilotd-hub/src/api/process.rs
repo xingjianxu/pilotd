@@ -82,7 +82,7 @@ pub(super) async fn query(
             Err(error) => return request_error(error),
         };
         if agent {
-            return agent_response(
+            return super::diagnostics::agent_response(
                 session,
                 query.threads,
                 query.inspect,
@@ -96,46 +96,6 @@ pub(super) async fn query(
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-fn agent_response(session: String, threads: bool, inspect: bool, bytes: &[u8]) -> Response {
-    use serde_json::Value;
-    let invalid = || json_error(StatusCode::BAD_GATEWAY, "failed");
-    let Ok(mut data) = serde_json::from_slice::<Value>(bytes) else {
-        return invalid();
-    };
-    if !data["sampled_at_ms"].is_u64() || !data["sampling_ms"].is_number() {
-        return invalid();
-    }
-    if inspect {
-        if data.get("memory").is_none() || data.get("fd_summary").is_none() {
-            return invalid();
-        }
-    } else {
-        if !data["pid"].is_u64()
-            || !data["start_ticks"].is_string()
-            || !data["resource"].is_object()
-            || !data["transport"].is_object()
-            || !data["modules"].is_array()
-            || !data["min_interval_ms"]
-                .as_u64()
-                .is_some_and(|n| (1000..=10000).contains(&n))
-        {
-            return invalid();
-        }
-        if !threads {
-            data["threads"] = Value::Null;
-        }
-        if !data["threads"].is_null()
-            && !data["threads"]["rows"]
-                .as_array()
-                .is_some_and(|rows| rows.len() <= 128)
-        {
-            return invalid();
-        }
-    }
-    data["session"] = Value::String(session);
-    Json(data).into_response()
 }
 
 fn list_response(session: String, io: bool, bytes: &[u8]) -> Response {

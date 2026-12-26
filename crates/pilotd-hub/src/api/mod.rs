@@ -1,4 +1,5 @@
 pub mod assets;
+mod diagnostics;
 pub mod dto;
 pub mod overview;
 mod process;

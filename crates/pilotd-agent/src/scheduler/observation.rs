@@ -91,10 +91,10 @@ impl Observations {
         entry.missed_periods = entry.missed_periods.saturating_add(tick.missed_periods);
     }
 
-    pub(super) fn refresh(self: &Arc<Self>) -> HashMap<String, CollectionObservation> {
+    pub(super) fn refresh(self: &Arc<Self>) {
         let now = Instant::now();
         let Ok(mut guard) = self.window.lock() else {
-            return HashMap::new();
+            return;
         };
         let wake_task = guard.as_ref().is_none_or(|window| now >= window.expires);
         let window = guard.get_or_insert_with(|| Window {
@@ -114,6 +114,16 @@ impl Observations {
             let started = window.started;
             tokio::spawn(async move { this.expire(started).await });
         }
+    }
+
+    pub(super) fn snapshot(&self) -> HashMap<String, CollectionObservation> {
+        let now = Instant::now();
+        let Ok(mut guard) = self.window.lock() else {
+            return HashMap::new();
+        };
+        let Some(window) = guard.as_mut().filter(|w| now < w.expires) else {
+            return HashMap::new();
+        };
         window
             .modules
             .iter_mut()
@@ -193,6 +203,16 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn late_read_after_disconnect_does_not_renew_observation() {
+        let window = Arc::new(Observations::default());
+        window.refresh();
+        assert!(window.active());
+        window.clear();
+        assert!(window.snapshot().is_empty());
+        assert!(!window.active());
+    }
 
     #[test]
     fn percentile_requires_samples_and_expires_old_measurements() {

@@ -7,7 +7,7 @@ runBrowser(process.argv[2], async (page, { click, requests }) => {
   assert.equal(first.list_scan ?? null, null);
   const panel = page.getByRole("region", { name: "Agent 诊断", exact: true });
   const lookup = (name) => panel.getByRole("button", { name, exact: true });
-  const threads = await responseFor(page, "agent", () => lookup("查看线程").click());
+  const threads = await responseFor(page, "agent", () => lookup("查看线程").click(), (body) => body.threads === true);
   assert.ok(threads.threads.rows.length > 0);
   const table = panel.getByRole("region", { name: "Agent 线程", exact: true });
   await table.waitFor();

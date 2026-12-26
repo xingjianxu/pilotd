@@ -144,8 +144,12 @@ impl SchedulerHandle {
         self.observations.active()
     }
 
+    pub(crate) fn refresh_diagnostics(&self) {
+        self.observations.refresh();
+    }
+
     pub(crate) fn diagnostics(&self) -> Vec<ModuleDiagnostics> {
-        let mut observations = self.observations.refresh();
+        let mut observations = self.observations.snapshot();
         let mut leases = HashMap::new();
         if let Ok(guard) = self.leases.lock() {
             let now = tokio::time::Instant::now();

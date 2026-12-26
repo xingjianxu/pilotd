@@ -185,6 +185,7 @@ impl ProcessWorker {
                             }
                         };
                         let request_id = request.request_id;
+                        let observe = request.scope == "agent" && !request.inspect;
                         // A cancelled or timed-out task still owns the permit until the
                         // blocking syscall exits, including across reconnects.
                         let sample = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
@@ -218,6 +219,13 @@ impl ProcessWorker {
                         };
                         match sample {
                             Ok(bytes) if bytes.len() <= MAX_PROCESS_FRAME - 32 => {
+                                // Only the connected async task can renew the lease. Blocking
+                                // jobs may outlive cancellation or the response deadline.
+                                if observe {
+                                    if let Some(scheduler) = &self.scheduler {
+                                        scheduler.refresh_diagnostics();
+                                    }
+                                }
                                 response.snapshot_json = bytes
                             }
                             Ok(_) => response.error = "failed".into(),

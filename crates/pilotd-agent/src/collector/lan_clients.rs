@@ -161,10 +161,6 @@ impl Collector for LanClientsCollector {
                 issues.push("dhcp leases unauthorized (allow_dhcp_leases=false)".into());
                 Vec::new()
             }
-            LeaseReadResult::Unconfigured => {
-                issues.push("dhcp lease file not configured".into());
-                Vec::new()
-            }
             LeaseReadResult::Failed(e) => {
                 issues.push(e);
                 Vec::new()

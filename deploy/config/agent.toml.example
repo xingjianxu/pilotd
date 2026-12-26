@@ -32,7 +32,8 @@ allow_ebpf_tc = true
 allow_ebpf_cgroup = true
 allow_conntrack_details = true
 allow_domain_tracking = true
-# Set dhcp_lease_file for dnsmasq. Hostname association and on-demand queries are independent.
+# Omit dhcp_lease_file to discover dnsmasq leases. An explicit path disables discovery.
+# Hostname association and on-demand queries are independent.
 allow_dhcp_leases = true
 allow_dhcp_query = true
 # dhcp_lease_file = "/var/lib/misc/dnsmasq.leases"

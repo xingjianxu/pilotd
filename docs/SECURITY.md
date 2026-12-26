@@ -30,7 +30,7 @@
 
 ## DHCP 租约
 
-本机配置租约文件后，除非设置 `allow_dhcp_query = false`，所有已登录用户都能查看租约中的 IP、MAC、主机名和客户端 ID。仅在可信管理网络启用，为 Agent 提供受信任租约文件的只读权限。Hub 无法选择文件路径或写入租约。查询结果不进入日志、历史库或浏览器持久存储。原有 `allow_dhcp_leases` 只控制终端流量关联。
+Agent 默认[自动查找 dnsmasq 租约文件](reference/agent-config.md#在-hub-查看-ipv4-租约)。升级前未指定路径的节点也会生效。除非设置 `allow_dhcp_query = false`，所有已登录用户都能查看租约中的 IP、MAC、主机名和客户端 ID。仅在可信管理网络启用，为 Agent 提供受信任租约文件的只读权限。Hub 无法选择文件路径或写入租约。查询结果不进入日志、历史库或浏览器持久存储。`allow_dhcp_leases` 只控制终端流量关联。
 
 ## 系统服务与日志
 

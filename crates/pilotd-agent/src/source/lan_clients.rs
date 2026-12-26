@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +6,7 @@ use pilotd_proto::v1::TrafficDirection;
 
 use crate::source::NeighborReading;
 
-use super::dhcp::lease_fields;
+use super::dhcp::{lease_fields, read_leases, MAX_FILE_BYTES};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DhcpLeaseRecord {
@@ -23,7 +22,6 @@ pub struct DhcpLeaseRecord {
 pub enum LeaseReadResult {
     Authorized(Vec<DhcpLeaseRecord>),
     Unauthorized,
-    Unconfigured,
     Failed(String),
 }
 
@@ -36,7 +34,7 @@ pub fn parse_dnsmasq_leases(content: &str, scope: &str, now_secs: i64) -> Vec<Dh
             continue;
         };
         let expires_at_secs = fields.expires_at_secs;
-        if expires_at_secs != 0 && expires_at_secs < now_secs {
+        if expires_at_secs != 0 && expires_at_secs <= now_secs {
             continue;
         }
         out.push(DhcpLeaseRecord {
@@ -61,11 +59,16 @@ pub fn read_dhcp_leases_if_authorized(
     if !allow_dhcp_leases {
         return LeaseReadResult::Unauthorized;
     }
-    let Some(path) = lease_file else {
-        return LeaseReadResult::Unconfigured;
-    };
-    match fs::read_to_string(path) {
-        Ok(content) => LeaseReadResult::Authorized(parse_dnsmasq_leases(&content, scope, now_secs)),
+    match read_leases(lease_file) {
+        Ok(bytes) if bytes.len() > MAX_FILE_BYTES => {
+            LeaseReadResult::Failed("DHCP lease file too large".into())
+        }
+        Ok(bytes) => match std::str::from_utf8(&bytes) {
+            Ok(content) => {
+                LeaseReadResult::Authorized(parse_dnsmasq_leases(content, scope, now_secs))
+            }
+            Err(_) => LeaseReadResult::Failed("invalid DHCP lease file encoding".into()),
+        },
         Err(e) => LeaseReadResult::Failed(format!("failed to read DHCP lease file: {e}")),
     }
 }

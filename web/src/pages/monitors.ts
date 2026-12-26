@@ -1,5 +1,6 @@
 import type { Monitor } from "./SystemMonitor";
 import { diskKey, DiskIoPanel } from "./DiskIoPanel";
+import { PsiPanel } from "./PsiPanel";
 
 export const monitors = [
   {
@@ -8,6 +9,10 @@ export const monitors = [
       "read_bytes_rate", "write_bytes_rate", "read_ops_rate", "write_ops_rate",
       "read_await_ms", "write_await_ms", "busy_pct", "queue_depth", "in_flight",
     ].map((id) => "sys.disk_io." + id),
+  },
+  {
+    id: "psi", title: "资源压力 PSI", Panel: PsiPanel,
+    metrics: ["sys.psi.avg10_pct", "sys.psi.avg60_pct", "sys.psi.avg300_pct"],
   },
 ] as const satisfies readonly Monitor[];
 

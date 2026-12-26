@@ -63,7 +63,7 @@ export function PsiPanel({ series, theme, live }: MonitorProps) {
   }));
 
   return (
-    <section aria-label="系统资源压力 PSI">
+    <>
       <div className="section-header">
         <div className="topbar-group" role="group" aria-label="资源">
           {resources.map(([id, text]) => (
@@ -82,6 +82,6 @@ export function PsiPanel({ series, theme, live }: MonitorProps) {
       {views.map(({ id, name, lines }) => (
         <MonitorChart key={id} title={name} unit="%" theme={theme} lines={lines} />
       ))}
-    </section>
+    </>
   );
 }

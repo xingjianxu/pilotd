@@ -46,12 +46,21 @@ echo 1 >"$disk/diskseq"
 echo "0 0 0 0 0 0 0 0 0 0 0" >"$disk/stat"
 cp -r "$disk" "$root/sys/block/vdb"
 echo 8:16 >"$root/sys/block/vdb/dev"
+mkdir -p "$root/proc/pressure"
+for name in stat softirqs meminfo loadavg self net; do
+  ln -s "/proc/$name" "$root/proc/$name"
+done
+for resource in cpu memory io; do
+  echo 'some avg10=1.25 avg60=0.50 avg300=0.00 total=240' >"$root/proc/pressure/$resource"
+  echo 'full avg10=0.12 avg60=0.15 avg300=0.01 total=20' >>"$root/proc/pressure/$resource"
+done
 cat >>"$root/etc/agent.toml" <<CONF
 
 [collector]
 default_interval_ms = 1000
 systemd_units = []
 sys_root = "$root/sys"
+proc_root = "$root/proc"
 CONF
 "$root/bin/pilotd-agent" --config "$root/etc/agent.toml" >>"$root/logs/agent.log" 2>&1 &
 agent=$!
@@ -74,6 +83,8 @@ mv "$disk/stat.new" "$disk/stat"
 wait_for_result monitors/disk-io 'any(.series[]; .metric_id == "sys.disk_io.read_await_ms" and (.values | index(5)) != null)'
 history="history?start_ms=$(date -d '1 hour ago' +%s000)&end_ms=$(date -d '1 minute' +%s000)&metric_ids="
 wait_for_result "${history}sys.disk_io.read_bytes_rate" '([.series[].points[].delta_sum] | add) == 1048576'
+wait_for_result monitors/psi '(.series | length) == 15 and any(.series[]; .values[-1] == 1.25)'
+wait_for_result "${history}sys.psi.avg10_pct" 'any(.series[].points[]; .weighted_mean == 1.25)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
 fi

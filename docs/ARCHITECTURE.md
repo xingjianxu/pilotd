@@ -284,7 +284,7 @@ max_flow_entries = 2000
 
 | 模块 | 数据源与权限 | 输出及降级行为 |
 | :--- | :--- | :--- |
-| `sys` | 普通用户读取 `/proc/stat`、`/proc/softirqs`、`/proc/meminfo`、`/proc/loadavg`、`/sys/block`、hwmon 和 systemd D-Bus | 常规指标包含整机 CPU、SoftIRQ、IOwait、`NET_RX` / `NET_TX` 汇总、内存与 Swap、[物理内存分层及参考指标](reference/api-and-protocol.md#内存序列)、负载、[磁盘 I/O](guide/disk-io.md)、温度、服务状态和重启次数。逐核 CPU 指标只用于按需实时快照。 |
+| `sys` | 普通用户读取 `/proc/stat`、`/proc/softirqs`、`/proc/meminfo`、`/proc/loadavg`、`/proc/pressure`、`/sys/block`、hwmon 和 systemd D-Bus | 常规指标包含整机 CPU、SoftIRQ、IOwait、`NET_RX` / `NET_TX` 汇总、内存与 Swap、[物理内存分层及参考指标](reference/api-and-protocol.md#内存序列)、负载、[磁盘 I/O](guide/disk-io.md)、[资源压力 PSI](guide/psi.md)、温度、服务状态和重启次数。逐核 CPU 指标只用于按需实时快照。 |
 | `net_if` | 基础 Netlink 和 sysfs 无额外权限，WireGuard 等按需授予 `CAP_NET_ADMIN` | 吞吐、PPS、丢包、错包。增强项含 PPPoE 在线时长、VLAN、WireGuard Peer 握手与流量、路由及邻居表。仅输出公钥和必要统计。 |
 | `conntrack` | 容量读 `nf_conntrack_count` / `nf_conntrack_max`。异常走 ctnetlink 每 CPU 统计，连接明细另需本地授权 | 低频提供数量、容量、使用率、插入失败和丢弃。TCP 状态、连接快照和 NAT 映射仅在获准订阅期间提供。 |
 | `lan_clients` | eBPF TC、邻居表及可选的本地授权 DHCP 租约。获准连接明细可提供按需连接数 | 关联采集时刻的 IP、MAC 和租约身份，提供上下行流量和订阅范围内的终端活跃连接数。未能识别身份时保留未知项。 |
@@ -493,6 +493,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | 场景 | 操作与通过条件 |
 | :--- | :--- |
 | 磁盘 I/O | 对照整盘计数差和单调时长，验证空闲、热插拔、计数回退、历史缺口和切页释放。 |
+| 资源压力 PSI | 对照 CPU、内存和 I/O 压力窗口，验证零值、缺行、读取失败、恢复以及实时与历史切换。 |
 | 内存分层 | 核对物理分层总量、共享缓存扣除、Swap 与参考线、跨批次采样及历史缺口。验证四图和实时独立切换、旧节点降级和切页释放 |
 | 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认关闭、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |
 | 远程终端 | 隔离 SSH 服务验证主机密钥、独立认证、PTY 交互、窗口调整、并发、慢客户端、登出与撤权。确认默认关闭，终端内容不进入 pilotd 日志或存储 |

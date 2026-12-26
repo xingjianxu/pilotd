@@ -19,11 +19,18 @@ async function run() {
     await click("详情");
     for (const [id, name, text] of [
       ["disk-io", "磁盘 I/O", "读写吞吐"],
+      ["psi", "资源压力 PSI", "1.25%"],
     ]) {
       await click(name);
       const panel = page.getByRole("region", { name, exact: true });
       await panel.getByText(text, { exact: false }).first().waitFor();
       await panel.locator(".u-over").first().waitFor();
+      if (id === "psi") {
+        assert.equal(await panel.getByText("全部非空闲任务（full）").count(), 0);
+        await panel.getByRole("button", { name: "内存" }).click();
+        await panel.getByText("0.12%").waitFor();
+        await panel.getByText("0.00%").waitFor();
+      }
       assert.ok(requests.at(-1).endsWith("/monitors/" + id));
       const sub = await page.evaluate(() => window.__PILOTD_APP__.getSubscription());
       assert.deepEqual(sub.requests.map((r) => r.module_id), ["sys"]);

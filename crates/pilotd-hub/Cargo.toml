@@ -16,6 +16,7 @@ prost.workspace = true
 ring.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 rust-embed.workspace = true
+russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true

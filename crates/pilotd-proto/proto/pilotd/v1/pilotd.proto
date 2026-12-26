@@ -12,6 +12,7 @@ service PilotdService {
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
+  rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
@@ -171,6 +172,9 @@ message ModuleCapability {
   string reason = 5;
 }
 
+// One ordered, non-resumable SSH session per stream. No destination or command fields.
+message SshFrame { bytes data = 1; }
+
 message HelloReq {
   string node_id = 1;
   bytes session_id = 2; // 16-byte process session id
@@ -192,6 +196,7 @@ message HelloReq {
   bool supports_system_logs = 18;
   bool supports_process = 19;
   bool supports_users = 20;
+  bool supports_terminal = 21;
 }
 
 message HelloAck {
@@ -208,6 +213,7 @@ message HelloAck {
   bool supports_system_logs = 11;
   bool supports_process = 12;
   bool supports_users = 13;
+  bool supports_terminal = 14;
 }
 
 message ErrorNotice {

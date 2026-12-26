@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type uPlot from "uplot";
 import { Alert, Button, Card, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
 import {
@@ -69,7 +69,9 @@ import { SystemdServices } from "./SystemdServices";
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "users" | "dhcp" | "disks" | "processes" | "agent";
+const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
+
+export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "users" | "dhcp" | "disks" | "processes" | "agent" | "terminal";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -316,7 +318,7 @@ export function NodeDetailPage({
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (subTab === "processes" || subTab === "agent" || (historyMode && !fetchMemory)) return;
+    if (subTab === "processes" || subTab === "agent" || subTab === "terminal" || (historyMode && !fetchMemory)) return;
     const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
@@ -492,7 +494,7 @@ export function NodeDetailPage({
   );
 
   useEffect(() => {
-    if (!historyMode || subTab === "processes" || subTab === "agent") return;
+    if (!historyMode || subTab === "processes" || subTab === "agent" || subTab === "terminal") return;
     if (customRange) {
       void loadHistory(customRange.startMs, customRange.endMs);
       return;
@@ -1570,7 +1572,7 @@ export function NodeDetailPage({
           )}
         </div>
 
-        {subTab !== "processes" && subTab !== "agent" && <div className="module-badges tabular">
+        {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && <div className="module-badges tabular">
           {RANGE_OPTIONS.map((opt) => (
             <Button
               key={opt.key}
@@ -1655,10 +1657,10 @@ export function NodeDetailPage({
             <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
           )}
         </div>}
-        {subTab !== "processes" && subTab !== "agent" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
+        {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
       </Card>
 
-      {subTab !== "processes" && subTab !== "agent" && <>
+      {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && <>
       <div className="charts-grid">
         <Card>
           <div className="cursor-bar tabular">
@@ -1890,6 +1892,9 @@ export function NodeDetailPage({
               onClick={() => onSubTabChange("systemLogs")}
             >
               系统日志
+            </Button>
+            <Button size="small" aria-pressed={subTab === "terminal"} onClick={() => onSubTabChange("terminal")}>
+              远程终端
             </Button>
           </div>
           {subTab === "flows" && (
@@ -2270,6 +2275,12 @@ export function NodeDetailPage({
               </div>
             </div>
           )
+        ) : subTab === "terminal" ? (
+          node?.online ? (
+            <Suspense fallback={<span className="muted">加载终端…</span>}>
+              <RemoteTerminal key={nodeId} nodeId={nodeId} csrfToken={csrfToken} />
+            </Suspense>
+          ) : <Alert tone="info" title="节点离线，无法打开远程终端。" />
         ) : subTab === "processes" || subTab === "agent" ? (
           historyMode ? (
             <div className="topbar-group">

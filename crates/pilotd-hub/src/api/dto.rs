@@ -7,6 +7,27 @@ use ts_rs::TS;
 use crate::auth::TokenMetadata;
 use crate::storage::observe::StorageCapacityDto;
 
+#[derive(Serialize, TS)]
+pub struct TerminalInfoDto {
+    pub user: String,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalLoginDto {
+    pub csrf_token: String,
+    pub password: String,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalResizeDto {
+    pub cols: u32,
+    pub rows: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LoginRequestDto {
     pub password: String,
@@ -1151,6 +1172,9 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
         fs::create_dir_all(out_dir)?;
     }
 
+    TerminalInfoDto::export_all_to(out_dir)?;
+    TerminalLoginDto::export_all_to(out_dir)?;
+    TerminalResizeDto::export_all_to(out_dir)?;
     LoginRequestDto::export_all_to(out_dir)?;
     SessionResponseDto::export_all_to(out_dir)?;
     TokenMetadataDto::export_all_to(out_dir)?;

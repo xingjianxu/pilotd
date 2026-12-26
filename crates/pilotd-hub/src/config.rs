@@ -179,7 +179,16 @@ impl StorageConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TerminalTarget {
+    pub user: String,
+    pub host_key_sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AuthConfig {
+    #[serde(default)]
+    pub terminals: std::collections::HashMap<String, TerminalTarget>,
     #[serde(default = "default_session_ttl_secs")]
     pub session_ttl_secs: u64,
     #[serde(default = "default_login_rate_limit")]
@@ -191,6 +200,7 @@ pub struct AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
+            terminals: Default::default(),
             session_ttl_secs: default_session_ttl_secs(),
             login_rate_limit_per_min: default_login_rate_limit(),
             trusted_origins: Vec::new(),
@@ -291,6 +301,29 @@ impl HubConfig {
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        for (node, target) in &self.auth.terminals {
+            use russh::keys::ssh_key::Fingerprint;
+            if node.trim().is_empty()
+                || target.user.is_empty()
+                || target.user.len() > 32
+                || matches!(target.user.as_str(), "root" | "pilotd-agent" | "pilotd-hub")
+                || !target
+                    .user
+                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                || !target
+                    .user
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+                || !matches!(
+                    target.host_key_sha256.parse::<Fingerprint>(),
+                    Ok(Fingerprint::Sha256(_))
+                )
+            {
+                return Err(ConfigError::Invalid(
+                    "invalid terminal account or SHA256 host fingerprint".into(),
+                ));
+            }
+        }
         self.listen_addr()?;
         self.uds_mode_octal()?;
 
@@ -386,6 +419,36 @@ impl HubConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_requires_explicit_account_and_pin() {
+        let mut cfg: HubConfig =
+            toml::from_str("[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'").unwrap();
+        assert!(cfg.auth.terminals.is_empty());
+        for (user, valid) in [
+            ("root", false),
+            ("pilotd-agent", false),
+            ("pilotd-hub", false),
+            ("-bad", false),
+            ("operator", true),
+        ] {
+            cfg.auth.terminals.insert(
+                "node".into(),
+                TerminalTarget {
+                    user: user.into(),
+                    host_key_sha256: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+                },
+            );
+            assert_eq!(cfg.validate(true).is_ok(), valid);
+        }
+        cfg.auth
+            .terminals
+            .get_mut("node")
+            .unwrap()
+            .host_key_sha256
+            .clear();
+        assert!(cfg.validate(true).is_err());
+    }
 
     #[test]
     fn storage_retention_defaults_independently_and_rejects_invalid_windows() {

@@ -33,3 +33,8 @@ trusted_origins = []
 [runtime]
 status_file = "/run/pilotd/hub-status.json"
 pid_file = "/run/pilotd/hub.pid"
+
+# Optional SSH terminal. Pin the verified Ed25519 host fingerprint per node.
+# [auth.terminals."node-example-1"]
+# user = "operator"
+# host_key_sha256 = "SHA256:<verified fingerprint>"

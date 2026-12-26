@@ -5,6 +5,7 @@ pub const MAX_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_USERS_BYTES: usize = 512 * 1024;
 pub const MAX_USERS_ROWS: usize = 1024;
 
+pub const MAX_SSH_CHUNK: usize = 16 * 1024;
 pub const SESSION_ID_LEN: usize = 16;
 pub const MAX_LOSS_PPM: u32 = 1_000_000;
 pub const MAX_CPU_DETAIL_CORES: usize = 4096;

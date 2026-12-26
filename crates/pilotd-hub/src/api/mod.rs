@@ -5,6 +5,7 @@ pub mod overview;
 mod process;
 mod snapshot;
 mod systemd;
+mod terminal;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -172,6 +173,11 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/auth/session", get(get_session))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/overview", get(get_overview))
+        .route("/api/v1/nodes/{node_id}/terminal", get(terminal::info))
+        .route(
+            "/api/v1/nodes/{node_id}/terminal/ws",
+            get(terminal::upgrade),
+        )
         .route("/api/v1/nodes/configs", get(list_node_configs))
         .route(
             "/api/v1/nodes/{node_id}/config",

@@ -36,6 +36,7 @@ pub struct NodeRecord {
     pub acked_seq: u64,
     telemetry_window: (u32, u64),
     supports_systemd: bool,
+    pub(crate) supports_terminal: bool,
     supports_process: bool,
     supports_dhcp: bool,
     supports_users: bool,
@@ -51,6 +52,7 @@ pub struct NodeRegistry {
     nodes: Arc<Mutex<HashMap<String, NodeRecord>>>,
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
+    pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) systemd: SystemdBroker,
     pub(crate) process: SnapshotBroker<ProcessResponse>,
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
@@ -80,6 +82,7 @@ impl NodeRegistry {
                 node.online = true;
                 node.supports_systemd = false;
                 node.supports_process = false;
+                node.supports_terminal = false;
                 node.supports_dhcp = false;
                 node.supports_users = false;
                 node.supports_disk = false;
@@ -116,6 +119,7 @@ impl NodeRegistry {
                     telemetry_window: telemetry_window(hello),
                     supports_systemd: hello.supports_systemd,
                     supports_process: hello.supports_process,
+                    supports_terminal: hello.supports_terminal,
                     supports_dhcp: hello.supports_dhcp,
                     supports_users: hello.supports_users,
                     supports_disk: hello.supports_disk,
@@ -140,6 +144,7 @@ impl NodeRegistry {
             entry.telemetry_window = telemetry_window(hello);
             entry.supports_systemd = hello.supports_systemd;
             entry.supports_process = hello.supports_process;
+            entry.supports_terminal = hello.supports_terminal;
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_users = hello.supports_users;
             entry.supports_disk = hello.supports_disk;

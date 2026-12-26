@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流。
 
 ```protobuf
 service PilotdService {
@@ -16,6 +16,7 @@ service PilotdService {
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
+  rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 ```
@@ -38,6 +39,7 @@ service PilotdService {
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
+| `TerminalStream` | `SshFrame`（本机 SSH 服务响应） | `SshFrame`（Hub SSH 客户端字节，每帧最多 16 KiB） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
 
 双方协商 `supports_dhcp` 后，Agent 在当前连接上开启 `DhcpStream`。Hub 按节点最多同时查询一次，全局最多 16 次，每次超时 8 秒。旧版本不协商此能力，其他监控流照常运行。
@@ -67,6 +69,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/users/{view}` | 会话 | 单次读取本地账户、在线会话、登录历史或认证失败，禁止缓存 |
+| `GET /api/v1/nodes/{node_id}/terminal` | 会话 | 返回固定 SSH 账号，Hub 未配置时返回 403，节点离线或无能力时返回 503 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
@@ -150,6 +153,10 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 返回 `collected_at_secs`（Agent 采集时间）、`leases`、`truncated`（结果不完整）和 `malformed_lines`（跳过的坏行数）。每条租约包含 `ip`、`mac`、`hostname`、`client_id` 和 `expires_at_secs`。时间均为 Unix 秒，过期时间为 0 表示无限租期。主机名和客户端 ID 未提供时返回空字符串。
 
 正常空结果为 HTTP 200 和空数组。错误码包括 `denied`（未授权）、`permission_denied`（缺少文件权限）、`unconfigured`（未配置文件）、`not_found`（文件或节点不存在）、`unsupported`（不支持）、`offline`（离线）、`unavailable`（连接不可用）、`busy`（繁忙）、`timeout`（超时）和 `failed`（读取或响应校验失败）。
+
+### 终端 WebSocket
+
+`GET /api/v1/nodes/{node_id}/terminal/ws` 校验 Cookie 和 Origin 后升级。10 秒内发送 `TerminalLoginDto` 文本帧（会话 CSRF、SSH 口令、行列数）。Hub 检查 CSRF 后建立 SSH 连接，核对主机密钥后才尝试账号认证。收到 `ready` 后，输入输出使用二进制帧。客户端输入每帧最多 16 KiB，窗口变更发送 `TerminalResizeDto` 文本帧。每处理完一帧输出返回文本 `ack`，最多积压八帧，确认停滞 10 秒则关闭。终止前尽可能返回固定状态码，如 `auth`、`host_key`、`busy` 或 `closed`。禁止缓存或记录帧内容。
 
 ## 3. WebSocket 实时订阅（`GET /api/v1/ws`）
 

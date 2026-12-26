@@ -59,6 +59,8 @@ import {
 } from "../stores/overviewStore";
 import { Users } from "./Users";
 import { DhcpLeases } from "./DhcpLeases";
+import { SystemMonitor } from "./SystemMonitor";
+import { monitors, type MonitorId } from "./monitors";
 import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";
 import { AgentDiagnostics } from "./AgentDiagnostics";
@@ -71,7 +73,7 @@ const MAX_RENDER_FLOWS = 500;
 
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
-export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "users" | "dhcp" | "disks" | "processes" | "agent" | "terminal";
+export type DetailSubTab = MonitorId | "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "users" | "dhcp" | "disks" | "processes" | "agent" | "terminal";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -309,6 +311,8 @@ export function NodeDetailPage({
 
   const activeCpu = availableCpus.includes(selectedCpu) ? selectedCpu : (availableCpus[0] ?? "total");
   const cpuRequest = cpuDetailsLive ? (activeCpu === "total" ? "cores" : activeCpu) : "total";
+  const monitor = monitors.find((item) => item.id === subTab);
+  const spanMs = historyMode ? RANGE_OPTIONS.find((r) => r.key === rangePreset)?.spanMs || 3_600_000 : 0;
   const fetchMemory = subTab === "memory" && memoryLive && !pageHidden;
   const [memoryError, setMemoryError] = useState(false);
   const aggregateRefresh = cpuDetailsLive || fetchMemory ? 0 : overview.deltaCount + overview.snapshotCount;
@@ -318,7 +322,7 @@ export function NodeDetailPage({
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (subTab === "processes" || subTab === "agent" || subTab === "terminal" || (historyMode && !fetchMemory)) return;
+    if (monitor || subTab === "processes" || subTab === "agent" || subTab === "terminal" || (historyMode && !fetchMemory)) return;
     const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
@@ -346,7 +350,7 @@ export function NodeDetailPage({
       controller.abort();
       window.clearTimeout(refresh);
     };
-  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, subTab]);
+  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, subTab, monitor]);
 
   useEffect(() => {
     if (subTab !== "clients" || clientsHistoryMode) return;
@@ -494,7 +498,7 @@ export function NodeDetailPage({
   );
 
   useEffect(() => {
-    if (!historyMode || subTab === "processes" || subTab === "agent" || subTab === "terminal") return;
+    if (monitor || !historyMode || subTab === "processes" || subTab === "agent" || subTab === "terminal") return;
     if (customRange) {
       void loadHistory(customRange.startMs, customRange.endMs);
       return;
@@ -503,7 +507,7 @@ export function NodeDetailPage({
     const span = opt?.spanMs ?? 3_600_000;
     const endMs = Date.now() + 10_000;
     void loadHistory(endMs - span, endMs);
-  }, [historyMode, rangePreset, customRange, loadHistory, subTab]);
+  }, [historyMode, rangePreset, customRange, loadHistory, subTab, monitor]);
 
   const cpuChartData = useMemo(() => {
     if (historyMode) {
@@ -1613,7 +1617,7 @@ export function NodeDetailPage({
               {cpuDetailsLive && cpuDetailsSupported ? "等待逐核采样" : "逐核明细不可用"}
             </span>
           ))}
-          <select
+          {!monitor && <select
             aria-label="选择网络接口"
             className="detail-select"
             value={activeIface}
@@ -1628,7 +1632,7 @@ export function NodeDetailPage({
                 </option>
               ))
             )}
-          </select>
+          </select>}
           {effectiveLeases.length === 0 ? (
             <span className="muted">当前无活跃提频租约</span>
           ) : (
@@ -1640,7 +1644,7 @@ export function NodeDetailPage({
               </Tag>
             ))
           )}
-          {historyMode && historyData && (
+          {!monitor && historyMode && historyData && (
             <>
               <Tag>{`数据源 ${historyData.source_tier}`}</Tag>
               <Tag>{`粒度 ${Math.round(historyData.granularity_ms / 1000)}s`}</Tag>
@@ -1657,10 +1661,10 @@ export function NodeDetailPage({
             <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
           )}
         </div>}
-        {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
+        {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && !monitor && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
       </Card>
 
-      {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && <>
+      {subTab !== "processes" && subTab !== "agent" && subTab !== "terminal" && !monitor && <>
       <div className="charts-grid">
         <Card>
           <div className="cursor-bar tabular">
@@ -1823,6 +1827,11 @@ export function NodeDetailPage({
             >
               内存
             </Button>
+            {monitors.map(({ id, title }) => (
+              <Button key={id} size="small" aria-pressed={subTab === id} onClick={() => onSubTabChange(id)}>
+                {title}
+              </Button>
+            ))}
             <Button
               size="small"
               aria-pressed={subTab === "flows"}
@@ -2015,7 +2024,12 @@ export function NodeDetailPage({
           )}
         </div>
 
-        {subTab === "metrics" ? (
+        {monitor ? (
+          <SystemMonitor key={JSON.stringify([nodeId, monitor.id, spanMs, customRange])}
+            monitor={monitor} nodeId={nodeId} theme={theme} online={node?.online === true}
+            hidden={pageHidden} spanMs={spanMs} range={customRange}
+            reason={node?.modules.find((m) => m.module_id === "sys")?.reason} />
+        ) : subTab === "metrics" ? (
           <DataTable<ModuleHealthDto>
             rowKey="module_id"
             size="small"

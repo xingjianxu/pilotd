@@ -687,6 +687,25 @@ pub struct NodeOverviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MonitorSeriesDto {
+    pub metric_id: String,
+    pub labels_json: String,
+    pub values: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MonitorWindowDto {
+    #[ts(type = "number")]
+    pub server_time_ms: i64,
+    #[ts(type = "number[]")]
+    pub timestamps_ms: Vec<i64>,
+    pub intervals_ms: Vec<u32>,
+    pub series: Vec<MonitorSeriesDto>,
+    pub truncated: bool,
+    pub provisional: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct MemorySeriesDto {
     #[ts(type = "number[]")]
     pub timestamps_ms: Vec<i64>,
@@ -1217,6 +1236,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     PrimaryInterfaceDto::export_all_to(out_dir)?;
     ModuleHealthDto::export_all_to(out_dir)?;
     NodeOverviewDto::export_all_to(out_dir)?;
+    MonitorWindowDto::export_all_to(out_dir)?;
     NodeDetailSeriesDto::export_all_to(out_dir)?;
     SeriesPointDto::export_all_to(out_dir)?;
     NodeSeriesDto::export_all_to(out_dir)?;

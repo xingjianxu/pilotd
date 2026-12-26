@@ -169,3 +169,7 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 | `journal` | `node_id`、`unit`、`entries` 和 `error`，仅发送给请求方 |
 | `pong` | `id`、`server_time_ms`，心跳应答 |
 | `error` | `message`，订阅参数或权限错误提示 |
+
+### Agent 自身诊断
+
+同一进程查询接口接受 `{"scope":"agent"}`，只查询本次连接的 Agent。可选 `threads:true` 展开线程，或单独传 `inspect:true` 请求已授权的内存与 FD 分类精查。两者互斥，均不接受 PID 和整表 I/O 选项。返回采样时间、开销与连接标识。普通诊断同时包含资源、模块和传输状态，精查仅返回允许的分项及可用性。拒绝授权返回 `denied`，精查 30 秒内重复请求返回 `busy`。

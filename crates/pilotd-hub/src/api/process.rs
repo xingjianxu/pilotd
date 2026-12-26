@@ -27,6 +27,10 @@ pub(super) struct Query {
     scope: String,
     #[serde(default)]
     io: bool,
+    #[serde(default)]
+    threads: bool,
+    #[serde(default)]
+    inspect: bool,
 }
 
 pub(super) async fn query(
@@ -43,7 +47,12 @@ pub(super) async fn query(
         let Ok(Json(query)) = query else {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request");
         };
-        if query.scope != "list" {
+        let agent = query.scope == "agent";
+        if !match query.scope.as_str() {
+            "list" => !query.threads && !query.inspect,
+            "agent" => !query.io && !(query.threads && query.inspect),
+            _ => false,
+        } {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request");
         }
         let Ok(_reader) = READERS.try_acquire() else {
@@ -57,6 +66,8 @@ pub(super) async fn query(
         let request = ProcessRequest {
             scope: query.scope,
             io: query.io,
+            threads: query.threads,
+            inspect: query.inspect,
             ..Default::default()
         };
         let result = peer.process(request).await;
@@ -70,6 +81,14 @@ pub(super) async fn query(
             Ok(snapshot) => snapshot,
             Err(error) => return request_error(error),
         };
+        if agent {
+            return agent_response(
+                session,
+                query.threads,
+                query.inspect,
+                &snapshot.snapshot_json,
+            );
+        }
         list_response(session, query.io, &snapshot.snapshot_json)
     }
     .await;
@@ -77,6 +96,46 @@ pub(super) async fn query(
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn agent_response(session: String, threads: bool, inspect: bool, bytes: &[u8]) -> Response {
+    use serde_json::Value;
+    let invalid = || json_error(StatusCode::BAD_GATEWAY, "failed");
+    let Ok(mut data) = serde_json::from_slice::<Value>(bytes) else {
+        return invalid();
+    };
+    if !data["sampled_at_ms"].is_u64() || !data["sampling_ms"].is_number() {
+        return invalid();
+    }
+    if inspect {
+        if data.get("memory").is_none() || data.get("fd_summary").is_none() {
+            return invalid();
+        }
+    } else {
+        if !data["pid"].is_u64()
+            || !data["start_ticks"].is_string()
+            || !data["resource"].is_object()
+            || !data["transport"].is_object()
+            || !data["modules"].is_array()
+            || !data["min_interval_ms"]
+                .as_u64()
+                .is_some_and(|n| (1000..=10000).contains(&n))
+        {
+            return invalid();
+        }
+        if !threads {
+            data["threads"] = Value::Null;
+        }
+        if !data["threads"].is_null()
+            && !data["threads"]["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.len() <= 128)
+        {
+            return invalid();
+        }
+    }
+    data["session"] = Value::String(session);
+    Json(data).into_response()
 }
 
 fn list_response(session: String, io: bool, bytes: &[u8]) -> Response {

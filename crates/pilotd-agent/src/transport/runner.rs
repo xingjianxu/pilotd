@@ -233,7 +233,8 @@ async fn run_transport_loop(
     cancel: CancellationToken,
 ) {
     let systemd = super::systemd::ServiceWorker::new(cfg.clone());
-    let processes = super::process::ProcessWorker::new(cfg.clone());
+    let processes =
+        super::process::ProcessWorker::new(cfg.clone(), status.clone(), scheduler.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();

@@ -60,6 +60,7 @@ import {
 import { DhcpLeases } from "./DhcpLeases";
 import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";
+import { AgentDiagnostics } from "./AgentDiagnostics";
 import { ProcessManagement } from "./ProcessManagement";
 import { SystemLogs } from "../components/SystemdJournal";
 import { SystemdServices } from "./SystemdServices";
@@ -67,7 +68,7 @@ import { SystemdServices } from "./SystemdServices";
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks" | "processes";
+export type DetailSubTab = "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "dhcp" | "disks" | "processes" | "agent";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -310,7 +311,7 @@ export function NodeDetailPage({
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (subTab === "processes" || (historyMode && !fetchMemory)) return;
+    if (subTab === "processes" || subTab === "agent" || (historyMode && !fetchMemory)) return;
     const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
@@ -486,7 +487,7 @@ export function NodeDetailPage({
   );
 
   useEffect(() => {
-    if (!historyMode || subTab === "processes") return;
+    if (!historyMode || subTab === "processes" || subTab === "agent") return;
     if (customRange) {
       void loadHistory(customRange.startMs, customRange.endMs);
       return;
@@ -1491,6 +1492,7 @@ export function NodeDetailPage({
                 );
               })()}
             <Tag>{node?.online ? "在线" : "离线"}</Tag>
+            <Button size="small" aria-pressed={subTab === "agent"} onClick={() => onSubTabChange("agent")}>Agent 诊断</Button>
             {isStale && node?.last_sample_at_ms !== null && (
               <Tag>{`历史快照 · ${sampleTimestampText}`}</Tag>
             )}
@@ -1563,7 +1565,7 @@ export function NodeDetailPage({
           )}
         </div>
 
-        {subTab !== "processes" && <div className="module-badges tabular">
+        {subTab !== "processes" && subTab !== "agent" && <div className="module-badges tabular">
           {RANGE_OPTIONS.map((opt) => (
             <Button
               key={opt.key}
@@ -1648,10 +1650,10 @@ export function NodeDetailPage({
             <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
           )}
         </div>}
-        {subTab !== "processes" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
+        {subTab !== "processes" && subTab !== "agent" && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
       </Card>
 
-      {subTab !== "processes" && <>
+      {subTab !== "processes" && subTab !== "agent" && <>
       <div className="charts-grid">
         <Card>
           <div className="cursor-bar tabular">
@@ -2256,14 +2258,18 @@ export function NodeDetailPage({
               </div>
             </div>
           )
-        ) : subTab === "processes" ? (
+        ) : subTab === "processes" || subTab === "agent" ? (
           historyMode ? (
             <div className="topbar-group">
               <Alert tone="info" title="未保存进程历史。请切回实时查看当前进程。" />
               <Button size="small" onClick={() => handleSelectRange("live")}>返回实时查看</Button>
             </div>
+          ) : subTab === "agent" ? (
+            <AgentDiagnostics key={nodeId} nodeId={nodeId} csrfToken={csrfToken}
+              active={!pageHidden && node?.online === true && wsState === "connected"} theme={theme} />
           ) : (
             <ProcessManagement
+              onDiagnostics={() => onSubTabChange("agent")}
               key={nodeId}
               nodeId={nodeId}
               csrfToken={csrfToken}

@@ -145,6 +145,13 @@ struct FdSummary {
 }
 
 impl Diagnostics {
+    // Expand a shared sample without re-reading counters or changing its rates.
+    pub(crate) fn add_threads(&mut self, frame: &mut Value) {
+        let rows = clock_ticks()
+            .and_then(|hz| self.threads(Path::new(SELF_PROC), Instant::now(), hz).ok());
+        frame["threads"] = serde_json::json!(rows);
+    }
+
     pub(crate) fn sample(
         &mut self,
         cfg: &AgentConfig,

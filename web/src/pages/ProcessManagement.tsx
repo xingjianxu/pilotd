@@ -68,6 +68,7 @@ type Props = {
   cpuLabel: string;
   memoryLabel: string;
   loadLabel: string;
+  onDiagnostics?: () => void;
   onService?: (unit: string, showLogs: boolean) => void;
 };
 
@@ -197,7 +198,7 @@ function ProcessTrend({
 }
 
 function ProcessDetails({
-  selection, shown, snapshot, theme, changeFollow, close, locate, onService, paused,
+  selection, shown, snapshot, theme, changeFollow, close, locate, onDiagnostics, onService, paused,
 }: {
   selection: Selection;
   shown: boolean;
@@ -206,6 +207,7 @@ function ProcessDetails({
   changeFollow: () => void;
   close: () => void;
   locate: () => void;
+  onDiagnostics?: () => void;
   onService?: Props["onService"];
   paused: boolean;
 }) {
@@ -245,6 +247,9 @@ function ProcessDetails({
           {following ? "取消跟随" : "跟随进程"}
         </Button>
         {present && !shown && <Button size="small" onClick={locate}>定位进程</Button>}
+        {present && row.is_agent && onDiagnostics && (
+          <Button size="small" disabled={paused} onClick={onDiagnostics}>查看 Agent 诊断</Button>
+        )}
         {present && unit && onService && (
           <Button size="small" disabled={paused} onClick={() => onService(unit, false)}>前往系统服务</Button>
         )}
@@ -356,7 +361,7 @@ function ProcessTable({
 }
 
 export function ProcessManagement({
-  nodeId, csrfToken, online, connected, pageHidden, theme, cpuLabel, memoryLabel, loadLabel, onService,
+  nodeId, csrfToken, online, connected, pageHidden, theme, cpuLabel, memoryLabel, loadLabel, onDiagnostics, onService,
 }: Props) {
   const searchRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
@@ -717,7 +722,7 @@ export function ProcessManagement({
             <ProcessDetails
               selection={selected} shown={selectedIndex >= 0} snapshot={snapshot} theme={theme}
               changeFollow={toggleFollow} locate={locateSelected} close={() => setSelection(null)}
-              onService={onService} paused={paused}
+              onDiagnostics={onDiagnostics} onService={onService} paused={paused}
             />
           </div>
         )}

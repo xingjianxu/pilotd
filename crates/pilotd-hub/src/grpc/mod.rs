@@ -9,7 +9,7 @@ use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
     FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, ProcessRequest, ProcessResponse,
-    SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
+    SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -220,14 +220,12 @@ impl PilotdGrpcService {
     }
 
     #[allow(clippy::result_large_err)]
-    fn open_snapshot<S: Snapshot>(
+    fn bind_data_stream(
         &self,
-        request: Request<Streaming<S>>,
-        broker: &SnapshotBroker<S>,
-        negotiated: fn(&NodeRegistry, &str, &str) -> bool,
-    ) -> Result<Response<SnapshotStream<S::Request>>, Status> {
-        let token = authenticate_rpc(&self.tokens, request.metadata())?;
-        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
+        metadata: &MetadataMap,
+    ) -> Result<(VerifiedToken, DataStreamGuard), Status> {
+        let token = authenticate_rpc(&self.tokens, metadata)?;
+        let binding = validate_stream_binding(metadata).map_err(|e| e.into_status())?;
         if binding.node_id != token.node_id {
             return Err(Status::unauthenticated("x-node-id mismatch"));
         }
@@ -239,13 +237,24 @@ impl PilotdGrpcService {
             })?;
         let guard = DataStreamGuard {
             streams,
-            token_id: token.token_id,
+            token_id: token.token_id.clone(),
             conn_id: binding.conn_id,
             cancel,
         };
         if guard.cancel.is_cancelled() || !self.tokens.is_token_active(&guard.token_id) {
             return Err(data_cancel_status(&guard.cancel));
         }
+        Ok((token, guard))
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn open_snapshot<S: Snapshot>(
+        &self,
+        request: Request<Streaming<S>>,
+        broker: &SnapshotBroker<S>,
+        negotiated: fn(&NodeRegistry, &str, &str) -> bool,
+    ) -> Result<Response<SnapshotStream<S::Request>>, Status> {
+        let (token, guard) = self.bind_data_stream(request.metadata())?;
         if !negotiated(&self.nodes, &token.node_id, &guard.conn_id) {
             return Err(Status::failed_precondition(
                 "snapshot capability was not negotiated",
@@ -288,6 +297,7 @@ impl PilotdService for PilotdGrpcService {
 
     type UsersStreamStream = SnapshotStream<UsersRequest>;
     type DiskStreamStream = SnapshotStream<DiskRequest>;
+    type TerminalStreamStream = SnapshotStream<SshFrame>;
     type ProcessStreamStream = SnapshotStream<ProcessRequest>;
     type DhcpStreamStream = SnapshotStream<DhcpRequest>;
     type SystemdStreamStream =
@@ -455,6 +465,8 @@ impl PilotdService for PilotdGrpcService {
                                 resync_required,
                                 supports_systemd: hello.supports_systemd,
                                 supports_process: hello.supports_process,
+                                supports_terminal: hello.supports_terminal
+                                    && nodes.terminals.get(&auth_node_id).is_some(),
                                 supports_dhcp: hello.supports_dhcp,
                                 supports_system_logs: hello.supports_systemd
                                     && hello.supports_system_logs,
@@ -846,30 +858,35 @@ impl PilotdService for PilotdGrpcService {
         self.open_snapshot(request, &self.nodes.users, NodeRegistry::supports_users_on)
     }
 
+    async fn terminal_stream(
+        &self,
+        request: Request<Streaming<SshFrame>>,
+    ) -> Result<Response<Self::TerminalStreamStream>, Status> {
+        let (token, guard) = self.bind_data_stream(request.metadata())?;
+        let listener = self
+            .nodes
+            .attach_terminal(&token.node_id, &guard.conn_id)
+            .map_err(|error| match error {
+                QueryError::Busy => Status::already_exists("terminal stream already attached"),
+                _ => Status::permission_denied("terminal not negotiated"),
+            })?;
+        let (tx, rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let guard = guard;
+            tokio::select! {
+                biased;
+                _ = guard.cancel.cancelled() => (),
+                _ = listener.serve(request.into_inner(), tx) => (),
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+    }
+
     async fn systemd_stream(
         &self,
         request: Request<Streaming<SystemdResponse>>,
     ) -> Result<Response<Self::SystemdStreamStream>, Status> {
-        let token = authenticate_rpc(&self.tokens, request.metadata())?;
-        let binding = validate_stream_binding(request.metadata()).map_err(|e| e.into_status())?;
-        if binding.node_id != token.node_id {
-            return Err(Status::unauthenticated("x-node-id mismatch"));
-        }
-        let streams = self.tokens.streams().clone();
-        let cancel = streams
-            .attach_data_stream(&token.token_id, &token.node_id, &binding.conn_id)
-            .ok_or_else(|| {
-                Status::unauthenticated("x-conn-id is not active for authenticated node/token")
-            })?;
-        let guard = DataStreamGuard {
-            streams,
-            token_id: token.token_id,
-            conn_id: binding.conn_id,
-            cancel,
-        };
-        if guard.cancel.is_cancelled() || !self.tokens.is_token_active(&guard.token_id) {
-            return Err(data_cancel_status(&guard.cancel));
-        }
+        let (token, guard) = self.bind_data_stream(request.metadata())?;
         if !self
             .nodes
             .supports_systemd_on(&token.node_id, &guard.conn_id)

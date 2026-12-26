@@ -4,6 +4,7 @@ mod process;
 pub mod runner;
 mod snapshot;
 mod systemd;
+mod terminal;
 
 use std::fs;
 use std::time::Duration;

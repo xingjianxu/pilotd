@@ -102,6 +102,7 @@ export default defineConfig({
             { text: 'Web 监控台', link: '/guide/web-console' },
             { text: 'Agent 自身诊断', link: '/guide/agent-diagnostics' },
             { text: '深入查看进程', link: '/guide/process-details' },
+            { text: '远程终端', link: '/guide/remote-terminal' },
             { text: '进程操作', link: '/guide/process-actions' },
             { text: '软路由观测与 eBPF', link: '/guide/ebpf-and-routing' },
             { text: '安全模型与暴露边界', link: '/SECURITY' },

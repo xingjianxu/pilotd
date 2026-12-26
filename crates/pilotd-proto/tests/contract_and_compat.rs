@@ -56,6 +56,7 @@ fn sample_hello() -> HelloReq {
         arch: "x86_64".into(),
         supports_systemd: false,
         supports_process: false,
+        supports_terminal: false,
         supports_dhcp: false,
         supports_system_logs: false,
         supports_users: false,
@@ -337,7 +338,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
     assert_eq!(file.service.len(), 1);
     let svc = &file.service[0];
     assert_eq!(svc.name(), "PilotdService");
-    assert_eq!(svc.method.len(), 9);
+    assert_eq!(svc.method.len(), 10);
 
     let methods: Vec<(&str, bool, bool)> = svc
         .method
@@ -355,6 +356,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
             ("DiskStream", true, true),
             ("ProcessStream", true, true),
             ("DhcpStream", true, true),
+            ("TerminalStream", true, true),
             ("SystemdStream", true, true),
         ]
     );

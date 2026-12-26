@@ -9,6 +9,7 @@ pub mod server;
 mod snapshot;
 pub mod storage;
 mod systemd;
+mod terminal;
 pub mod version;
 
 use std::fs;
@@ -177,7 +178,7 @@ pub async fn start_server(
         crate::realtime::DEFAULT_MAX_TOTAL_POINTS,
         cfg.ws.global_memory_budget_bytes,
     );
-    let nodes = NodeRegistry::default();
+    let nodes = NodeRegistry::with_terminals(cfg.auth.terminals);
     let leases = LeaseManager::new(
         LeaseConfig {
             default_ttl_ms: cfg.ws.lease_ttl_ms,

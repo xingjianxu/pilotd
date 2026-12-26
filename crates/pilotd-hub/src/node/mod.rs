@@ -36,6 +36,7 @@ pub struct NodeRecord {
     pub acked_seq: u64,
     telemetry_window: (u32, u64),
     supports_systemd: bool,
+    pub(crate) supports_terminal: bool,
     supports_process: bool,
     supports_dhcp: bool,
     supports_users: bool,
@@ -51,6 +52,7 @@ pub struct NodeRegistry {
     nodes: Arc<Mutex<HashMap<String, NodeRecord>>>,
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
+    pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) systemd: SystemdBroker,
     pub(crate) process: SnapshotBroker<ProcessResponse>,
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
@@ -73,6 +75,13 @@ pub(crate) fn telemetry_window(hello: &HelloReq) -> (u32, u64) {
 }
 
 impl NodeRegistry {
+    pub(crate) fn with_terminals(config: HashMap<String, crate::config::TerminalTarget>) -> Self {
+        Self {
+            terminals: crate::terminal::Terminals::new(config),
+            ..Self::default()
+        }
+    }
+
     pub fn takeover_conn(&self, node_id: &str, new_conn_id: &str) {
         if let Ok(mut guard) = self.nodes.lock() {
             if let Some(node) = guard.get_mut(node_id) {
@@ -80,6 +89,7 @@ impl NodeRegistry {
                 node.online = true;
                 node.supports_systemd = false;
                 node.supports_process = false;
+                node.supports_terminal = false;
                 node.supports_dhcp = false;
                 node.supports_users = false;
                 node.supports_disk = false;
@@ -116,6 +126,7 @@ impl NodeRegistry {
                     telemetry_window: telemetry_window(hello),
                     supports_systemd: hello.supports_systemd,
                     supports_process: hello.supports_process,
+                    supports_terminal: hello.supports_terminal,
                     supports_dhcp: hello.supports_dhcp,
                     supports_users: hello.supports_users,
                     supports_disk: hello.supports_disk,
@@ -140,11 +151,31 @@ impl NodeRegistry {
             entry.telemetry_window = telemetry_window(hello);
             entry.supports_systemd = hello.supports_systemd;
             entry.supports_process = hello.supports_process;
+            entry.supports_terminal = hello.supports_terminal;
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_users = hello.supports_users;
             entry.supports_disk = hello.supports_disk;
             entry.supports_system_logs = hello.supports_system_logs;
         }
+    }
+
+    // Check and attach under the same lock as connection takeover. An older
+    // RPC must never displace the new connection's waiting SSH stream.
+    pub(crate) fn attach_terminal(
+        &self,
+        node_id: &str,
+        conn_id: &str,
+    ) -> Result<crate::terminal::Listener, QueryError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(QueryError::NotFound)?;
+        if !node.supports_terminal || node.conn_id.as_deref() != Some(conn_id) {
+            return Err(QueryError::Unsupported);
+        }
+        self.terminals
+            .get(node_id)
+            .ok_or(QueryError::Denied)?
+            .attach(conn_id)
+            .ok_or(QueryError::Busy)
     }
 
     pub(crate) fn supports_process_on(&self, node_id: &str, conn_id: &str) -> bool {
@@ -429,6 +460,34 @@ impl NodeRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_terminal_stream_cannot_displace_new_connection() {
+        let registry = NodeRegistry::with_terminals(HashMap::from([(
+            "node".into(),
+            crate::config::TerminalTarget {
+                user: "operator".into(),
+                host_key_sha256: String::new(),
+            },
+        )]));
+        let hello = HelloReq {
+            node_id: "node".into(),
+            supports_terminal: true,
+            ..Default::default()
+        };
+        registry.on_hello(&hello, "old", 0);
+        registry.takeover_conn("node", "new");
+        assert!(registry.attach_terminal("node", "new").is_err());
+        registry.on_hello(&hello, "new", 0);
+        let _listener = registry.attach_terminal("node", "new").unwrap();
+        assert!(registry.attach_terminal("node", "old").is_err());
+        assert!(registry
+            .terminals
+            .get("node")
+            .unwrap()
+            .connect("new")
+            .is_ok());
+    }
 
     #[test]
     fn system_log_capability_does_not_survive_takeover_by_service_only_agent() {

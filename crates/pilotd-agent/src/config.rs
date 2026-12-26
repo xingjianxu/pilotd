@@ -195,6 +195,7 @@ pub struct HubLinkConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
     pub allow_users_query: bool,
+    pub terminal_ssh_port: Option<std::num::NonZeroU16>,
     pub allow_disk_query: bool,
     pub allow_ebpf_tc: bool,
     pub allow_ebpf_cgroup: bool,
@@ -210,6 +211,7 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             allow_users_query: false,
+            terminal_ssh_port: None,
             allow_disk_query: true,
             allow_ebpf_tc: false,
             allow_ebpf_cgroup: false,
@@ -806,6 +808,8 @@ uds_path = "/run/pilotd/hub.sock"
         assert!(cfg.policy.allow_disk_query);
         let policy: PolicyConfig = toml::from_str("allow_dhcp_query = false").unwrap();
         assert!(policy.allow_disk_query);
+        assert!(policy.terminal_ssh_port.is_none());
+        assert!(toml::from_str::<PolicyConfig>("terminal_ssh_port = 0").is_err());
         let denied: PolicyConfig = toml::from_str("allow_disk_query = false").unwrap();
         assert!(!denied.allow_disk_query);
         assert!(!cfg.policy.allow_ebpf_tc);

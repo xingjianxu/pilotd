@@ -16,6 +16,7 @@ prost.workspace = true
 ring.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 rust-embed.workspace = true
+russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
 rustls.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
@@ -31,6 +32,7 @@ toml.workspace = true
 tonic = { workspace = true, features = ["codegen", "prost", "router", "transport"] }
 tower.workspace = true
 tracing.workspace = true
+tracing-log = "0.2"
 tracing-subscriber.workspace = true
 ts-rs.workspace = true
 zeroize.workspace = true

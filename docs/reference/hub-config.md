@@ -64,7 +64,8 @@ pilotd-hub [--version | --version-json] [--config <path>]
 | :--- | :--- | :--- | :--- |
 | `session_ttl_secs` | u64 | `28800` | 必须 `> 0`，Web 会话有效期（默认 8 小时） |
 | `login_rate_limit_per_min` | u32 | `10` | 必须 `> 0`，单 IP 每分钟登录请求上限 |
-| `trusted_origins` | string[] | `[]` | `/api/v1/ws` 握手除 `https://<Host>` 外额外允许的 `Origin` 列表 |
+| `trusted_origins` | string[] | `[]` | 监控和终端 WebSocket 握手除 `https://<Host>` 外额外允许的 `Origin` 列表 |
+| `terminals` | 按节点 ID 索引的表 | 空 | [远程终端](../guide/remote-terminal.md) 的 `user` 和 `host_key_sha256`。账号限 1–32 位小写字母、数字、下划线、连字符，以小写字母或下划线开头，拒绝 root 和 pilotd 服务账号 |
 
 ## `[ws]`
 

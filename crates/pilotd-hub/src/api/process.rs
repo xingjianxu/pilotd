@@ -27,6 +27,10 @@ pub(super) struct Query {
     scope: String,
     #[serde(default)]
     io: bool,
+    #[serde(default)]
+    threads: bool,
+    #[serde(default)]
+    inspect: bool,
 }
 
 pub(super) async fn query(
@@ -43,7 +47,12 @@ pub(super) async fn query(
         let Ok(Json(query)) = query else {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request");
         };
-        if query.scope != "list" {
+        let agent = query.scope == "agent";
+        if !match query.scope.as_str() {
+            "list" => !query.threads && !query.inspect,
+            "agent" => !query.io && !(query.threads && query.inspect),
+            _ => false,
+        } {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request");
         }
         let Ok(_reader) = READERS.try_acquire() else {
@@ -57,6 +66,8 @@ pub(super) async fn query(
         let request = ProcessRequest {
             scope: query.scope,
             io: query.io,
+            threads: query.threads,
+            inspect: query.inspect,
             ..Default::default()
         };
         let result = peer.process(request).await;
@@ -70,6 +81,14 @@ pub(super) async fn query(
             Ok(snapshot) => snapshot,
             Err(error) => return request_error(error),
         };
+        if agent {
+            return super::diagnostics::agent_response(
+                session,
+                query.threads,
+                query.inspect,
+                &snapshot.snapshot_json,
+            );
+        }
         list_response(session, query.io, &snapshot.snapshot_json)
     }
     .await;

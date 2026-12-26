@@ -1,6 +1,7 @@
 pub mod conntrack;
 pub mod dbus;
 pub mod dhcp;
+pub(crate) mod diagnostics;
 pub mod disk;
 pub mod domain_attr;
 pub mod ebpf;

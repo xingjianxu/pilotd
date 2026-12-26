@@ -52,5 +52,8 @@ system_logs_enabled = true
 [process]
 allow_list = false
 allow_io_table = false
+allow_agent_diagnostics = true
+allow_memory_inspect = false
+allow_fd_summary = false
 min_interval_ms = 1000
 max_rows = 2000

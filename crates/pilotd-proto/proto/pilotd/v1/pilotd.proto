@@ -633,6 +633,7 @@ message ProcessRequest {
   string signal = 7;
   string ticket = 8;
   string actor = 9;
+  bool inspect = 10;
 }
 
 message ProcessResponse {

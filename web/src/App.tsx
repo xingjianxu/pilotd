@@ -187,7 +187,7 @@ export default function App() {
           view: "history",
         };
       }
-      if (detailSubTab === "processes") {
+      if (detailSubTab === "processes" || detailSubTab === "agent") {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],

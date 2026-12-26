@@ -1,5 +1,10 @@
 //! Connection-scoped, pull-only process snapshots. There is no periodic scan.
-use std::sync::Arc;
+use super::runner::TransportStatus;
+use crate::scheduler::SchedulerHandle;
+use crate::source::diagnostics::Diagnostics;
+use crate::source::process::ProcessDir;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pilotd_proto::v1::{ProcessRequest, ProcessResponse};
@@ -16,6 +21,10 @@ type Sample = Result<Vec<u8>, &'static str>;
 pub(super) struct ProcessWorker {
     cfg: Arc<AgentConfig>,
     slot: Arc<Semaphore>,
+    status: Arc<Mutex<TransportStatus>>,
+    scheduler: Option<SchedulerHandle>,
+    // The manual inspection cooldown must survive idle expiry and reconnect.
+    inspection: Arc<Mutex<Diagnostics>>,
 }
 
 // Keep a bounded baseline across ordinary 5–10 second refreshes. Timers
@@ -27,6 +36,8 @@ struct View {
     scanner: Scanner,
     latest: Option<(Instant, Sample)>,
     io_requested: Option<Instant>,
+    diagnostics: Diagnostics,
+    agent_frame: Option<(Instant, Value, bool)>,
 }
 
 impl View {
@@ -36,12 +47,79 @@ impl View {
             .as_ref()
             .is_some_and(|(at, ..)| at.elapsed() >= IDLE)
         {
-            *self = Self::default();
+            self.scanner = Scanner::default();
+            self.latest = None;
+            self.io_requested = None;
+        }
+        if self
+            .agent_frame
+            .as_ref()
+            .is_some_and(|(at, ..)| at.elapsed() >= IDLE)
+        {
+            self.agent_frame = None;
+            self.diagnostics = Diagnostics::default();
         }
     }
 
     fn next_expiry(&self) -> Option<Instant> {
-        self.latest.as_ref().map(|(at, ..)| *at + IDLE)
+        self.latest
+            .iter()
+            .map(|(at, ..)| *at + IDLE)
+            .chain(self.agent_frame.iter().map(|(at, ..)| *at + IDLE))
+            .min()
+    }
+
+    fn agent(&mut self, worker: &ProcessWorker, req: &ProcessRequest) -> Sample {
+        let cfg = &worker.cfg;
+        if !cfg.process.allow_agent_diagnostics
+            || cfg.systemd.excluded("pilotd-agent.service")
+            || (!cfg.systemd.exclude.is_empty()
+                && !ProcessDir::open(std::process::id())
+                    .and_then(|dir| dir.placement(&cfg.systemd))
+                    .is_ok_and(|p| !p.excluded))
+        {
+            return Err("denied");
+        }
+        if req.inspect {
+            let value = worker
+                .inspection
+                .lock()
+                .map_err(|_| "failed")?
+                .inspect(cfg)?;
+            return serde_json::to_vec(&value).map_err(|_| "failed");
+        }
+        let interval = Duration::from_millis(cfg.process.min_interval_ms);
+        if let Some((at, value, expanded)) = &mut self.agent_frame {
+            if at.elapsed() < interval {
+                if req.threads && !*expanded {
+                    self.diagnostics.add_threads(value);
+                    *expanded = true;
+                }
+                return serde_json::to_vec(value).map_err(|_| "failed");
+            }
+        }
+        let start = Instant::now();
+        let status = worker.status.lock().map_err(|_| "failed")?.clone();
+        let mut value =
+            self.diagnostics
+                .sample(cfg, &status, worker.scheduler.as_ref(), req.threads)?;
+        // Only report metadata from an existing list. Never trigger a scan.
+        if let Some((_, Ok(bytes))) = &self.latest {
+            #[derive(serde::Deserialize, serde::Serialize)]
+            struct Scan {
+                sampled_at_ms: u64,
+                scan_ms: f64,
+                scanned: usize,
+                incomplete: bool,
+                truncated: bool,
+            }
+            if let Ok(scan) = serde_json::from_slice::<Scan>(bytes) {
+                value["list_scan"] = serde_json::json!(scan);
+            }
+        }
+        let bytes = serde_json::to_vec(&value).map_err(|_| "failed")?;
+        self.agent_frame = Some((start, value, req.threads));
+        Ok(bytes)
     }
 
     fn read(&mut self, cfg: &AgentConfig, req: &ProcessRequest) -> Sample {
@@ -72,9 +150,16 @@ impl View {
 }
 
 impl ProcessWorker {
-    pub(super) fn new(cfg: AgentConfig) -> Self {
+    pub(super) fn new(
+        cfg: AgentConfig,
+        status: Arc<Mutex<TransportStatus>>,
+        scheduler: Option<SchedulerHandle>,
+    ) -> Self {
         Self {
             cfg: Arc::new(cfg),
+            status,
+            scheduler,
+            inspection: Default::default(),
             slot: Arc::new(Semaphore::new(1)),
         }
     }
@@ -100,14 +185,19 @@ impl ProcessWorker {
                             }
                         };
                         let request_id = request.request_id;
+                        let observe = request.scope == "agent" && !request.inspect;
                         // A cancelled or timed-out task still owns the permit until the
                         // blocking syscall exits, including across reconnects.
                         let sample = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
-                            let cfg = self.cfg.clone();
+                            let worker = self.clone();
                             let job = tokio::task::spawn_blocking(move || {
                                 let _permit = permit;
                                 view.expire();
-                                let sample = view.read(&cfg, &request);
+                                let sample = if request.scope == "agent" {
+                                    view.agent(&worker, &request)
+                                } else {
+                                    view.read(&worker.cfg, &request)
+                                };
                                 (view, sample)
                             });
                             match tokio::time::timeout(Duration::from_secs(6), job).await {
@@ -129,6 +219,13 @@ impl ProcessWorker {
                         };
                         match sample {
                             Ok(bytes) if bytes.len() <= MAX_PROCESS_FRAME - 32 => {
+                                // Only the connected async task can renew the lease. Blocking
+                                // jobs may outlive cancellation or the response deadline.
+                                if observe {
+                                    if let Some(scheduler) = &self.scheduler {
+                                        scheduler.refresh_diagnostics();
+                                    }
+                                }
                                 response.snapshot_json = bytes
                             }
                             Ok(_) => response.error = "failed".into(),
@@ -160,6 +257,39 @@ transport = "uds"
 uds_path = "/run/pilotd/hub.sock""#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn diagnostics_are_independent_and_respect_local_exclusions() {
+        let req = ProcessRequest {
+            scope: "agent".into(),
+            ..Default::default()
+        };
+        let worker = |cfg| ProcessWorker::new(cfg, Default::default(), None);
+        let mut view = View::default();
+        let mut cfg = config();
+        let agent = worker(cfg.clone());
+        let frame = view.agent(&agent, &req).unwrap();
+        assert_eq!(view.agent(&agent, &req).unwrap(), frame);
+        assert!(view.latest.is_none());
+        assert_eq!(
+            view.agent(
+                &agent,
+                &ProcessRequest {
+                    inspect: true,
+                    ..req.clone()
+                }
+            ),
+            Err("denied")
+        );
+        cfg.process.allow_agent_diagnostics = false;
+        assert_eq!(view.agent(&worker(cfg.clone()), &req), Err("denied"));
+        cfg.process.allow_agent_diagnostics = true;
+        cfg.systemd.exclude.push("pilotd-agent.service".into());
+        assert_eq!(view.agent(&worker(cfg), &req), Err("denied"));
+        view.agent_frame.as_mut().unwrap().0 -= IDLE;
+        view.expire();
+        assert!(view.next_expiry().is_none());
     }
 
     #[test]

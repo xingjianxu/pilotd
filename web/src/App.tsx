@@ -187,6 +187,15 @@ export default function App() {
           view: "history",
         };
       }
+      if (detailSubTab === "processes") {
+        return {
+          type: "subscribe",
+          node_ids: [detailNodeId],
+          modules: ["sys"],
+          requests: [],
+          view: "detail",
+        };
+      }
       const requests: SubscribeMessage["requests"] = [
         { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: cpuDetailsRequested },
         { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },

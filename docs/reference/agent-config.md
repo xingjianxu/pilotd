@@ -175,3 +175,17 @@ sudo systemctl restart pilotd-agent.service
 ```
 
 Arch 包将 Agent 加入 `systemd-journal` 附加组，并配套安装系统总线和 Polkit 规则。手工部署时，先创建专用账号，将 `deploy/dbus-1/pilotd-agent.conf` 安装到 `/usr/share/dbus-1/system.d/`，重新加载系统总线策略，限定账号只能调用所需的 systemd 方法。再安装 Polkit，将 `deploy/polkit/60-pilotd-agent.rules` 安装到 `/usr/share/polkit-1/rules.d/`。两份规则必须配套使用。修改单元后执行 `sudo systemctl daemon-reload`。本机系统策略仍可拒绝操作。例如，可编辑随包提供的 `50-pilotd-agent.rules.example`，将其放入 `/etc/polkit-1/rules.d/50-pilotd-agent.rules`，以更早执行的规则限制服务账号可启停的服务。
+
+## 进程查看
+
+编辑 Agent 本机配置中已有的 `[process]` 段，检查配置并重启 Agent。旧配置默认关闭整机列表。示例允许查看进程并保持全表 I/O 关闭。
+
+```toml
+[process]
+allow_list = true
+allow_io_table = false
+min_interval_ms = 1000
+max_rows = 2000
+```
+
+`min_interval_ms` 为本机最短刷新间隔，范围 1000 到 10000 毫秒。扫描 CPU 时间较长时，Agent 会自动调低刷新频率。弱机可改为 5000。每次最多返回 `max_rows` 行，允许 1 到 2000，实际行数还受 512 KiB 帧限制。开启 `allow_io_table` 后，用户选择读写列才按需读取可访问的进程 I/O 计数。权限不足时列值为空。无需为此授予额外的内核权限。

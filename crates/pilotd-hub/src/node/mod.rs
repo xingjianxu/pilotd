@@ -11,7 +11,7 @@ use tonic::Status;
 
 use crate::snapshot::{QueryError, SnapshotBroker, SnapshotPeer};
 use crate::systemd::{SystemdBroker, SystemdError, SystemdPeer};
-use pilotd_proto::v1::{DhcpResponse, DiskResponse};
+use pilotd_proto::v1::{DhcpResponse, DiskResponse, ProcessResponse};
 
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
@@ -36,6 +36,7 @@ pub struct NodeRecord {
     pub acked_seq: u64,
     telemetry_window: (u32, u64),
     supports_systemd: bool,
+    supports_process: bool,
     supports_dhcp: bool,
     supports_disk: bool,
     supports_system_logs: bool,
@@ -50,6 +51,7 @@ pub struct NodeRegistry {
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
     pub(crate) systemd: SystemdBroker,
+    pub(crate) process: SnapshotBroker<ProcessResponse>,
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
     pub(crate) disk: SnapshotBroker<DiskResponse>,
 }
@@ -75,6 +77,7 @@ impl NodeRegistry {
                 node.conn_id = Some(new_conn_id.to_string());
                 node.online = true;
                 node.supports_systemd = false;
+                node.supports_process = false;
                 node.supports_dhcp = false;
                 node.supports_disk = false;
                 node.supports_system_logs = false;
@@ -109,6 +112,7 @@ impl NodeRegistry {
                     acked_seq,
                     telemetry_window: telemetry_window(hello),
                     supports_systemd: hello.supports_systemd,
+                    supports_process: hello.supports_process,
                     supports_dhcp: hello.supports_dhcp,
                     supports_disk: hello.supports_disk,
                     supports_system_logs: hello.supports_system_logs,
@@ -131,10 +135,32 @@ impl NodeRegistry {
             entry.acked_seq = acked_seq;
             entry.telemetry_window = telemetry_window(hello);
             entry.supports_systemd = hello.supports_systemd;
+            entry.supports_process = hello.supports_process;
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_disk = hello.supports_disk;
             entry.supports_system_logs = hello.supports_system_logs;
         }
+    }
+
+    pub(crate) fn supports_process_on(&self, node_id: &str, conn_id: &str) -> bool {
+        self.nodes
+            .lock()
+            .expect("node registry mutex poisoned")
+            .get(node_id)
+            .is_some_and(|node| node.supports_process && node.conn_id.as_deref() == Some(conn_id))
+    }
+
+    pub(crate) fn process_peer(
+        &self,
+        node_id: &str,
+    ) -> Result<(String, SnapshotPeer<ProcessResponse>), QueryError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(QueryError::NotFound)?;
+        let conn_id = node.conn_id.as_deref().ok_or(QueryError::Offline)?;
+        if !node.supports_process {
+            return Err(QueryError::Unsupported);
+        }
+        Ok((conn_id.to_owned(), self.process.peer(conn_id)?))
     }
 
     pub(crate) fn supports_dhcp_on(&self, node_id: &str, conn_id: &str) -> bool {

@@ -1,0 +1,207 @@
+//! Connection-scoped, pull-only process snapshots. There is no periodic scan.
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pilotd_proto::v1::{ProcessRequest, ProcessResponse};
+use pilotd_proto::MAX_PROCESS_FRAME;
+use tokio::sync::{mpsc, Semaphore};
+
+use super::AgentGrpcClient;
+use crate::config::AgentConfig;
+use crate::source::process::Scanner;
+
+type Sample = Result<Vec<u8>, &'static str>;
+
+#[derive(Clone)]
+pub(super) struct ProcessWorker {
+    cfg: Arc<AgentConfig>,
+    slot: Arc<Semaphore>,
+}
+
+// Keep a bounded baseline across ordinary 5–10 second refreshes. Timers
+// only discard idle data, they never initiate another read.
+const IDLE: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct View {
+    scanner: Scanner,
+    latest: Option<(Instant, Sample)>,
+    io_requested: Option<Instant>,
+}
+
+impl View {
+    fn expire(&mut self) {
+        if self
+            .latest
+            .as_ref()
+            .is_some_and(|(at, ..)| at.elapsed() >= IDLE)
+        {
+            *self = Self::default();
+        }
+    }
+
+    fn next_expiry(&self) -> Option<Instant> {
+        self.latest.as_ref().map(|(at, ..)| *at + IDLE)
+    }
+
+    fn read(&mut self, cfg: &AgentConfig, req: &ProcessRequest) -> Sample {
+        let policy = &cfg.process;
+        if req.scope != "list" {
+            return Err("unsupported");
+        }
+        if !policy.allow_list {
+            return Err("denied");
+        }
+        // Fold requests for optional columns into the next shared scan.
+        // A second reader must not cause a second scan or starve I/O users.
+        if req.io && policy.allow_io_table {
+            self.io_requested = Some(Instant::now());
+        }
+        let want_io = self.io_requested.is_some_and(|at| at.elapsed() < IDLE);
+        if let Some((at, previous)) = &self.latest {
+            let interval = policy.min_interval_ms.max(self.scanner.interval_ms());
+            if at.elapsed() < Duration::from_millis(interval) {
+                return previous.clone();
+            }
+        }
+        let now = Instant::now();
+        let frame = self.scanner.scan(policy, &cfg.systemd, want_io);
+        self.latest = Some((now, frame.clone()));
+        frame
+    }
+}
+
+impl ProcessWorker {
+    pub(super) fn new(cfg: AgentConfig) -> Self {
+        Self {
+            cfg: Arc::new(cfg),
+            slot: Arc::new(Semaphore::new(1)),
+        }
+    }
+
+    pub(super) async fn run(self, client: AgentGrpcClient, conn_id: String) {
+        loop {
+            let (tx, rx) = mpsc::channel(1);
+            match client.open_process_stream(&conn_id, rx).await {
+                Ok(mut requests) => {
+                    let mut view = View::default();
+                    loop {
+                        let wait = async {
+                            match view.next_expiry() {
+                                Some(at) => tokio::time::sleep_until(at.into()).await,
+                                None => std::future::pending().await,
+                            }
+                        };
+                        let request = tokio::select! {
+                            _ = wait => {view.expire(); continue;},
+                            result = requests.message() => match result {
+                                Ok(Some(req)) if req.request_id != 0 => req,
+                                _ => break,
+                            }
+                        };
+                        let request_id = request.request_id;
+                        // A cancelled or timed-out task still owns the permit until the
+                        // blocking syscall exits, including across reconnects.
+                        let sample = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
+                            let cfg = self.cfg.clone();
+                            let job = tokio::task::spawn_blocking(move || {
+                                let _permit = permit;
+                                view.expire();
+                                let sample = view.read(&cfg, &request);
+                                (view, sample)
+                            });
+                            match tokio::time::timeout(Duration::from_secs(6), job).await {
+                                Ok(Ok((next, sample))) => {
+                                    view = next;
+                                    sample
+                                }
+                                _ => {
+                                    view = View::default();
+                                    Err("timeout")
+                                }
+                            }
+                        } else {
+                            Err("busy")
+                        };
+                        let mut response = ProcessResponse {
+                            request_id,
+                            ..Default::default()
+                        };
+                        match sample {
+                            Ok(bytes) if bytes.len() <= MAX_PROCESS_FRAME - 32 => {
+                                response.snapshot_json = bytes
+                            }
+                            Ok(_) => response.error = "failed".into(),
+                            Err(code) => response.error = code.into(),
+                        }
+                        if tx.send(response).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(e) if e.code() == tonic::Code::Unimplemented => return,
+                Err(_) => {}
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> AgentConfig {
+        toml::from_str(
+            r#"[node]
+node_id = "test"
+[hub]
+transport = "uds"
+uds_path = "/run/pilotd/hub.sock""#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn defaults_deny_list_and_invalid_local_limits() {
+        let mut cfg = config();
+        let mut view = View::default();
+        let request = ProcessRequest {
+            scope: "list".into(),
+            ..Default::default()
+        };
+        assert_eq!(view.read(&cfg, &request), Err("denied"));
+        assert!(view.next_expiry().is_none());
+        cfg.validate(true).unwrap();
+        cfg.process.min_interval_ms = 999;
+        assert!(cfg.validate(true).is_err());
+        cfg.process.min_interval_ms = 1000;
+        cfg.process.max_rows = 2001;
+        assert!(cfg.validate(true).is_err());
+    }
+
+    #[test]
+    fn different_column_sets_share_a_scan_and_expire_without_a_reader() {
+        let mut cfg = config();
+        cfg.process.allow_list = true;
+        cfg.process.allow_io_table = true;
+        let mut view = View {
+            latest: Some((Instant::now(), Ok(vec![1]))),
+            ..Default::default()
+        };
+        for io in [true, false] {
+            let req = ProcessRequest {
+                scope: "list".into(),
+                io,
+                ..Default::default()
+            };
+            assert_eq!(view.read(&cfg, &req), Ok(vec![1]));
+        }
+        assert!(view.io_requested.is_some());
+        view.latest.as_mut().unwrap().0 -= IDLE;
+        view.expire();
+        assert!(view.latest.is_none());
+        assert!(view.io_requested.is_none());
+        assert!(view.next_expiry().is_none());
+    }
+}

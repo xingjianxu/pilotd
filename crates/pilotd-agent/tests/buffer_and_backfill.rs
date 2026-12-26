@@ -306,6 +306,20 @@ struct MockHub {
 
 #[tonic::async_trait]
 impl PilotdService for MockHub {
+    type ProcessStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::ProcessRequest, Status>>
+                + Send,
+        >,
+    >;
+
+    async fn process_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::ProcessResponse>>,
+    ) -> Result<Response<Self::ProcessStreamStream>, Status> {
+        panic!("agent must not open process stream without negotiation");
+    }
+
     type DhcpStreamStream = Pin<
         Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::DhcpRequest, Status>> + Send>,
     >;
@@ -377,6 +391,7 @@ impl PilotdService for MockHub {
                                 server_time_ms: 0,
                                 resync_required: false,
                                 supports_systemd: false,
+                                supports_process: false,
                                 supports_dhcp: false,
                                 supports_system_logs: false,
                                 supports_disk: false,
@@ -494,6 +509,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
 
     let cfg = AgentConfig {
         systemd: Default::default(),
+        process: Default::default(),
         node: NodeConfig {
             node_id: "n-evict".into(),
             state_dir: dir.join("state"),

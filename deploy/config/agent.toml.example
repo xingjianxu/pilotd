@@ -47,3 +47,10 @@ control_allowlist = ["*.service"]
 log_allowlist = ["*.service"]
 # Important host events also honor exclude and log_allowlist.
 system_logs_enabled = true
+
+# Process information can expose usernames and service names. Enable locally only.
+[process]
+allow_list = false
+allow_io_table = false
+min_interval_ms = 1000
+max_rows = 2000

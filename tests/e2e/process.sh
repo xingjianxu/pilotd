@@ -104,9 +104,12 @@ jq -e --arg parent "$parent_name" --arg worker "$worker_name" --arg secret "$sec
   any(.rows[]; .pid == $p.agent and .is_agent == true) and
   ((tostring | contains($secret)) | not)
 ' "$root/sample.json" >/dev/null
-# An I/O table request needs its own local authorization.
+# Denied I/O counters leave the ordinary process rows available.
 http -b "$root/cookies" -H "X-CSRF-Token: $csrf" -d '{"scope":"list","io":true}' "$endpoint" |
-  jq -e '.error == "denied" and (has("rows") | not)' >/dev/null
+  jq -e --arg name "$worker_name" '
+    .io_available == false and any(.rows[]; .name == $name) and
+    all(.rows[]; .read_bps == null and .write_bps == null)
+  ' >/dev/null
 
 # Interleaved clients request process data together. A fresh frame is shared.
 sleep "$(jq -r '.min_interval_ms / 1000 + 0.2' "$root/sample.json")"

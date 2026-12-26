@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Button, Card, DataTable, Input, Switch, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, Card, DataTable, PageLayout, Input, Switch, Tag, type DataTableColumn } from "@bixlab/mtone";
 import { fetchNodeConfigs, updateNodeConfig } from "../api/client";
 import type {
   ModuleConfigDto,
@@ -280,25 +280,22 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
         : "info";
 
   return (
-    <div style={{ display: "grid", gap: 12 }}>
-      <Card>
-        <div className="section-header">
-          <h2 className="section-title">节点配置与安全诊断</h2>
-          <div className="topbar-group">
-            {nodes.map((n) => (
-              <Button
-                key={n.node_id}
-                size="small"
-                aria-pressed={n.node_id === selectedNodeId}
-                onClick={() => handleSelectNode(n)}
-              >
-                {`${n.node_id}${n.online ? "" : " (离线)"}`}
-              </Button>
-            ))}
-            <Button size="small" onClick={() => void loadAll(false)}>
-              刷新
+    <PageLayout title="节点配置与安全诊断" actions={
+      <Button size="small" onClick={() => void loadAll(false)}>刷新</Button>
+    }>
+      <div className="page-stack">
+        <div className="topbar-group">
+          {nodes.map((n) => (
+            <Button
+              key={n.node_id}
+              size="small"
+              tone={n.node_id === selectedNodeId ? "accent" : "neutral"}
+              aria-pressed={n.node_id === selectedNodeId}
+              onClick={() => handleSelectNode(n)}
+            >
+              {`${n.node_id}${n.online ? "" : " (离线)"}`}
             </Button>
-          </div>
+          ))}
         </div>
         {error && (
           <Alert tone="error" title={error} style={{ marginBottom: 10 }} />
@@ -306,7 +303,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
         {!selectedNode ? (
           <div className="muted">暂无已接入或已配置节点。</div>
         ) : (
-          <div style={{ display: "grid", gap: 12 }}>
+          <div className="page-stack">
             <div className="topbar-group tabular" data-testid="config-version-bar">
               <Tag>{selectedNode.online ? "在线" : "离线"}</Tag>
               <Tag data-testid="config-desired-version">{`期望 v${selectedNode.desired_version}`}</Tag>
@@ -333,113 +330,113 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
             />
           </div>
         )}
-      </Card>
 
-      <div className="charts-grid">
-        <Card>
-          <div className="section-header">
-            <h2 className="section-title">Hub 存储与接收状态</h2>
-          </div>
-          {storage ? (
-            <div className="cell-stack tabular">
-              <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
-              {capacity?.retention && (
-                <span>{`生效保留期：10 秒层 ${capacity.retention.retention_10s_hours} 小时 · 5 分钟层 ${capacity.retention.retention_5m_days} 天 · 1 小时层 ${capacity.retention.retention_1h_days} 天`}</span>
-              )}
-              {files && (
-                <>
-                  <span>{`主库 ${formatBytes(files.database_bytes)} · WAL ${formatBytes(files.wal_bytes)} · 磁盘剩余 ${measuredBytes(files.disk_available_bytes)}`}</span>
-                  <span>{`净增长近 1 小时 ${netGrowth(files.growth_1h_bytes)} · 近 24 小时 ${netGrowth(files.growth_24h_bytes)}`}</span>
-                  <span title="从 Linux /proc/self/io 的 write_bytes 按实际采样间隔换算">
-                    {`Hub 进程写入：${files.write_bytes_per_sec === null ? "数据不足" : formatBytes(files.write_bytes_per_sec) + "/s"}`}
+        <div className="charts-grid">
+          <Card>
+            <div className="section-header">
+              <h2 className="section-title">Hub 存储与接收状态</h2>
+            </div>
+            {storage ? (
+              <div className="cell-stack tabular">
+                <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
+                {capacity?.retention && (
+                  <span>{`生效保留期：10 秒层 ${capacity.retention.retention_10s_hours} 小时 · 5 分钟层 ${capacity.retention.retention_5m_days} 天 · 1 小时层 ${capacity.retention.retention_1h_days} 天`}</span>
+                )}
+                {files && (
+                  <>
+                    <span>{`主库 ${formatBytes(files.database_bytes)} · WAL ${formatBytes(files.wal_bytes)} · 磁盘剩余 ${measuredBytes(files.disk_available_bytes)}`}</span>
+                    <span>{`净增长近 1 小时 ${netGrowth(files.growth_1h_bytes)} · 近 24 小时 ${netGrowth(files.growth_24h_bytes)}`}</span>
+                    <span title="从 Linux /proc/self/io 的 write_bytes 按实际采样间隔换算">
+                      {`Hub 进程写入：${files.write_bytes_per_sec === null ? "数据不足" : formatBytes(files.write_bytes_per_sec) + "/s"}`}
+                    </span>
+                    <span>{`空闲页面：${files.free_pages ?? "数据不足"} · WAL checkpoint：${checkpoint && checkpoint.wal_frames >= 0
+                      ? `${checkpoint.busy ? "繁忙 · " : ""}${checkpoint.checkpointed_frames}/${checkpoint.wal_frames} 页`
+                      : "数据不足"}`}</span>
+                    <span>{`待重算：${files.pending_rollups ?? "数据不足"} · 最老积压：${files.oldest_rollup_age_ms === null
+                      ? (files.pending_rollups === null ? "数据不足" : "无")
+                      : `${Math.round(files.oldest_rollup_age_ms / 1000)} 秒`} · 已清理：${storage.retention_deleted_rows} 行`}</span>
+                    <time className="muted" dateTime={new Date(files.sampled_at_ms).toISOString()}>
+                      {new Date(files.sampled_at_ms).toLocaleTimeString()}
+                    </time>
+                  </>
+                )}
+                <span>{`已提交批次：${storage.committed_batches} · 缺口事件：${storage.committed_gaps}`}</span>
+                <span>{`待提交：${storage.pending_batches} 批 / ${formatBytes(storage.pending_bytes)} · 写错误：${storage.write_errors}`}</span>
+                {selectedNode && (
+                  <span>
+                    {`本节点丢弃：过期 ${selectedNode.ingest_stats.dropped_expired_samples} · 异常 ${selectedNode.ingest_stats.dropped_anomaly_samples} · 缺口记录 ${selectedNode.ingest_stats.gap_count}`}
                   </span>
-                  <span>{`空闲页面：${files.free_pages ?? "数据不足"} · WAL checkpoint：${checkpoint && checkpoint.wal_frames >= 0
-                    ? `${checkpoint.busy ? "繁忙 · " : ""}${checkpoint.checkpointed_frames}/${checkpoint.wal_frames} 页`
-                    : "数据不足"}`}</span>
-                  <span>{`待重算：${files.pending_rollups ?? "数据不足"} · 最老积压：${files.oldest_rollup_age_ms === null
-                    ? (files.pending_rollups === null ? "数据不足" : "无")
-                    : `${Math.round(files.oldest_rollup_age_ms / 1000)} 秒`} · 已清理：${storage.retention_deleted_rows} 行`}</span>
-                  <time className="muted" dateTime={new Date(files.sampled_at_ms).toISOString()}>
-                    {new Date(files.sampled_at_ms).toLocaleTimeString()}
-                  </time>
-                </>
-              )}
-              <span>{`已提交批次：${storage.committed_batches} · 缺口事件：${storage.committed_gaps}`}</span>
-              <span>{`待提交：${storage.pending_batches} 批 / ${formatBytes(storage.pending_bytes)} · 写错误：${storage.write_errors}`}</span>
-              {selectedNode && (
-                <span>
-                  {`本节点丢弃：过期 ${selectedNode.ingest_stats.dropped_expired_samples} · 异常 ${selectedNode.ingest_stats.dropped_anomaly_samples} · 缺口记录 ${selectedNode.ingest_stats.gap_count}`}
-                </span>
-              )}
-              {storage.last_write_error && (
-                <Alert tone="error" title={storage.last_write_error} />
-              )}
+                )}
+                {storage.last_write_error && (
+                  <Alert tone="error" title={storage.last_write_error} />
+                )}
+              </div>
+            ) : (
+              <span className="muted">无数据</span>
+            )}
+          </Card>
+
+          <Card>
+            <div className="section-header">
+              <h2 className="section-title">Agent 缓冲与丢弃统计</h2>
             </div>
-          ) : (
-            <span className="muted">无数据</span>
-          )}
-        </Card>
+            {selectedNode?.buffer ? (
+              <div className="cell-stack tabular">
+                <span>{`缓冲积压：${selectedNode.buffer.buffered_batches} 批 / ${formatBytes(selectedNode.buffer.buffered_bytes)}`}</span>
+                <span>{`在途：${selectedNode.buffer.in_flight_batches} 批 · 最老批次年龄：${selectedNode.buffer.oldest_batch_age_ms} ms`}</span>
+                <span>{`淘汰批数：${selectedNode.buffer.evicted_batches} · 超限丢弃样本：${selectedNode.buffer.dropped_oversize_samples}`}</span>
+              </div>
+            ) : (
+              <span className="muted">暂无缓冲上报</span>
+            )}
+          </Card>
+        </div>
 
-        <Card>
-          <div className="section-header">
-            <h2 className="section-title">Agent 缓冲与丢弃统计</h2>
-          </div>
-          {selectedNode?.buffer ? (
-            <div className="cell-stack tabular">
-              <span>{`缓冲积压：${selectedNode.buffer.buffered_batches} 批 / ${formatBytes(selectedNode.buffer.buffered_bytes)}`}</span>
-              <span>{`在途：${selectedNode.buffer.in_flight_batches} 批 · 最老批次年龄：${selectedNode.buffer.oldest_batch_age_ms} ms`}</span>
-              <span>{`淘汰批数：${selectedNode.buffer.evicted_batches} · 超限丢弃样本：${selectedNode.buffer.dropped_oversize_samples}`}</span>
+        <div className="charts-grid">
+          <Card>
+            <div className="section-header">
+              <h2 className="section-title">SQLite 表与索引</h2>
+              {tables && <time className="muted" dateTime={new Date(tables.sampled_at_ms).toISOString()}>
+                {new Date(tables.sampled_at_ms).toLocaleTimeString()}
+              </time>}
             </div>
-          ) : (
-            <span className="muted">暂无缓冲上报</span>
-          )}
-        </Card>
-      </div>
+            {tables ? (
+              <DataTable<StorageObjectSizeDto>
+                rowKey={(row) => row.name} size="small" pagination={false}
+                columns={storageObjectColumns} dataSource={tables.objects}
+              />
+            ) : <span className="muted">等待后台空间采样</span>}
+          </Card>
+          <Card>
+            <div className="section-header">
+              <h2 className="section-title">每节点容量</h2>
+            </div>
+            {tables && tables.nodes.length > 0 ? (
+              <DataTable<NodeStorageCapacityDto>
+                rowKey={(row) => row.node_id} size="small" pagination={false}
+                columns={nodeCapacityColumns} dataSource={tables.nodes}
+              />
+            ) : <span className="muted">{tables ? "暂无活跃序列" : "等待后台空间采样"}</span>}
+          </Card>
+        </div>
 
-      <div className="charts-grid">
-        <Card>
-          <div className="section-header">
-            <h2 className="section-title">SQLite 表与索引</h2>
-            {tables && <time className="muted" dateTime={new Date(tables.sampled_at_ms).toISOString()}>
-              {new Date(tables.sampled_at_ms).toLocaleTimeString()}
-            </time>}
-          </div>
-          {tables ? (
-            <DataTable<StorageObjectSizeDto>
-              rowKey={(row) => row.name} size="small" pagination={false}
-              columns={storageObjectColumns} dataSource={tables.objects}
+        {selectedNode && (
+          <Card>
+            <div className="section-header">
+              <h2 className="section-title">序列缺口记录</h2>
+              <span className="muted tabular">{`最近 ${selectedNode.gaps.length} 条`}</span>
+            </div>
+            <DataTable<SequenceGapDto>
+              rowKey={(r) => `${r.first_seq}-${r.last_seq}-${r.recorded_at_ms}`}
+              size="small"
+              pagination={false}
+              columns={gapColumns}
+              dataSource={selectedNode.gaps}
+              scroll={{ x: 640 }}
             />
-          ) : <span className="muted">等待后台空间采样</span>}
-        </Card>
-        <Card>
-          <div className="section-header">
-            <h2 className="section-title">每节点容量</h2>
-          </div>
-          {tables && tables.nodes.length > 0 ? (
-            <DataTable<NodeStorageCapacityDto>
-              rowKey={(row) => row.node_id} size="small" pagination={false}
-              columns={nodeCapacityColumns} dataSource={tables.nodes}
-            />
-          ) : <span className="muted">{tables ? "暂无活跃序列" : "等待后台空间采样"}</span>}
-        </Card>
+          </Card>
+        )}
       </div>
-
-      {selectedNode && (
-        <Card>
-          <div className="section-header">
-            <h2 className="section-title">序列缺口记录</h2>
-            <span className="muted tabular">{`最近 ${selectedNode.gaps.length} 条`}</span>
-          </div>
-          <DataTable<SequenceGapDto>
-            rowKey={(r) => `${r.first_seq}-${r.last_seq}-${r.recorded_at_ms}`}
-            size="small"
-            pagination={false}
-            columns={gapColumns}
-            dataSource={selectedNode.gaps}
-            scroll={{ x: 640 }}
-          />
-        </Card>
-      )}
-    </div>
+    </PageLayout>
   );
 }

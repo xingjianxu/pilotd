@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { Button, Card, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Button, Card, DataTable, PageLayout, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
 import { fetchTokens, issueToken, revokeToken, rotateToken } from "../api/client";
 import type { TokenMetadataDto } from "../generated";
 
@@ -150,71 +150,73 @@ export function TokensPage({ csrfToken }: Props) {
   );
 
   return (
-    <div style={{ display: "grid", gap: 12 }}>
-      <Card>
-        <div className="section-header">
-          <h2 className="section-title">签发节点 Token</h2>
-          <span className="muted">明文仅在签发或轮换时显示一次，服务端仅保存 SHA-256 摘要</span>
-        </div>
-        <form className="form-row" onSubmit={handleIssue}>
-          <Input
-            placeholder="节点 ID（如 router-main）"
-            aria-label="节点 ID"
-            value={nodeId}
-            onChange={(e) => setNodeId(e.target.value)}
-            style={{ width: 210 }}
-          />
-          <Input
-            placeholder="备注（可选）"
-            aria-label="备注"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            style={{ width: 170 }}
-          />
-          <Input
-            placeholder="有效期秒数（留空永不过期）"
-            aria-label="有效期秒数"
-            value={ttlSecs}
-            onChange={(e) => setTtlSecs(e.target.value)}
-            style={{ width: 200 }}
-          />
-          <Button type="submit" disabled={loading}>
-            {loading ? "签发中..." : "签发 Token"}
-          </Button>
-        </form>
-        {error && (
-          <div className="error-text" style={{ marginTop: 8 }} role="alert">
-            {error}
+    <PageLayout title="节点 Token">
+      <div className="page-stack">
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">签发节点 Token</h2>
+            <span className="muted">明文仅在签发或轮换时显示一次，服务端仅保存 SHA-256 摘要</span>
           </div>
-        )}
-        {issuedSecret && (
-          <div className="secret-callout" style={{ marginTop: 12 }} data-testid="issued-token-callout">
-            <div className="muted">
-              {`节点 ${issuedSecret.node_id} 新 Token（${issuedSecret.token_id}），关闭页面后不再显示：`}
+          <form className="form-row" onSubmit={handleIssue}>
+            <Input
+              placeholder="节点 ID（如 router-main）"
+              aria-label="节点 ID"
+              value={nodeId}
+              onChange={(e) => setNodeId(e.target.value)}
+              style={{ width: 210 }}
+            />
+            <Input
+              placeholder="备注（可选）"
+              aria-label="备注"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              style={{ width: 170 }}
+            />
+            <Input
+              placeholder="有效期秒数（留空永不过期）"
+              aria-label="有效期秒数"
+              value={ttlSecs}
+              onChange={(e) => setTtlSecs(e.target.value)}
+              style={{ width: 200 }}
+            />
+            <Button type="submit" disabled={loading}>
+              {loading ? "签发中..." : "签发 Token"}
+            </Button>
+          </form>
+          {error && (
+            <div className="error-text" style={{ marginTop: 8 }} role="alert">
+              {error}
             </div>
-            <div className="mono-code" data-testid="issued-token-plaintext">
-              {issuedSecret.token}
+          )}
+          {issuedSecret && (
+            <div className="secret-callout" style={{ marginTop: 12 }} data-testid="issued-token-callout">
+              <div className="muted">
+                {`节点 ${issuedSecret.node_id} 新 Token（${issuedSecret.token_id}），关闭页面后不再显示：`}
+              </div>
+              <div className="mono-code" data-testid="issued-token-plaintext">
+                {issuedSecret.token}
+              </div>
             </div>
-          </div>
-        )}
-      </Card>
+          )}
+        </Card>
 
-      <Card>
-        <div className="section-header">
-          <h2 className="section-title">节点凭据列表</h2>
-          <Button size="small" onClick={() => void reload()}>
-            刷新
-          </Button>
-        </div>
-        <DataTable<TokenMetadataDto>
-          rowKey="token_id"
-          size="small"
-          pagination={false}
-          columns={columns}
-          dataSource={tokens}
-          scroll={{ x: 860 }}
-        />
-      </Card>
-    </div>
+        <Card>
+          <div className="section-header">
+            <h2 className="section-title">节点凭据列表</h2>
+            <Button size="small" onClick={() => void reload()}>
+              刷新
+            </Button>
+          </div>
+          <DataTable<TokenMetadataDto>
+            rowKey="token_id"
+            size="small"
+            pagination={false}
+            columns={columns}
+            dataSource={tokens}
+            scroll={{ x: 860 }}
+          />
+        </Card>
+      </div>
+    </PageLayout>
   );
 }

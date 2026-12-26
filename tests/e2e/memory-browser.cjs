@@ -145,7 +145,7 @@ async function run() {
     await panel.getByText("无数据", { exact: true }).waitFor();
     await click("实时内存");
     await panel.getByRole("button", { name: "应用及其他" }).waitFor();
-    await click("模块状态");
+    await click("节点概览");
     const count = liveRequests;
     await page.waitForTimeout(1200);
     assert.equal(liveRequests, count);

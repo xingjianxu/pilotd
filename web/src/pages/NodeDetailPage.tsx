@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type uPlot from "uplot";
-import { Alert, Button, Card, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, Card, DataTable, Input, PageLayout, Tag, Toolbar, type DataTableColumn } from "@bixlab/mtone";
 import {
   fetchNodeConntrack,
   fetchNodeDetailSeries,
@@ -60,7 +60,8 @@ import {
 import { Users } from "./Users";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
-import { monitors, type MonitorId } from "./monitors";
+import { detailLocation, type DetailSubTab } from "../components/ConsoleLayout";
+import { monitors } from "./monitors";
 import { MemoryPanel } from "./MemoryPanel";
 import { DiskUsage } from "./DiskUsage";
 import { AgentDiagnostics } from "./AgentDiagnostics";
@@ -73,7 +74,6 @@ const MAX_RENDER_FLOWS = 500;
 
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
-export type DetailSubTab = MonitorId | "memory" | "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "systemLogs" | "users" | "dhcp" | "disks" | "processes" | "agent" | "terminal" | "shell";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -119,7 +119,6 @@ type Props = {
   subTab: DetailSubTab;
   memoryLive: boolean;
   onMemoryLiveChange: (live: boolean) => void;
-  onBack: () => void;
   onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
   onCpuModeChange: (mode: "total" | "cores") => void;
@@ -199,7 +198,6 @@ export function NodeDetailPage({
   subTab,
   memoryLive,
   onMemoryLiveChange,
-  onBack,
   onSelectNode,
   onHistoryModeChange,
   onCpuModeChange,
@@ -242,7 +240,7 @@ export function NodeDetailPage({
   const [historyData, setHistoryData] = useState<HistoryQueryResponseDto | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const hideCharts = subTab === "processes" || subTab === "agent" || subTab === "terminal" || subTab === "shell";
+  const showOverview = subTab === "metrics";
   const cpuChartRef = useRef<ChartHandle | null>(null);
   const softirqRateChartRef = useRef<ChartHandle | null>(null);
   const netChartRef = useRef<ChartHandle | null>(null);
@@ -323,7 +321,7 @@ export function NodeDetailPage({
   }, [cpuDetailsLive, nodeId]);
 
   useEffect(() => {
-    if (monitor || hideCharts || (historyMode && !fetchMemory)) return;
+    if (pageHidden || (!fetchMemory && (!showOverview || historyMode))) return;
     const controller = new AbortController();
     let alive = true;
     let refresh: number | undefined;
@@ -351,7 +349,7 @@ export function NodeDetailPage({
       controller.abort();
       window.clearTimeout(refresh);
     };
-  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, subTab, monitor]);
+  }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, showOverview, pageHidden]);
 
   useEffect(() => {
     if (subTab !== "clients" || clientsHistoryMode) return;
@@ -454,6 +452,7 @@ export function NodeDetailPage({
   }, [nodeId, subTab, domainsHistoryMode, domainsRangeDays, domainsObsFilter, domainsDirFilter]);
 
   useEffect(() => {
+    if (!showOverview || pageHidden) return;
     let alive = true;
     fetchNodeProbes(nodeId)
       .then((res) => {
@@ -468,10 +467,10 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, overview.snapshotCount]);
+  }, [nodeId, overview.snapshotCount, showOverview, pageHidden]);
 
   const loadHistory = useCallback(
-    async (startMs: number, endMs: number) => {
+    async (startMs: number, endMs: number, signal: AbortSignal) => {
       setHistoryError(null);
       try {
         const res = await fetchNodeHistory(nodeId, {
@@ -488,27 +487,23 @@ export function NodeDetailPage({
           ],
           startMs,
           endMs,
-          maxPoints: 300,
+          maxPoints: 300, signal,
         });
-        setHistoryData(res);
+        if (!signal.aborted) setHistoryData(res);
       } catch (err) {
-        setHistoryError(err instanceof Error ? err.message : "历史查询失败");
+        if (!signal.aborted) setHistoryError(err instanceof Error ? err.message : "历史查询失败");
       }
     },
     [nodeId],
   );
 
   useEffect(() => {
-    if (monitor || !historyMode || hideCharts) return;
-    if (customRange) {
-      void loadHistory(customRange.startMs, customRange.endMs);
-      return;
-    }
-    const opt = RANGE_OPTIONS.find((r) => r.key === rangePreset && r.spanMs > 0);
-    const span = opt?.spanMs ?? 3_600_000;
-    const endMs = Date.now() + 10_000;
-    void loadHistory(endMs - span, endMs);
-  }, [historyMode, rangePreset, customRange, loadHistory, subTab, monitor]);
+    if (!showOverview || !historyMode || pageHidden) return;
+    const controller = new AbortController();
+    const endMs = customRange?.endMs ?? Date.now() + 10_000;
+    void loadHistory(customRange?.startMs ?? endMs - spanMs, endMs, controller.signal);
+    return () => controller.abort();
+  }, [historyMode, spanMs, customRange, loadHistory, showOverview, pageHidden]);
 
   const cpuChartData = useMemo(() => {
     if (historyMode) {
@@ -1465,53 +1460,35 @@ export function NodeDetailPage({
     (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > 30_000);
   const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
+  const nodeOptions = Array.from(new Set([
+    ...(availableNodeIds ?? []), ...overview.nodes.map((n) => n.node_id), nodeId,
+  ])).sort();
+  const showRange = showOverview || !!monitor;
+  const showMode = showRange || ["memory", "flows", "processes", "agent", "clients", "domains"].includes(subTab);
+
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
-      <Card>
-        <div className="section-header">
-          <div className="topbar-group">
-            <Button size="small" onClick={onBack}>
-              返回总览
-            </Button>
-            <h2 className="section-title">{`软路由详情 · ${nodeId}`}</h2>
-            {onSelectNode &&
-              (() => {
-                const options = Array.from(
-                  new Set([
-                    ...(availableNodeIds ?? []),
-                    ...overview.nodes.map((n) => n.node_id),
-                    nodeId,
-                  ]),
-                ).sort();
-                if (options.length <= 1) return null;
-                return (
-                  <select
-                    aria-label="切换节点"
-                    className="detail-select"
-                    value={nodeId}
-                    onChange={(e) => onSelectNode(e.target.value)}
-                  >
-                    {options.map((id) => {
-                      const info = overview.nodes.find((n) => n.node_id === id);
-                      const status = info ? (info.online ? "在线" : "离线") : "";
-                      return (
-                        <option key={id} value={id}>
-                          {status ? `${id} (${status})` : id}
-                        </option>
-                      );
-                    })}
-                  </select>
-                );
-              })()}
-            <Tag>{node?.online ? "在线" : "离线"}</Tag>
-            <Button size="small" aria-pressed={subTab === "agent"} onClick={() => onSubTabChange("agent")}>Agent 诊断</Button>
-            {isStale && node?.last_sample_at_ms !== null && (
-              <Tag>{`历史快照 · ${sampleTimestampText}`}</Tag>
-            )}
-          </div>
-          <div className="topbar-group">
+    <PageLayout
+      title={detailLocation(subTab).title}
+      actions={
+        <div className="topbar-group node-actions">
+          {onSelectNode && nodeOptions.length > 1 ? (
+            <select aria-label="切换节点" className="detail-select" value={nodeId}
+              onChange={(event) => onSelectNode(event.target.value)}>
+              {nodeOptions.map((id) => {
+                const info = overview.nodes.find((n) => n.node_id === id);
+                const status = info ? (info.online ? "在线" : "离线") : "";
+                return <option key={id} value={id}>{status ? `${id} (${status})` : id}</option>;
+              })}
+            </select>
+          ) : <strong>{nodeId}</strong>}
+          <Tag tone={node?.online ? "success" : "warning"}>{node?.online ? "在线" : "离线"}</Tag>
+          {isStale && node?.last_sample_at_ms != null && (
+            <Tag tone="warning">{`历史快照 · ${sampleTimestampText}`}</Tag>
+          )}
+          {showMode && <>
             <Button
               size="small"
+              tone={!historyMode ? "accent" : "neutral"}
               aria-pressed={!historyMode}
               onClick={() => handleSelectRange("live")}
             >
@@ -1519,514 +1496,422 @@ export function NodeDetailPage({
             </Button>
             <Button
               size="small"
+              tone={historyMode ? "accent" : "neutral"}
               aria-pressed={historyMode}
               onClick={() => handleSelectRange(rangePreset === "live" ? "1h" : rangePreset)}
             >
               历史查询（不提频）
             </Button>
-          </div>
+          </>}
         </div>
-
-        <div className="summary-kv-grid tabular" style={{ marginBottom: 10 }}>
-          <div className="summary-kv">
-            <span className="muted">主机 / 架构</span>
-            <span>{`${node?.hostname || "-"} · ${node?.arch || "-"}`}</span>
-          </div>
-          <div className="summary-kv">
-            <span className="muted">内核 / Agent 版本</span>
-            <span>{`${node?.kernel_release || "-"} · v${node?.agent_version || "-"}`}</span>
-          </div>
-          <div className="summary-kv">
-            <span className="muted">PPPoE 在线时长</span>
-            <span>{pppoeUptime !== null ? formatDurationSecs(pppoeUptime) : "无 PPPoE 接口"}</span>
-          </div>
-          <div className="summary-kv">
-            <span className="muted">数据年龄 / 采集时间</span>
-            <span>{`${formatDataAge(node?.last_sample_at_ms ?? null, estimatedServerNowMs)} · ${sampleTimestampText}`}</span>
-          </div>
-          <div className="summary-kv">
-            <span className="muted">CPU / SoftIRQ 时间占比</span>
-            <span>
-              {node
-                ? `${formatPercentDatum(node.cpu_utilization)} / ${formatPercentDatum(node.softirq_pct)}`
-                : "无数据"}
-            </span>
-          </div>
-          <div className="summary-kv">
-            <span className="muted">Conntrack 使用率</span>
-            <span>
-              {conntrack?.capacity_available
-                ? `${formatPercentDatum(conntrack.utilization_pct)} (${formatCountDatum(conntrack.count)}/${formatCountDatum(conntrack.max)})`
-                : conntrack
-                  ? formatModuleStateLabel(conntrack.module_state)
+      }
+    >
+      <div className="page-stack">
+        {showOverview && <>
+          <div className="summary-kv-grid tabular">
+            <div className="summary-kv">
+              <span className="muted">主机 / 架构</span>
+              <span>{`${node?.hostname || "-"} · ${node?.arch || "-"}`}</span>
+            </div>
+            <div className="summary-kv">
+              <span className="muted">内核 / Agent 版本</span>
+              <span>{`${node?.kernel_release || "-"} · v${node?.agent_version || "-"}`}</span>
+            </div>
+            <div className="summary-kv">
+              <span className="muted">PPPoE 在线时长</span>
+              <span>{pppoeUptime !== null ? formatDurationSecs(pppoeUptime) : "无 PPPoE 接口"}</span>
+            </div>
+            <div className="summary-kv">
+              <span className="muted">数据年龄 / 采集时间</span>
+              <span>{`${formatDataAge(node?.last_sample_at_ms ?? null, estimatedServerNowMs)} · ${sampleTimestampText}`}</span>
+            </div>
+            <div className="summary-kv">
+              <span className="muted">CPU / SoftIRQ 时间占比</span>
+              <span>
+                {node
+                  ? `${formatPercentDatum(node.cpu_utilization)} / ${formatPercentDatum(node.softirq_pct)}`
                   : "无数据"}
-            </span>
+              </span>
+            </div>
+            <div className="summary-kv">
+              <span className="muted">Conntrack 使用率</span>
+              <span>
+                {conntrack?.capacity_available
+                  ? `${formatPercentDatum(conntrack.utilization_pct)} (${formatCountDatum(conntrack.count)}/${formatCountDatum(conntrack.max)})`
+                  : conntrack
+                    ? formatModuleStateLabel(conntrack.module_state)
+                    : "无数据"}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="module-badges tabular" style={{ marginBottom: 8 }}>
-          <span className="muted">内核能力：</span>
-          {(node?.capabilities ?? []).length === 0 ? (
-            <span className="muted">无上报</span>
-          ) : (
-            (node?.capabilities ?? []).map((c) => (
-              <Tag key={`cap-${c.module_id}`} title={c.reason || undefined}>
-                {`${c.module_id}:${formatModuleStateLabel(c.state)}${c.supports_details ? "·明细" : ""}`}
-              </Tag>
-            ))
-          )}
-        </div>
-
-        {!hideCharts && <div className="module-badges tabular">
-          {RANGE_OPTIONS.map((opt) => (
-            <Button
-              key={opt.key}
-              size="small"
-              aria-pressed={!customRange && rangePreset === opt.key}
-              onClick={() => handleSelectRange(opt.key)}
-            >
-              {opt.label}
-            </Button>
-          ))}
-          {customRange && (
-            <Button size="small" onClick={() => setCustomRange(null)}>
-              重置缩放
-            </Button>
-          )}
-          {!historyMode && subTab === "metrics" && (
-            <select
-              aria-label="CPU 视图"
-              className="detail-select"
-              value={cpuMode}
-              onChange={(e) => onCpuModeChange(e.target.value === "cores" ? "cores" : "total")}
-            >
-              <option value="total">整机</option>
-              <option value="cores">分核心</option>
-            </select>
-          )}
-          {!historyMode && subTab === "metrics" && cpuMode === "cores" && (availableCpus.length > 0 ? (
-            <select
-              aria-label="选择 CPU 核心"
-              className="detail-select"
-              value={activeCpu}
-              onChange={(e) => setSelectedCpu(e.target.value)}
-            >
-              {availableCpus.map((cpu) => <option key={cpu} value={cpu}>{cpu}</option>)}
-            </select>
-          ) : (
-            <span role="status" className="muted">
-              {cpuDetailsLive && cpuDetailsSupported ? "等待逐核采样" : "逐核明细不可用"}
-            </span>
-          ))}
-          {!monitor && <select
-            aria-label="选择网络接口"
-            className="detail-select"
-            value={activeIface}
-            onChange={(e) => setSelectedIface(e.target.value)}
-          >
-            {availableIfaces.length === 0 ? (
-              <option value="">无接口</option>
+          <div className="module-badges tabular">
+            <span className="muted">内核能力：</span>
+            {(node?.capabilities ?? []).length === 0 ? (
+              <span className="muted">无上报</span>
             ) : (
-              availableIfaces.map((name) => (
-                <option key={name} value={name}>
-                  {`接口: ${name}`}
-                </option>
+              (node?.capabilities ?? []).map((c) => (
+                <Tag key={`cap-${c.module_id}`} title={c.reason || undefined}>
+                  {`${c.module_id}:${formatModuleStateLabel(c.state)}${c.supports_details ? "·明细" : ""}`}
+                </Tag>
               ))
             )}
-          </select>}
-          {effectiveLeases.length === 0 ? (
-            <span className="muted">当前无活跃提频租约</span>
-          ) : (
-            effectiveLeases.map((l) => (
-              <Tag key={l.lease_id}>
-                {l.accepted
-                  ? `提频 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
-                  : `拒绝 ${l.module_id}: ${l.reason || "受限"}`}
-              </Tag>
-            ))
-          )}
-          {!monitor && historyMode && historyData && (
-            <>
-              <Tag>{`数据源 ${historyData.source_tier}`}</Tag>
-              <Tag>{`粒度 ${Math.round(historyData.granularity_ms / 1000)}s`}</Tag>
-              {historyData.pending_recompute && <Tag>待修正重算</Tag>}
-              {historyData.gaps.length > 0 && <Tag>{`缺口 ${historyData.gaps.length}`}</Tag>}
-            </>
-          )}
-          {memStats && (
-            <Tag>
-              {`Hub 内存 ${formatBytes(memStats.realtime_memory_bytes)} / 峰值 ${formatBytes(memStats.realtime_peak_memory_bytes)}`}
-            </Tag>
-          )}
-          {memStats && memStats.slow_client_disconnects > 0 && (
-            <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
-          )}
-        </div>}
-        {!hideCharts && !monitor && historyError && <Alert tone="error" title={historyError} style={{ marginTop: 8 }} />}
-      </Card>
-
-      {!hideCharts && !monitor && <>
-      <div className="charts-grid">
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>
-              {historyMode && historyData
-                ? `历史趋势 · ${activeCpu}（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s）`
-                : `实时 · ${activeCpu}`}
-            </span>
-            <span>{cpuReadout}</span>
           </div>
-          <UPlotBridge
-            ref={cpuChartRef}
-            title="CPU、SoftIRQ 与 IOwait 时间占比 (%)"
-            labels={["CPU", "SoftIRQ%", "IOwait%"]}
-            unit="%"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={cpuChartData}
-            onCursorReadout={onCpuCursor}
-            onZoomRange={handleZoomRange}
-          />
-        </Card>
+        </>}
 
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>{`SoftIRQ 触发频次（非 CPU 占比） · ${activeCpu}`}</span>
-            <span>{softirqRateReadout}</span>
-          </div>
-          <UPlotBridge
-            ref={softirqRateChartRef}
-            title="NET_RX / NET_TX 次数/秒"
-            labels={["NET_RX", "NET_TX"]}
-            unit="/s"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={softirqRateChartData}
-            onCursorReadout={onSoftirqRateCursor}
-            onZoomRange={handleZoomRange}
-          />
-        </Card>
-
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>{`接口吞吐 · ${activeIface || "无"}`}</span>
-            <span>{netReadout}</span>
-          </div>
-          <UPlotBridge
-            ref={netChartRef}
-            title="接口吞吐 (KiB/s)"
-            labels={["RX", "TX"]}
-            unit=" KiB/s"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={netChartData}
-            onCursorReadout={onNetCursor}
-            onZoomRange={handleZoomRange}
-          />
-        </Card>
-
-        <Card>
-          <div className="cursor-bar tabular">
-            <span>{`接口包速率 · ${activeIface || "无"}`}</span>
-            <span>{ppsReadout}</span>
-          </div>
-          <UPlotBridge
-            ref={ppsChartRef}
-            title="接口 PPS (pkt/s)"
-            labels={["RX PPS", "TX PPS"]}
-            unit=" pps"
-            themeKey={theme}
-            syncKey={SYNC_KEY}
-            initialData={ppsChartData}
-            onCursorReadout={onPpsCursor}
-            onZoomRange={handleZoomRange}
-          />
-        </Card>
-      </div>
-
-      <div className="charts-grid">
-        <Card>
-          <div className="section-header">
-            <h3 className="section-title">Conntrack 容量与异常统计</h3>
-            {conntrack && <Tag>{formatModuleStateLabel(conntrack.module_state)}</Tag>}
-          </div>
-          {!conntrack ? (
-            <span className="muted">暂无 Conntrack 上报</span>
-          ) : (
-            <div style={{ display: "grid", gap: 8 }}>
-              {conntrack.reason && <Alert tone="info" title={conntrack.reason} />}
-              <div className="summary-kv-grid tabular">
-                <div className="summary-kv">
-                  <span className="muted">当前 / 上限</span>
-                  <span>
-                    {`${formatCountDatum(conntrack.count)} / ${formatCountDatum(conntrack.max)}`}
-                  </span>
-                </div>
-                <div className="summary-kv">
-                  <span className="muted">使用率</span>
-                  <span>{formatPercentDatum(conntrack.utilization_pct)}</span>
-                </div>
-                <div className="summary-kv">
-                  <span className="muted">insert_failed</span>
-                  <span>{formatCountDatum(conntrack.insert_failed)}</span>
-                </div>
-                <div className="summary-kv">
-                  <span className="muted">drop</span>
-                  <span>{formatCountDatum(conntrack.drop)}</span>
-                </div>
-                <div className="summary-kv">
-                  <span className="muted">early_drop</span>
-                  <span>{formatCountDatum(conntrack.early_drop)}</span>
-                </div>
-              </div>
-              {!conntrack.stats_available && (
-                <span className="muted">每 CPU 异常统计不可用或受权限限制，容量统计独立展示。</span>
+        {showRange && <Toolbar aria-label="图表时间与指标" start={
+          <div className="module-badges tabular">
+            {RANGE_OPTIONS.map((opt) => (
+              <Button
+                key={opt.key}
+                size="small"
+                tone={!customRange && rangePreset === opt.key ? "accent" : "neutral"}
+                aria-pressed={!customRange && rangePreset === opt.key}
+                onClick={() => handleSelectRange(opt.key)}
+              >
+                {opt.label}
+              </Button>
+            ))}
+            {customRange && (
+              <Button size="small" onClick={() => setCustomRange(null)}>
+                重置缩放
+              </Button>
+            )}
+            {!historyMode && subTab === "metrics" && (
+              <select
+                aria-label="CPU 视图"
+                className="detail-select"
+                value={cpuMode}
+                onChange={(e) => onCpuModeChange(e.target.value === "cores" ? "cores" : "total")}
+              >
+                <option value="total">整机</option>
+                <option value="cores">分核心</option>
+              </select>
+            )}
+            {!historyMode && subTab === "metrics" && cpuMode === "cores" && (availableCpus.length > 0 ? (
+              <select
+                aria-label="选择 CPU 核心"
+                className="detail-select"
+                value={activeCpu}
+                onChange={(e) => setSelectedCpu(e.target.value)}
+              >
+                {availableCpus.map((cpu) => <option key={cpu} value={cpu}>{cpu}</option>)}
+              </select>
+            ) : (
+              <span role="status" className="muted">
+                {cpuDetailsLive && cpuDetailsSupported ? "等待逐核采样" : "逐核明细不可用"}
+              </span>
+            ))}
+            {!monitor && <select
+              aria-label="选择网络接口"
+              className="detail-select"
+              value={activeIface}
+              onChange={(e) => setSelectedIface(e.target.value)}
+            >
+              {availableIfaces.length === 0 ? (
+                <option value="">无接口</option>
+              ) : (
+                availableIfaces.map((name) => (
+                  <option key={name} value={name}>
+                    {`接口: ${name}`}
+                  </option>
+                ))
               )}
-            </div>
-          )}
-        </Card>
-
-        <Card>
-          <div className="section-header">
-            <h3 className="section-title">主动探测结果</h3>
-            {probeModule && <Tag>{formatModuleStateLabel(probeModule.state)}</Tag>}
+            </select>}
+            {effectiveLeases.length === 0 ? (
+              <span className="muted">当前无活跃提频租约</span>
+            ) : (
+              effectiveLeases.map((l) => (
+                <Tag key={l.lease_id}>
+                  {l.accepted
+                    ? `提频 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
+                    : `拒绝 ${l.module_id}: ${l.reason || "受限"}`}
+                </Tag>
+              ))
+            )}
+            {!monitor && historyMode && historyData && (
+              <>
+                <Tag>{`数据源 ${historyData.source_tier}`}</Tag>
+                <Tag>{`粒度 ${Math.round(historyData.granularity_ms / 1000)}s`}</Tag>
+                {historyData.pending_recompute && <Tag>待修正重算</Tag>}
+                {historyData.gaps.length > 0 && <Tag>{`缺口 ${historyData.gaps.length}`}</Tag>}
+              </>
+            )}
+            {memStats && (
+              <Tag>
+                {`Hub 内存 ${formatBytes(memStats.realtime_memory_bytes)} / 峰值 ${formatBytes(memStats.realtime_peak_memory_bytes)}`}
+              </Tag>
+            )}
+            {memStats && memStats.slow_client_disconnects > 0 && (
+              <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
+            )}
           </div>
-          {probes.length === 0 ? (
-            <span className="muted">
-              {probeModule
-                ? `探测模块状态：${formatModuleStateLabel(probeModule.state)}${probeModule.reason ? `（${probeModule.reason}）` : ""}`
-                : "未配置或暂无探测结果"}
-            </span>
-          ) : (
-            <DataTable<ProbeTargetSummaryDto>
-              rowKey={(r) => `${r.protocol}-${r.target}`}
-              size="small"
-              pagination={false}
-              columns={probeColumns}
-              dataSource={probes}
-              scroll={{ x: 760 }}
-            />
-          )}
-        </Card>
-      </div>
-      </>}
+        } />}
+        {showOverview && historyMode && historyError && <Alert tone="error" title={historyError} />}
 
-      <Card>
-        <div className="section-header">
+        {showOverview && <>
+          <div className="charts-grid">
+            <Card>
+              <div className="cursor-bar tabular">
+                <span>
+                  {historyMode && historyData
+                    ? `历史趋势 · ${activeCpu}（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s）`
+                    : `实时 · ${activeCpu}`}
+                </span>
+                <span>{cpuReadout}</span>
+              </div>
+              <UPlotBridge
+                ref={cpuChartRef}
+                title="CPU、SoftIRQ 与 IOwait 时间占比 (%)"
+                labels={["CPU", "SoftIRQ%", "IOwait%"]}
+                unit="%"
+                themeKey={theme}
+                syncKey={SYNC_KEY}
+                initialData={cpuChartData}
+                onCursorReadout={onCpuCursor}
+                onZoomRange={handleZoomRange}
+              />
+            </Card>
+
+            <Card>
+              <div className="cursor-bar tabular">
+                <span>{`SoftIRQ 触发频次（非 CPU 占比） · ${activeCpu}`}</span>
+                <span>{softirqRateReadout}</span>
+              </div>
+              <UPlotBridge
+                ref={softirqRateChartRef}
+                title="NET_RX / NET_TX 次数/秒"
+                labels={["NET_RX", "NET_TX"]}
+                unit="/s"
+                themeKey={theme}
+                syncKey={SYNC_KEY}
+                initialData={softirqRateChartData}
+                onCursorReadout={onSoftirqRateCursor}
+                onZoomRange={handleZoomRange}
+              />
+            </Card>
+
+            <Card>
+              <div className="cursor-bar tabular">
+                <span>{`接口吞吐 · ${activeIface || "无"}`}</span>
+                <span>{netReadout}</span>
+              </div>
+              <UPlotBridge
+                ref={netChartRef}
+                title="接口吞吐 (KiB/s)"
+                labels={["RX", "TX"]}
+                unit=" KiB/s"
+                themeKey={theme}
+                syncKey={SYNC_KEY}
+                initialData={netChartData}
+                onCursorReadout={onNetCursor}
+                onZoomRange={handleZoomRange}
+              />
+            </Card>
+
+            <Card>
+              <div className="cursor-bar tabular">
+                <span>{`接口包速率 · ${activeIface || "无"}`}</span>
+                <span>{ppsReadout}</span>
+              </div>
+              <UPlotBridge
+                ref={ppsChartRef}
+                title="接口 PPS (pkt/s)"
+                labels={["RX PPS", "TX PPS"]}
+                unit=" pps"
+                themeKey={theme}
+                syncKey={SYNC_KEY}
+                initialData={ppsChartData}
+                onCursorReadout={onPpsCursor}
+                onZoomRange={handleZoomRange}
+              />
+            </Card>
+          </div>
+
+          <div className="charts-grid">
+            <Card>
+              <div className="section-header">
+                <h3 className="section-title">Conntrack 容量与异常统计</h3>
+                {conntrack && <Tag>{formatModuleStateLabel(conntrack.module_state)}</Tag>}
+              </div>
+              {!conntrack ? (
+                <span className="muted">暂无 Conntrack 上报</span>
+              ) : (
+                <div style={{ display: "grid", gap: 8 }}>
+                  {conntrack.reason && <Alert tone="info" title={conntrack.reason} />}
+                  <div className="summary-kv-grid tabular">
+                    <div className="summary-kv">
+                      <span className="muted">当前 / 上限</span>
+                      <span>
+                        {`${formatCountDatum(conntrack.count)} / ${formatCountDatum(conntrack.max)}`}
+                      </span>
+                    </div>
+                    <div className="summary-kv">
+                      <span className="muted">使用率</span>
+                      <span>{formatPercentDatum(conntrack.utilization_pct)}</span>
+                    </div>
+                    <div className="summary-kv">
+                      <span className="muted">insert_failed</span>
+                      <span>{formatCountDatum(conntrack.insert_failed)}</span>
+                    </div>
+                    <div className="summary-kv">
+                      <span className="muted">drop</span>
+                      <span>{formatCountDatum(conntrack.drop)}</span>
+                    </div>
+                    <div className="summary-kv">
+                      <span className="muted">early_drop</span>
+                      <span>{formatCountDatum(conntrack.early_drop)}</span>
+                    </div>
+                  </div>
+                  {!conntrack.stats_available && (
+                    <span className="muted">每 CPU 异常统计不可用或受权限限制，容量统计独立展示。</span>
+                  )}
+                </div>
+              )}
+            </Card>
+
+            <Card>
+              <div className="section-header">
+                <h3 className="section-title">主动探测结果</h3>
+                {probeModule && <Tag>{formatModuleStateLabel(probeModule.state)}</Tag>}
+              </div>
+              {probes.length === 0 ? (
+                <span className="muted">
+                  {probeModule
+                    ? `探测模块状态：${formatModuleStateLabel(probeModule.state)}${probeModule.reason ? `（${probeModule.reason}）` : ""}`
+                    : "未配置或暂无探测结果"}
+                </span>
+              ) : (
+                <DataTable<ProbeTargetSummaryDto>
+                  rowKey={(r) => `${r.protocol}-${r.target}`}
+                  size="small"
+                  pagination={false}
+                  columns={probeColumns}
+                  dataSource={probes}
+                  scroll={{ x: 760 }}
+                />
+              )}
+            </Card>
+          </div>
+        </>}
+
+        {showOverview && <h2 className="section-title">模块状态</h2>}
+        {subTab === "flows" && (
+          <div className="topbar-group">
+            <Button size="small" onClick={handleTogglePause}>
+              {flowPaused ? "恢复明细" : "暂停明细"}
+            </Button>
+            <Input
+              aria-label="筛选连接明细"
+              placeholder="筛选 IP / 端口 / 状态"
+              value={flowFilter}
+              onChange={(e) => setFlowFilter(e.target.value)}
+              style={{ width: 220 }}
+            />
+          </div>
+        )}
+        {subTab === "clients" && (
           <div className="topbar-group">
             <Button
               size="small"
-              aria-pressed={subTab === "metrics"}
-              onClick={() => onSubTabChange("metrics")}
+              aria-pressed={!clientsHistoryMode}
+              onClick={() => onClientsHistoryModeChange(false)}
             >
-              模块状态
+              实时排行
             </Button>
             <Button
               size="small"
-              aria-pressed={subTab === "memory"}
-              onClick={() => onSubTabChange("memory")}
+              aria-pressed={clientsHistoryMode}
+              onClick={() => onClientsHistoryModeChange(true)}
             >
-              内存
+              30 天历史排行
             </Button>
-            {monitors.map(({ id, title }) => (
-              <Button key={id} size="small" aria-pressed={subTab === id} onClick={() => onSubTabChange(id)}>
-                {title}
-              </Button>
-            ))}
-            <Button
-              size="small"
-              aria-pressed={subTab === "flows"}
-              onClick={() => onSubTabChange("flows")}
-            >
-              实时连接明细
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "clients"}
-              onClick={() => onSubTabChange("clients")}
-            >
-              终端排行
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "domains"}
-              onClick={() => onSubTabChange("domains")}
-            >
-              域名分析
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "topology"}
-              onClick={() => onSubTabChange("topology")}
-            >
-              网络与拓扑
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "dhcp"}
-              onClick={() => onSubTabChange("dhcp")}
-            >
-              DHCP
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "disks"}
-              onClick={() => onSubTabChange("disks")}
-            >
-              磁盘
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "systemd"}
-              onClick={() => onSubTabChange("systemd")}
-            >
-              系统服务
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "processes"}
-              onClick={() => onSubTabChange("processes")}
-            >
-              进程管理
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "users"}
-              onClick={() => onSubTabChange("users")}
-            >
-              用户与登录
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={subTab === "systemLogs"}
-              onClick={() => onSubTabChange("systemLogs")}
-            >
-              系统日志
-            </Button>
-            <Button size="small" aria-pressed={subTab === "terminal"} onClick={() => onSubTabChange("terminal")}>
-              远程终端
-            </Button>
-            <Button size="small" aria-pressed={subTab === "shell"} onClick={() => onSubTabChange("shell")}>
-              Shell
-            </Button>
+            {clientsHistoryMode &&
+              ([1, 7, 30] as const).map((days) => (
+                <Button
+                  key={days}
+                  size="small"
+                  aria-pressed={lanClientsRangeDays === days}
+                  onClick={() => setLanClientsRangeDays(days)}
+                >
+                  {`${days}天`}
+                </Button>
+              ))}
           </div>
-          {subTab === "flows" && (
-            <div className="topbar-group">
-              <Button size="small" onClick={handleTogglePause}>
-                {flowPaused ? "恢复明细" : "暂停明细"}
-              </Button>
-              <Input
-                aria-label="筛选连接明细"
-                placeholder="筛选 IP / 端口 / 状态"
-                value={flowFilter}
-                onChange={(e) => setFlowFilter(e.target.value)}
-                style={{ width: 220 }}
-              />
-            </div>
-          )}
-          {subTab === "clients" && (
-            <div className="topbar-group">
-              <Button
-                size="small"
-                aria-pressed={!clientsHistoryMode}
-                onClick={() => onClientsHistoryModeChange(false)}
-              >
-                实时排行
-              </Button>
-              <Button
-                size="small"
-                aria-pressed={clientsHistoryMode}
-                onClick={() => onClientsHistoryModeChange(true)}
-              >
-                30 天历史排行
-              </Button>
-              {clientsHistoryMode &&
-                ([1, 7, 30] as const).map((days) => (
-                  <Button
-                    key={days}
-                    size="small"
-                    aria-pressed={lanClientsRangeDays === days}
-                    onClick={() => setLanClientsRangeDays(days)}
-                  >
-                    {`${days}天`}
-                  </Button>
+        )}
+        {subTab === "domains" && (
+          <div className="topbar-group">
+            <Button
+              size="small"
+              aria-pressed={!domainsHistoryMode}
+              onClick={() => onDomainsHistoryModeChange(false)}
+            >
+              实时估算
+            </Button>
+            <Button
+              size="small"
+              aria-pressed={domainsHistoryMode}
+              onClick={() => onDomainsHistoryModeChange(true)}
+            >
+              30 天历史排行
+            </Button>
+            {domainsHistoryMode &&
+              ([1, 7, 30] as const).map((days) => (
+                <Button
+                  key={days}
+                  size="small"
+                  aria-pressed={domainsRangeDays === days}
+                  onClick={() => setDomainsRangeDays(days)}
+                >
+                  {`${days}天`}
+                </Button>
+              ))}
+            <select
+              aria-label="筛选观测点"
+              className="detail-select"
+              value={domainsObsFilter}
+              onChange={(e) => setDomainsObsFilter(e.target.value)}
+            >
+              <option value="">观测点: 全部</option>
+              {Array.from(
+                new Set([
+                  ...domainsKnownObs,
+                  "lan_ingress",
+                  "lan_egress",
+                  "wan_ingress",
+                  "wan_egress",
+                ]),
+              )
+                .sort()
+                .map((obs) => (
+                  <option key={obs} value={obs}>
+                    {`观测点: ${obs}`}
+                  </option>
                 ))}
-            </div>
-          )}
-          {subTab === "domains" && (
-            <div className="topbar-group">
-              <Button
-                size="small"
-                aria-pressed={!domainsHistoryMode}
-                onClick={() => onDomainsHistoryModeChange(false)}
-              >
-                实时估算
-              </Button>
-              <Button
-                size="small"
-                aria-pressed={domainsHistoryMode}
-                onClick={() => onDomainsHistoryModeChange(true)}
-              >
-                30 天历史排行
-              </Button>
-              {domainsHistoryMode &&
-                ([1, 7, 30] as const).map((days) => (
-                  <Button
-                    key={days}
-                    size="small"
-                    aria-pressed={domainsRangeDays === days}
-                    onClick={() => setDomainsRangeDays(days)}
-                  >
-                    {`${days}天`}
-                  </Button>
-                ))}
-              <select
-                aria-label="筛选观测点"
-                className="detail-select"
-                value={domainsObsFilter}
-                onChange={(e) => setDomainsObsFilter(e.target.value)}
-              >
-                <option value="">观测点: 全部</option>
-                {Array.from(
-                  new Set([
-                    ...domainsKnownObs,
-                    "lan_ingress",
-                    "lan_egress",
-                    "wan_ingress",
-                    "wan_egress",
-                  ]),
-                )
-                  .sort()
-                  .map((obs) => (
-                    <option key={obs} value={obs}>
-                      {`观测点: ${obs}`}
-                    </option>
-                  ))}
-              </select>
-              <select
-                aria-label="筛选方向"
-                className="detail-select"
-                value={domainsDirFilter}
-                onChange={(e) => setDomainsDirFilter(e.target.value)}
-              >
-                <option value="">方向: 全部</option>
-                <option value="upload">上行 (upload)</option>
-                <option value="download">下行 (download)</option>
-                <option value="ingress">入站 (ingress)</option>
-                <option value="egress">出站 (egress)</option>
-              </select>
-            </div>
-          )}
-          {subTab === "topology" && (
-            <Input
-              aria-label="筛选路由"
-              placeholder="筛选目的 / 网关 / 接口 / 表ID"
-              value={routeFilter}
-              onChange={(e) => setRouteFilter(e.target.value)}
-              style={{ width: 240 }}
-            />
-          )}
-        </div>
+            </select>
+            <select
+              aria-label="筛选方向"
+              className="detail-select"
+              value={domainsDirFilter}
+              onChange={(e) => setDomainsDirFilter(e.target.value)}
+            >
+              <option value="">方向: 全部</option>
+              <option value="upload">上行 (upload)</option>
+              <option value="download">下行 (download)</option>
+              <option value="ingress">入站 (ingress)</option>
+              <option value="egress">出站 (egress)</option>
+            </select>
+          </div>
+        )}
+        {subTab === "topology" && (
+          <Input
+            aria-label="筛选路由"
+            placeholder="筛选目的 / 网关 / 接口 / 表ID"
+            value={routeFilter}
+            onChange={(e) => setRouteFilter(e.target.value)}
+            style={{ width: 240 }}
+          />
+        )}
 
         {monitor ? (
           <SystemMonitor key={JSON.stringify([nodeId, monitor.id, spanMs, customRange])}
@@ -2055,9 +1940,9 @@ export function NodeDetailPage({
             failed={memoryError}
           />
         ) : subTab === "flows" ? (
-          <div style={{ display: "grid", gap: 10 }}>
+          <div className="page-stack">
             {flowPaused && (
-              <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，图表继续按策略提频。" />
+              <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，基础指标继续按策略提频。" />
             )}
             <div className="module-badges tabular">
               {displayedFlow ? (
@@ -2096,7 +1981,7 @@ export function NodeDetailPage({
           </div>
         ) : subTab === "clients" ? (
           clientsHistoryMode ? (
-            <div style={{ display: "grid", gap: 12 }}>
+            <div className="page-stack">
               {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
               {lanClientsHistory?.truncated && (
                 <Alert
@@ -2144,7 +2029,7 @@ export function NodeDetailPage({
               </div>
             </div>
           ) : (
-            <div style={{ display: "grid", gap: 10 }}>
+            <div className="page-stack">
               {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
               <div className="module-badges tabular">
                 <Tag>
@@ -2168,7 +2053,7 @@ export function NodeDetailPage({
           )
         ) : subTab === "domains" ? (
           domainsHistoryMode ? (
-            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
+            <div className="page-stack">
               {domainsErr && <Alert tone="error" title={domainsErr} />}
               <Alert
                 tone="info"
@@ -2242,7 +2127,7 @@ export function NodeDetailPage({
               </div>
             </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12, minWidth: 0 }}>
+            <div className="page-stack">
               {domainsErr && <Alert tone="error" title={domainsErr} />}
               {domainsLive?.reason && <Alert tone="info" title={domainsLive.reason} />}
               {domainsLive?.estimated && (
@@ -2353,7 +2238,7 @@ export function NodeDetailPage({
             initialTarget={serviceTarget?.nodeId === nodeId ? serviceTarget : undefined}
           />
         ) : (
-          <div style={{ display: "grid", gap: 12 }}>
+          <div className="page-stack">
             {topology && (topology.coverage !== "full" || topology.degraded_reason) && (
               <Alert
                 tone="info"
@@ -2430,7 +2315,7 @@ export function NodeDetailPage({
             </div>
           </div>
         )}
-      </Card>
-    </div>
+      </div>
+    </PageLayout>
   );
 }

@@ -23,5 +23,3 @@ export const monitors = [
     ],
   },
 ] as const satisfies readonly Monitor[];
-
-export type MonitorId = typeof monitors[number]["id"];

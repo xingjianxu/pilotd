@@ -3,6 +3,8 @@ export type { ActiveLeaseDto } from "./ActiveLeaseDto";
 export type { BufferStatsDto } from "./BufferStatsDto";
 export type { ClientActiveFlowsDto } from "./ClientActiveFlowsDto";
 export type { ConntrackSummaryDto } from "./ConntrackSummaryDto";
+export type { DhcpLeaseDto } from "./DhcpLeaseDto";
+export type { DhcpResponseDto } from "./DhcpResponseDto";
 export type { DomainHourlyBucketDto } from "./DomainHourlyBucketDto";
 export type { DomainLiveRankDto } from "./DomainLiveRankDto";
 export type { DomainObsCoverageDto } from "./DomainObsCoverageDto";

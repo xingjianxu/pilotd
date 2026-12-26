@@ -1,5 +1,6 @@
 import type {
   ConntrackSummaryDto,
+  DhcpResponseDto,
   HistoryQueryResponseDto,
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
@@ -186,6 +187,13 @@ export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto
   return requestJson<NodeTopologyDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/topology`,
     { method: "GET" },
+  );
+}
+
+export function fetchDhcpLeases(nodeId: string, signal: AbortSignal) {
+  return requestJson<DhcpResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/dhcp`,
+    { method: "GET", cache: "no-store", signal },
   );
 }
 

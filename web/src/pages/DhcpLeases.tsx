@@ -1,0 +1,216 @@
+import { useEffect, useMemo, useState } from "react";
+import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
+import { ApiError, fetchDhcpLeases } from "../api/client";
+import type { DhcpLeaseDto, DhcpResponseDto } from "../generated";
+import { formatDurationSecs } from "../stores/overviewStore";
+
+const REFRESH_MS = 10_000;
+const PAGE_SIZE = 40;
+const IP_SORT = new Intl.Collator(undefined, { numeric: true });
+
+type Props = {
+  nodeId: string;
+  online: boolean;
+  pageHidden: boolean;
+};
+
+function dhcpErrorLabel(error: unknown): string {
+  if (error instanceof ApiError && error.status === 401) return "会话已失效，请重新登录。";
+  const code = error instanceof ApiError ? error.message : undefined;
+  switch (code) {
+    case "denied":
+      return "Agent 本机未授权查询 DHCP 租约。";
+    case "unconfigured":
+      return "Agent 尚未配置 dnsmasq 租约文件。";
+    case "not_found":
+      return "未找到 dnsmasq 租约文件或节点。";
+    case "permission_denied":
+      return "Agent 缺少 dnsmasq 租约文件的读取权限。";
+    case "failed":
+      return "读取 dnsmasq 租约失败，请检查节点上的租约文件。";
+    case "busy":
+      return "DHCP 查询繁忙，请稍后重试。";
+    case "offline":
+      return "节点离线，暂时无法查询 DHCP 租约。";
+    case "unsupported":
+      return "该节点的 Agent 不支持 DHCP 租约查询。";
+    case "unavailable":
+      return "节点的 DHCP 查询连接暂不可用。";
+    case "timeout":
+      return "DHCP 查询超时，请稍后刷新。";
+    default:
+      return "暂时无法获取 DHCP 租约，请稍后刷新。";
+  }
+}
+
+function formatLeaseTime(seconds: number) {
+  const time = new Date(seconds * 1000);
+  return Number.isNaN(time.getTime()) ? "—" : time.toLocaleString();
+}
+
+export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
+  const [snapshot, setSnapshot] = useState<DhcpResponseDto | null>(null);
+  const [searchValue, setSearchValue] = useState("");
+  const [tablePage, setTablePage] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(online && !pageHidden);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    if (!online) {
+      setSnapshot(null);
+      setError(null);
+    }
+    if (!online || pageHidden) {
+      setLoading(false);
+      return;
+    }
+
+    const request = new AbortController();
+    let timer: number | undefined;
+
+    async function load() {
+      setLoading(true);
+      try {
+        const result = await fetchDhcpLeases(nodeId, request.signal);
+        if (request.signal.aborted) return;
+        setSnapshot(result);
+        setError(null);
+      } catch (cause) {
+        if (request.signal.aborted) return;
+        setSnapshot(null);
+        setError(dhcpErrorLabel(cause));
+      } finally {
+        if (!request.signal.aborted) {
+          setLoading(false);
+          timer = window.setTimeout(load, REFRESH_MS);
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [nodeId, online, pageHidden, refresh]);
+
+  const search = searchValue.trim().toLowerCase();
+  const visible = useMemo(() => {
+    const leases = snapshot?.leases ?? [];
+    return leases.filter(({ ip, mac, hostname, client_id }) =>
+      [ip, mac, hostname, client_id].some((value) => value.toLowerCase().includes(search)),
+    ).sort((a, b) => IP_SORT.compare(a.ip, b.ip) || a.mac.localeCompare(b.mac));
+  }, [snapshot, search]);
+
+  const emptyText = !snapshot && loading ? "正在查询 DHCP 租约…" :
+    search ? "没有符合搜索条件的租约" : "暂无有效 IPv4 租约";
+
+  const columns: DataTableColumn<DhcpLeaseDto>[] = [
+    {
+      title: "IPv4 地址",
+      dataIndex: "ip",
+      width: 130,
+      render: (ip: string) => <code className="mono-code">{ip}</code>,
+    },
+    {
+      title: "MAC 地址",
+      dataIndex: "mac",
+      width: 160,
+      render: (mac: string) => <code className="mono-code">{mac}</code>,
+    },
+    {
+      title: "主机名",
+      dataIndex: "hostname",
+      width: 170,
+      render: (hostname: string) => <span className="dhcp-wrap">{hostname || "—"}</span>,
+    },
+    {
+      title: "客户端 ID",
+      dataIndex: "client_id",
+      width: 200,
+      render: (clientId: string) => clientId ? <code className="mono-code">{clientId}</code> : "—",
+    },
+    {
+      title: "到期时间",
+      dataIndex: "expires_at_secs",
+      width: 175,
+      render: (expiresAt: number) => (
+        <span className="tabular">{expiresAt === 0 ? "永久" : formatLeaseTime(expiresAt)}</span>
+      ),
+    },
+    {
+      title: "剩余租期",
+      key: "remaining",
+      width: 120,
+      render: (_value, lease) => (
+        <span className="tabular" title="按 Agent 采集时间计算">
+          {lease.expires_at_secs === 0 ? "无限" : formatDurationSecs(
+            Math.max(0, lease.expires_at_secs - (snapshot?.collected_at_secs ?? 0)),
+          )}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <section className="dhcp-stack" aria-label="节点 DHCP 租约">
+      <div className="topbar">
+        <div className="topbar-group">
+          <Input
+            aria-label="搜索 DHCP 租约"
+            placeholder="搜索 IP、MAC、主机名或客户端 ID"
+            value={searchValue}
+            onChange={(event) => {
+              setSearchValue(event.target.value);
+              setTablePage(1);
+            }}
+          />
+        </div>
+        <div className="topbar-group">
+          {online && snapshot && (
+            <>
+              <span className="muted tabular">{visible.length} / {snapshot.leases.length} 条租约</span>
+              <span className="muted tabular">采集于 {formatLeaseTime(snapshot.collected_at_secs)}</span>
+            </>
+          )}
+          <Button
+            size="small"
+            loading={loading}
+            disabled={!online || pageHidden || loading}
+            onClick={() => setRefresh((previous) => previous + 1)}
+          >
+            刷新租约
+          </Button>
+        </div>
+      </div>
+      {!online && <Alert tone="info" title="节点离线，暂时无法查询 DHCP 租约。" />}
+      {online && error && <Alert tone="warning" title={error} />}
+      {online && snapshot?.truncated && (
+        <Alert tone="warning" title="租约结果已截断，总数和搜索仅覆盖已返回的租约。" />
+      )}
+      {online && !!snapshot?.malformed_lines && (
+        <Alert tone="warning" title={`跳过了 ${snapshot.malformed_lines} 行无法解析的租约数据。`} />
+      )}
+      {online && (snapshot || loading) && (
+        <DataTable<DhcpLeaseDto>
+          rowKey={(lease) => `${lease.ip}/${lease.mac}/${lease.client_id}`}
+          size="small"
+          columns={columns}
+          dataSource={visible}
+          loading={loading && !snapshot}
+          locale={{ emptyText }}
+          pagination={{
+            current: Math.min(tablePage, Math.max(1, Math.ceil(visible.length / PAGE_SIZE))),
+            onPageChange: setTablePage,
+            pageSize: PAGE_SIZE,
+            hideOnSinglePage: true,
+            showSizeChanger: false,
+            size: "sm",
+          }}
+          scroll={{ x: 955 }}
+        />
+      )}
+    </section>
+  );
+}

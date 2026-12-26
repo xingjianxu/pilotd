@@ -1,5 +1,6 @@
 pub mod buffer;
 mod cpu_detail;
+mod dhcp;
 pub mod runner;
 mod systemd;
 
@@ -7,10 +8,11 @@ use std::fs;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
+use pilotd_proto::dhcp_limits::MAX_RESPONSE_BYTES;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
-    AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, FlowSnapshot, FlowStreamAck, HubControl,
-    MetricAck, SystemdRequest, SystemdResponse, TelemetryFrame,
+    AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, FlowSnapshot,
+    FlowStreamAck, HubControl, MetricAck, SystemdRequest, SystemdResponse, TelemetryFrame,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -161,6 +163,22 @@ impl AgentGrpcClient {
     ) -> Result<Streaming<HubControl>, Status> {
         let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), None)?;
         Ok(self.inner.control_stream(req).await?.into_inner())
+    }
+
+    pub async fn open_dhcp_stream(
+        &mut self,
+        conn_id: &str,
+        rx: mpsc::Receiver<DhcpResponse>,
+    ) -> Result<Streaming<DhcpRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(4096)
+            .max_encoding_message_size(MAX_RESPONSE_BYTES)
+            .dhcp_stream(req)
+            .await?
+            .into_inner())
     }
 
     pub async fn open_systemd_stream(

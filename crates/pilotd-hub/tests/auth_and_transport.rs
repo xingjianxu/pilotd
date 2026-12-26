@@ -535,6 +535,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 node_id: "node-a".into(),
                 session_id: vec![0xAA; 16],
                 supports_systemd: true,
+                supports_dhcp: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
             })),
@@ -544,7 +545,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let mut a_ctrl_in = client_a.open_control_stream(a_ctrl_rx).await.unwrap();
     let conn_id_a = match a_ctrl_in.message().await.unwrap().unwrap().body {
         Some(HubCtrlBody::HelloAck(a)) => {
-            assert!(a.supports_systemd);
+            assert!(a.supports_systemd && a.supports_dhcp);
             a.conn_id
         }
         other => panic!("expected HelloAck, got {other:?}"),
@@ -590,6 +591,58 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .unwrap();
     let path = "/api/v1/nodes/node-a/systemd";
     let cookie = || vec![(COOKIE.as_str(), cookie_pair.clone())];
+    let dhcp = "/api/v1/nodes/node-a/dhcp";
+    let (_other_tx, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_dhcp_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (dhcp_tx, dhcp_rx) = mpsc::channel(1);
+    let mut dhcp_in = client_a
+        .open_dhcp_stream(&conn_id_a, dhcp_rx)
+        .await
+        .unwrap();
+    let (status, ..) = https_h1_request(port, &ca_pem, "GET", dhcp, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) = https_h1_request(port, &ca_pem, "POST", dhcp, cookie(), None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let query = https_h1_request(port, &ca_pem, "GET", dhcp, cookie(), None);
+    let serve = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), dhcp_in.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let (status, ..) = https_h1_request(port, &ca_pem, "GET", dhcp, cookie(), None).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        dhcp_tx
+            .send(pilotd_proto::v1::DhcpResponse {
+                request_id: req.request_id,
+                collected_at_secs: 1000,
+                leases: vec![pilotd_proto::v1::DhcpLease {
+                    ip: vec![192, 0, 2, 1],
+                    mac: vec![2, 0, 0, 0, 0, 255],
+                    hostname: "test-device".into(),
+                    expires_at_secs: 0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let ((), (status, headers, body, _)) = tokio::join!(serve, query);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["leases"][0]["ip"], "192.0.2.1");
+    assert_eq!(result["leases"][0]["mac"], "02:00:00:00:00:ff");
+    assert_eq!(result["leases"][0]["expires_at_secs"], 0);
+
     let (status, ..) = https_h1_request(
         port,
         &ca_pem,
@@ -696,6 +749,10 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(st_rev, StatusCode::OK);
     let rev_json: Value = serde_json::from_str(&rev_body).unwrap();
     assert!(rev_json["closed_streams"].as_u64().unwrap() >= 4);
+    let dhcp_end = tokio::time::timeout(Duration::from_secs(2), dhcp_in.message())
+        .await
+        .unwrap();
+    assert!(!matches!(dhcp_end, Ok(Some(_))));
     let service_end = tokio::time::timeout(Duration::from_secs(2), services_in.message())
         .await
         .unwrap();

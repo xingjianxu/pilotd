@@ -50,8 +50,15 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 | `allow_conntrack_details` | bool | `false` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
 | `allow_domain_tracking` | bool | `false` | 允许单独授权的 DNS/TLS SNI 域名归属估算 |
 | `allow_dhcp_leases` | bool | `false` | 允许读取本地 DHCP 租约文件关联终端主机名 |
-| `dhcp_lease_file` | path \| none | 无 | 可选 DHCP 租约文件路径 |
+| `allow_dhcp_query` | bool | `false` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
+| `dhcp_lease_file` | path \| none | 无 | 本地 dnsmasq 租约文件路径，两项租约授权共用 |
 | `probe_targets` | string[] | `[]` | 主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
+
+### 在 Hub 查看 IPv4 租约
+
+本机管理员可在 `[policy]` 中设置 `allow_dhcp_query = true`，将 `dhcp_lease_file` 指向 dnsmasq 实际使用的租约文件，然后重启 Agent。请确认 `pilotd-agent` 运行账户能遍历租约目录并读取该文件。授权查询后，登录 Hub 的用户可查看该节点的租约。终端流量关联仍由独立的 `allow_dhcp_leases` 控制。
+
+读取结果来自租约文件的快照。Agent 按本机时钟排除已到期的租约，保留无限租期的条目。单次最多显示 4096 条，文件和响应分别限制为 4 MiB 和 3 MiB。页面会提示损坏记录和未完整显示的结果。首版展示具有以太网 MAC 地址的 IPv4 分配。
 
 ### 档位自动推导（`profile_name()`）
 

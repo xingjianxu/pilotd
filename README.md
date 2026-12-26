@@ -10,6 +10,7 @@
 
 - 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
+- 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约，需[在 Agent 本机授权](docs/reference/agent-config.md)。
 - 系统服务列表、按本机独立白名单启停及按需查看 journal，日志正文不另存。
 - gRPC 控制、指标、连接、逐核及服务管理流分离，有界断网缓冲与累计 ACK 幂等补传。
 - 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 TLS 1.3 节点共享统一数据模型。
@@ -33,6 +34,10 @@
 ```
 
 完整开发与目录隔离规范见 [AGENTS.md](AGENTS.md)。
+
+## DHCP 端到端测试
+
+运行 `./scripts/check.sh` 后，在允许创建用户及网络命名空间的 Linux 开发机上运行 `PILOTD_TEST_DHCP=1 ./scripts/test-e2e.sh`。需安装 dnsmasq、iproute2 和 BusyBox udhcpc，可用 `PILOTD_UDHCPC` 指定客户端路径。测试在独立网络中通过虚拟网卡实际分配地址，用临时 Hub 与 Agent 验证授权和租约内容。可按下节设置浏览器变量，核验页面搜索、刷新和切页行为。
 
 ## 系统服务端到端测试
 

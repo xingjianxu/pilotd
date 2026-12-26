@@ -37,3 +37,13 @@ pub mod v1 {
 }
 
 pub mod validate;
+
+/// Shared bounds for the read-only IPv4 lease snapshot.
+pub mod dhcp_limits {
+    pub const MAX_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
+    pub const MAX_LEASES: usize = 4096;
+    pub const MAX_HOSTNAME_BYTES: usize = 255;
+    pub const MAX_CLIENT_ID_BYTES: usize = 512;
+    /// Largest timestamp representable by a JavaScript Date, in seconds.
+    pub const MAX_DATE_SECS: i64 = 8_640_000_000_000;
+}

@@ -140,6 +140,7 @@ pilotd/
 3. **实时连接流（`FlowStream`）**：仅在本地允许且对应连接明细订阅有效时发送快照和随附的 TCP 状态、终端活跃连接数等按需结果。跳过合批器和断网缓冲。Agent、Hub 和每个 WebSocket 订阅者各自只保留最新待发快照，过时快照直接替换，永不落盘。
 4. **逐核 CPU 流（`CpuDetailStream`）**：仅在当前控制连接上的 `sys` 明细租约有效期间发送。发送端只保留最新待发快照。Hub 以节点为单位共享有界短期实时图表缓存，计入全局实时内存预算，最后一个订阅释放时清除。
 5. **服务管理流（`SystemdStream`）**：双方握手同意后由 Agent 发起，复用身份和当前连接绑定。独立处理服务枚举、启停、按游标查询及跟随日志。请求和响应不参与监控补传。
+6. **DHCP 查询流（`DhcpStream`）** 在当前连接上按请求 ID 返回 dnsmasq 的 IPv4 租约快照。Agent 仅按本机独立授权读取指定文件，无需启用 eBPF。查询不改变采集周期，租约快照不写入指标、历史库或补传队列。
 
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
@@ -157,6 +158,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
@@ -476,6 +478,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 
 | 场景 | 操作与通过条件 |
 | :--- | :--- |
+| DHCP 租约 | 隔离网络中让客户端通过 dnsmasq 获取 IPv4 地址，核对文件、Hub API 和 Web 显示。验证未授权、文件缺失、空结果、过期与无限租期、超限、断线、旧节点及切页停止查询 |
 | 系统服务 | 在隔离节点核验服务枚举、授权启停、拒绝越权、翻页、实时跟随、断线释放和日志正文不落盘。旧版本继续监控 |
 | 弱机低频 | 发布构建，仅 `sys` 和基础 `net_if`，分别以 15 秒、60 秒联网采集。预热后各观察 30 分钟。记录 RSS 中位数和峰值，目标为 10 MB 量级。进程 CPU 时间增量除以墙钟时间，按单逻辑核心计，平均低于 0.5%。确认采集期间不派生外部命令 |
 | 真实接入 | 分别通过本机 UDS 和远端 TLS 接入。确认 Web 监听 `0.0.0.0`，密码 `1` 直接登录，无强制改密及提醒。错误密码、无效会话、异常 Origin、跨节点 Token 和已吊销 Token 均被拒绝。吊销后已有流关闭 |

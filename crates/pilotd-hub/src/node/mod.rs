@@ -9,6 +9,7 @@ use pilotd_proto::v1::{
 use tokio::sync::{mpsc, oneshot};
 use tonic::Status;
 
+use crate::dhcp::{DhcpBroker, DhcpError, DhcpPeer};
 use crate::systemd::{SystemdBroker, SystemdError, SystemdPeer};
 
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ pub struct NodeRecord {
     pub acked_seq: u64,
     telemetry_window: (u32, u64),
     supports_systemd: bool,
+    supports_dhcp: bool,
 }
 
 type ControlSenderMap = HashMap<String, (String, mpsc::Sender<Result<HubControl, Status>>)>;
@@ -45,6 +47,7 @@ pub struct NodeRegistry {
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
     pub(crate) systemd: SystemdBroker,
+    pub(crate) dhcp: DhcpBroker,
 }
 
 fn now_ms() -> i64 {
@@ -68,6 +71,7 @@ impl NodeRegistry {
                 node.conn_id = Some(new_conn_id.to_string());
                 node.online = true;
                 node.supports_systemd = false;
+                node.supports_dhcp = false;
             }
         }
     }
@@ -99,6 +103,7 @@ impl NodeRegistry {
                     acked_seq,
                     telemetry_window: telemetry_window(hello),
                     supports_systemd: hello.supports_systemd,
+                    supports_dhcp: hello.supports_dhcp,
                 });
             if entry.session_id != hello.session_id {
                 entry.session_changes = entry.session_changes.saturating_add(1);
@@ -118,7 +123,26 @@ impl NodeRegistry {
             entry.acked_seq = acked_seq;
             entry.telemetry_window = telemetry_window(hello);
             entry.supports_systemd = hello.supports_systemd;
+            entry.supports_dhcp = hello.supports_dhcp;
         }
+    }
+
+    pub(crate) fn supports_dhcp_on(&self, node_id: &str, conn_id: &str) -> bool {
+        self.nodes
+            .lock()
+            .expect("node registry mutex poisoned")
+            .get(node_id)
+            .is_some_and(|node| node.supports_dhcp && node.conn_id.as_deref() == Some(conn_id))
+    }
+
+    pub(crate) fn dhcp_peer(&self, node_id: &str) -> Result<DhcpPeer, DhcpError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(DhcpError::NotFound)?;
+        let conn_id = node.conn_id.as_deref().ok_or(DhcpError::Offline)?;
+        if !node.supports_dhcp {
+            return Err(DhcpError::Unsupported);
+        }
+        self.dhcp.peer(conn_id)
     }
 
     pub(crate) fn supports_systemd_on(&self, node_id: &str, conn_id: &str) -> bool {

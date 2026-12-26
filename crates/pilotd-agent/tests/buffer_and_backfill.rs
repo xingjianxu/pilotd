@@ -306,6 +306,17 @@ struct MockHub {
 
 #[tonic::async_trait]
 impl PilotdService for MockHub {
+    type DhcpStreamStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::DhcpRequest, Status>> + Send>,
+    >;
+
+    async fn dhcp_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::DhcpResponse>>,
+    ) -> Result<Response<Self::DhcpStreamStream>, Status> {
+        panic!("agent must not open dhcp stream without negotiation");
+    }
+
     type SystemdStreamStream = Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::SystemdRequest, Status>>
@@ -355,6 +366,7 @@ impl PilotdService for MockHub {
                                 server_time_ms: 0,
                                 resync_required: false,
                                 supports_systemd: false,
+                                supports_dhcp: false,
                             })),
                         }))
                         .await;

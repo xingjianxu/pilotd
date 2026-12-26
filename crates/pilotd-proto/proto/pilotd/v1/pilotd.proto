@@ -8,6 +8,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
@@ -183,6 +184,7 @@ message HelloReq {
   string kernel_release = 13;
   string arch = 14;
   bool supports_systemd = 15;
+  bool supports_dhcp = 16;
 }
 
 message HelloAck {
@@ -194,6 +196,7 @@ message HelloAck {
   int64 server_time_ms = 6;
   bool resync_required = 7;
   bool supports_systemd = 8;
+  bool supports_dhcp = 9;
 }
 
 message ErrorNotice {
@@ -531,4 +534,26 @@ message JournalEntry {
   int64 timestamp_ms = 2;
   uint32 priority = 3;
   string message = 4;
+}
+
+// On-demand IPv4 lease snapshot. No paths, configuration or actions on the wire.
+message DhcpRequest {
+  uint64 request_id = 1;
+}
+
+message DhcpLease {
+  bytes ip = 1;
+  bytes mac = 2;
+  string hostname = 3;
+  string client_id = 4;
+  int64 expires_at_secs = 5; // Zero indicates an infinite lease.
+}
+
+message DhcpResponse {
+  uint64 request_id = 1;
+  string error = 2; // Empty on success, otherwise a fixed code without local details.
+  int64 collected_at_secs = 3;
+  repeated DhcpLease leases = 4;
+  bool truncated = 5;
+  uint32 malformed_lines = 6;
 }

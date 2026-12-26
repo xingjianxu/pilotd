@@ -113,3 +113,7 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 ### 可选的系统服务权限
 
 Agent 默认只列出系统服务。按 [Agent 配置](../../docs/reference/agent-config.md) 设置独立的启停和日志白名单。包内的 `/usr/share/doc/pilotd-agent/polkit/50-pilotd-agent.rules.example` 与 `/usr/share/doc/pilotd-agent/systemd/journal.conf.example` 仅作示例，安装或升级均不会启用这些权限。
+
+### 只读查询 dnsmasq 租约
+
+仅在运行 dnsmasq 的节点上按需开启。在 Agent 本机的 `[policy]` 中设置 `allow_dhcp_query = true` 和 `dhcp_lease_file`，确认服务账户能读取该租约文件并重启 Agent。登录 Hub 后进入「节点详情 → DHCP」。安装与升级均不会自动开启查询、安装 dnsmasq 或更改地址分配。

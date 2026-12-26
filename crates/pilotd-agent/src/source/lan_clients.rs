@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
-use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use pilotd_proto::v1::TrafficDirection;
 
 use crate::source::NeighborReading;
+
+use super::dhcp::lease_fields;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DhcpLeaseRecord {
@@ -31,42 +32,19 @@ pub enum LeaseReadResult {
 pub fn parse_dnsmasq_leases(content: &str, scope: &str, now_secs: i64) -> Vec<DhcpLeaseRecord> {
     let mut out = Vec::new();
     for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed.split_whitespace().collect();
-        if cols.len() < 4 {
-            continue;
-        }
-        let Ok(expires_at_secs) = cols[0].parse::<i64>() else {
+        let Ok(Some(fields)) = lease_fields(line) else {
             continue;
         };
+        let expires_at_secs = fields.expires_at_secs;
         if expires_at_secs != 0 && expires_at_secs < now_secs {
             continue;
         }
-        let ip_parsed: Result<IpAddr, _> = cols[2].parse();
-        let Ok(ip) = ip_parsed else {
-            continue;
-        };
-        let mac = cols[1].to_ascii_lowercase();
-        let hostname = if cols[3] == "*" {
-            String::new()
-        } else {
-            cols[3].to_string()
-        };
-        let client_id = cols
-            .get(4)
-            .copied()
-            .filter(|s| *s != "*")
-            .unwrap_or("")
-            .to_string();
         out.push(DhcpLeaseRecord {
             expires_at_secs,
-            mac,
-            ip: ip.to_string(),
-            hostname,
-            client_id,
+            mac: fields.hardware_address.to_ascii_lowercase(),
+            ip: fields.address.to_string(),
+            hostname: fields.hostname.to_owned(),
+            client_id: fields.client_id.unwrap_or("").to_owned(),
             scope: scope.to_string(),
         });
     }

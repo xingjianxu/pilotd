@@ -40,6 +40,12 @@ api -f -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' 
 jq -er .token "$root/token.json" >"$root/etc/agent.token"
 terminal="$url/api/v1/nodes/dev-local/terminal"
 test "$(api -o /dev/null -w '%{http_code}' "$terminal")" = 403
+# A cold Python/AsyncSSH import may take longer than the local Hub startup.
+for _ in {1..100}; do
+  if jq -e .port "$root/fixture.json" >/dev/null 2>&1; then break; fi
+  kill -0 "$fixture"
+  sleep .1
+done
 ssh_port="$(jq -er .port "$root/fixture.json")"
 cp "$root/etc/agent.toml" "$root/etc/old.toml"
 sed -i "/^\[policy\]/a terminal_ssh_port = $ssh_port" "$root/etc/agent.toml"

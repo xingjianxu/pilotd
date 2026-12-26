@@ -68,9 +68,15 @@ async function run() {
       assert.equal(await save("third"), first);
       await click("登出");
       await page.getByPlaceholder("输入访问密码").waitFor();
+    } else if (mode === "recover") {
+      assert.equal(await save("recovered"), state("first"));
+      await click("断开连接");
+      await text("重新连接");
     } else {
       const first = state("first");
-      assert.equal(await save("recovered"), first);
+      const restored = await save("layout");
+      assert.notEqual(first.split(" ")[0], restored.split(" ")[0]);
+      assert(restored.endsWith(" " + root + "/home/work"));
       await click("结束会话");
       await click("确认结束");
       await page.getByText(/已结束 Zellij 会话/).waitFor();
@@ -79,7 +85,7 @@ async function run() {
       await page.getByRole("region", { name: "Shell" }).getByText("已连接", { exact: true }).waitFor();
       await page.waitForTimeout(1400);
       const after = await save("fresh");
-      assert.notEqual(first.split(" ")[0], after.split(" ")[0]);
+      assert.notEqual(restored.split(" ")[0], after.split(" ")[0]);
       assert(after.endsWith(" " + root + "/home"));
       const token = JSON.parse(fs.readFileSync(root + "/token.json")).token_id;
       assert(await page.evaluate(async (token) => {

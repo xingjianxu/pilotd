@@ -46,7 +46,7 @@ shell_nodes = ["router-main", "lan-server"]
 - 切页、切换节点、刷新、断网、登出、Token 吊销和 15 分钟无输入都会断开浏览器。节点上的 Zellij 会话和后台程序继续运行。Hub 或 Agent 重启后，重新进入 Shell 即可恢复。
 - 点击「断开连接」保留会话。点击「重新连接」恢复访问。每节点只允许一个 Web 客户端，每分钟最多五次连接。连接失败后不会自动重试或重放输入。
 - 「结束会话」需要二次确认，将关闭 `pilotd` 的全部窗格并删除对应的恢复记录。下次进入时创建新会话。用户自行退出或重命名 Zellij 会话后，页面仍只按固定名称附加。
-- 节点重启或本机 Shell 服务停止后，原进程已结束。Zellij 可从最近保存的布局恢复窗格和工作目录，命令由用户确认后再执行。具体行为见 [Zellij 会话恢复](https://zellij.dev/documentation/session-resurrection.html)。专用配置关闭了屏幕内容序列化和内置 Web 服务。
+- 节点重启或本机 Shell 服务停止后，原进程已结束。分离时服务会尝试使用 Zellij 的 `save-session` 保存布局（已验证 0.46.1）。有可用布局时可恢复窗格和工作目录，没有可用布局时从主目录重新开始，命令由用户确认后再执行。具体行为见 [Zellij 会话恢复](https://zellij.dev/documentation/session-resurrection.html)。专用配置关闭了屏幕内容序列化和内置 Web 服务。
 - 停用时移除 Hub 授权、关闭 Agent 本地策略并重启对应服务。需要同时终止本机程序时，先确认工作已保存，再停止 `pilotd-shell.service` 并禁用、停止 `pilotd-shell.socket`。更换预设用户前结束原会话，妥善处理专用缓存目录 `/var/cache/pilotd-shell`，避免转交原用户的布局和命令。
 
 ## 故障排查

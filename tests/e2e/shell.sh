@@ -77,6 +77,16 @@ agent=""
 ./scripts/dev-ctl.sh --runtime-dir "$root" restart hub
 start_agent
 node tests/e2e/shell-browser.cjs "$url" "$root" recover
+# Recreate the volatile service state with only the saved Zellij cache.
+for _ in {1..40}; do
+  if find "$root/cache" -name session-layout.kdl -size +0c | grep -q .; then break; fi
+  sleep .1
+done
+systemctl --user stop "$unit.socket" "$unit.service"
+mv "$root/r" "$root/previous-runtime"
+mkdir "$root/r"
+activate "$PATH"
+node tests/e2e/shell-browser.cjs "$url" "$root" layout
 if grep -aFrql 'pilotd-shell-private-marker' "$root/data" "$root/logs"; then
   echo 'Shell content leaked into pilotd logs or storage' >&2
   exit 1

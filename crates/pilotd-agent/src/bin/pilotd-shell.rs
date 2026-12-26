@@ -106,6 +106,7 @@ fn zellij(account: &Account) -> io::Result<Command> {
         .env("LANG", "C.UTF-8")
         .env("TERM", "xterm-256color")
         .env("XDG_RUNTIME_DIR", &runtime)
+        .env("TMPDIR", &runtime)
         .env("ZELLIJ_SOCKET_DIR", runtime.join("sockets"))
         .env("XDG_CACHE_HOME", cache)
         .current_dir(home)
@@ -259,6 +260,14 @@ async fn serve(io: &mut Connection) -> io::Result<&'static str> {
     let result = forward(io, &pty, &account).await;
     // Hang up only the PTY client. Zellij owns the shell and its children.
     drop(pty);
+    // Zellij may not have serialized short-lived attachments yet. Save
+    // the layout only, without pane contents or forced command execution.
+    // Older installations can still reattach to a live session.
+    if matches!(result, Ok("closed") | Err(_)) {
+        let mut save = zellij(&account)?;
+        save.args(["--session", SESSION, "action", "save-session"]);
+        let _ = timeout(Duration::from_secs(2), save.status()).await;
+    }
     if timeout(Duration::from_secs(2), child.wait()).await.is_err() {
         let _ = child.kill().await;
     }
@@ -279,7 +288,7 @@ async fn main() -> io::Result<()> {
         let mut io = Framed::new(stream, codec());
         // The previous PTY client may still be reacting to SIGHUP. Let it
         // finish before opening the next one, without queuing extra tasks.
-        let Ok(Ok(permit)) = timeout(Duration::from_secs(3), lock.clone().acquire_owned()).await
+        let Ok(Ok(permit)) = timeout(Duration::from_secs(5), lock.clone().acquire_owned()).await
         else {
             let _ = timeout(WAIT, io.send(packet(STATUS, b"busy").as_slice())).await;
             continue;

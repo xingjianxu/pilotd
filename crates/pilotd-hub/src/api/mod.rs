@@ -1,4 +1,5 @@
 pub mod assets;
+mod dhcp;
 pub mod dto;
 pub mod overview;
 mod systemd;
@@ -189,6 +190,7 @@ pub fn build_router(state: WebState) -> Router {
             "/api/v1/nodes/{node_id}/lan_clients/history",
             get(get_node_lan_clients_history),
         )
+        .route("/api/v1/nodes/{node_id}/dhcp", get(dhcp::query_leases))
         .route("/api/v1/nodes/{node_id}/domains", get(get_node_domains))
         .route(
             "/api/v1/nodes/{node_id}/domains/history",

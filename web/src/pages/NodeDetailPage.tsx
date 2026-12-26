@@ -57,12 +57,13 @@ import {
   formatPercentDatum,
   type OverviewState,
 } from "../stores/overviewStore";
+import { DhcpLeases } from "./DhcpLeases";
 import { SystemdServices } from "./SystemdServices";
 
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
-export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd";
+export type DetailSubTab = "metrics" | "flows" | "clients" | "domains" | "topology" | "systemd" | "dhcp";
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
 function formatNeighborState(state: number): string {
@@ -1817,6 +1818,13 @@ export function NodeDetailPage({
             </Button>
             <Button
               size="small"
+              aria-pressed={subTab === "dhcp"}
+              onClick={() => onSubTabChange("dhcp")}
+            >
+              DHCP
+            </Button>
+            <Button
+              size="small"
               aria-pressed={subTab === "systemd"}
               onClick={() => onSubTabChange("systemd")}
             >
@@ -2189,6 +2197,8 @@ export function NodeDetailPage({
               </div>
             </div>
           )
+        ) : subTab === "dhcp" ? (
+          <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
         ) : subTab === "systemd" ? (
           <SystemdServices
             key={nodeId}

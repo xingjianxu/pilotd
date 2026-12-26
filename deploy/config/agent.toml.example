@@ -22,6 +22,9 @@ allow_ebpf_tc = false
 allow_ebpf_cgroup = false
 allow_conntrack_details = false
 allow_domain_tracking = false
+# Enable only for a dnsmasq server whose local lease file the Agent may expose to the Hub.
+allow_dhcp_query = false
+# dhcp_lease_file = "/var/lib/misc/dnsmasq.leases"
 probe_targets = []
 
 [limits]

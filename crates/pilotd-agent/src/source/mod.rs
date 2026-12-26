@@ -1,5 +1,6 @@
 pub mod conntrack;
 pub mod dbus;
+pub mod dhcp;
 pub mod domain_attr;
 pub mod ebpf;
 pub mod ebpf_cgroup;

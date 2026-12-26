@@ -877,6 +877,25 @@ pub struct UpdateNodeConfigRequestDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DhcpLeaseDto {
+    pub ip: String,
+    pub mac: String,
+    pub hostname: String,
+    pub client_id: String,
+    #[ts(type = "number")]
+    pub expires_at_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DhcpResponseDto {
+    #[ts(type = "number")]
+    pub collected_at_secs: i64,
+    pub leases: Vec<DhcpLeaseDto>,
+    pub truncated: bool,
+    pub malformed_lines: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SystemdServiceDto {
     pub name: String,
     pub description: String,
@@ -1057,6 +1076,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigDetailDto::export_all_to(out_dir)?;
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
+    DhcpResponseDto::export_all_to(out_dir)?;
     SystemdServicesResponseDto::export_all_to(out_dir)?;
     SystemdActionRequestDto::export_all_to(out_dir)?;
     SystemdLogsResponseDto::export_all_to(out_dir)?;

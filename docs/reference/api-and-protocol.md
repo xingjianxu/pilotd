@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流与一条可选的系统服务管理流。
+所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流和 DHCP 查询流。
 
 ```protobuf
 service PilotdService {
@@ -12,6 +12,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 ```
@@ -30,7 +31,10 @@ service PilotdService {
 | `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
+| `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
+
+双方协商 `supports_dhcp` 后，Agent 在当前连接上开启 `DhcpStream`。Hub 按节点最多同时查询一次，全局最多 16 次，每次超时 8 秒。旧版本不协商此能力，其他监控流照常运行。
 
 仅当 `HelloReq` 与 `HelloAck` 均设置 `supports_systemd` 时开启服务流，沿用当前节点、Token 及 `x-conn-id` 校验。操作限定为 List、Start、Stop、Logs、Follow 和 Cancel。按请求 ID 关联响应，连接切换即丢弃旧请求，严禁补传。Logs 返回游标之前的记录，Follow 返回之后的记录，均不含游标本身。空游标读取最新一页。每页按时间升序，最多 200 条，内容受 256 KiB 预算限制。
 
@@ -56,6 +60,7 @@ service PilotdService {
 | `GET /api/v1/nodes/configs` | 会话 | 列出所有节点期望/生效配置、能力、缓冲与缺口统计，`capacity` 返回生效历史保留期及后台缓存的 SQLite 容量、增长、进程写入和 checkpoint 采样 |
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
+| `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
 | `GET /api/v1/nodes/{node_id}/systemd/logs` | 会话 | 必填 `unit`，可选 `cursor`，返回 `entries` 和 `has_more`，禁止缓存 |
@@ -75,6 +80,12 @@ service PilotdService {
 | `POST /api/v1/tokens/{token_id}/rotate` | 会话 + CSRF | 轮换 Token 并支持短期宽限期共存 |
 | `POST /api/v1/tokens/{token_id}/revoke` | 会话 + CSRF | 吊销 Token 并关闭关联的存量 gRPC 流 |
 | `DELETE /api/v1/tokens/{token_id}` | 会话 + CSRF | 同 `revoke` 吊销语义 |
+
+### DHCP 租约快照
+
+返回 `collected_at_secs`（Agent 采集时间）、`leases`、`truncated`（结果不完整）和 `malformed_lines`（跳过的坏行数）。每条租约包含 `ip`、`mac`、`hostname`、`client_id` 和 `expires_at_secs`。时间均为 Unix 秒，过期时间为 0 表示无限租期。主机名和客户端 ID 未提供时返回空字符串。
+
+正常空结果为 HTTP 200 和空数组。错误码包括 `denied`（未授权）、`permission_denied`（缺少文件权限）、`unconfigured`（未配置文件）、`not_found`（文件或节点不存在）、`unsupported`（不支持）、`offline`（离线）、`unavailable`（连接不可用）、`busy`（繁忙）、`timeout`（超时）和 `failed`（读取或响应校验失败）。
 
 ## 3. WebSocket 实时订阅（`GET /api/v1/ws`）
 

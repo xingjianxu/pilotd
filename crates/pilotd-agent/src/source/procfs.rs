@@ -3,7 +3,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::source::{disk_io, parse_cap_eff_hex, DiskIoSnapshot, ProcSource, SourceError};
+use crate::source::{
+    disk_io, parse_cap_eff_hex, psi, DiskIoSnapshot, ProcSource, PsiReading, PsiResource,
+    SourceError,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuTimes {
@@ -116,7 +119,7 @@ impl FsProcSource {
     }
 }
 
-fn map_io_err(path: &Path, err: std::io::Error) -> SourceError {
+pub(super) fn map_io_err(path: &Path, err: std::io::Error) -> SourceError {
     match err.kind() {
         std::io::ErrorKind::PermissionDenied => {
             SourceError::PermissionDenied(format!("{}: {err}", path.display()))
@@ -177,6 +180,10 @@ impl ProcSource for FsProcSource {
             Some(root) => disk_io::read_snapshot(root).map(Some),
             None => Ok(None),
         }
+    }
+
+    fn read_psi(&self, resource: PsiResource) -> Result<PsiReading, SourceError> {
+        psi::read_pressure(&self.root, resource)
     }
 
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError> {

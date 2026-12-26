@@ -13,8 +13,8 @@ use pilotd_agent::config::{EffectiveConfigSnapshot, LimitsConfig, ModuleSnapshot
 use pilotd_agent::scheduler::{CollectorScheduler, SchedulerConfig};
 use pilotd_agent::source::{
     CpuTimes, HwmonReading, HwmonSource, LoadAvg, MemInfo, NetIfCounterReading, NetIfSource,
-    NetlinkNetSource, ProcSource, ProcStatSnapshot, SoftirqCounts, SourceError, SystemSources,
-    SystemdSource, SystemdUnitSnapshot,
+    NetlinkNetSource, ProcSource, ProcStatSnapshot, PsiReading, PsiResource, SoftirqCounts,
+    SourceError, SystemSources, SystemdSource, SystemdUnitSnapshot,
 };
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{DataQuality, MetricSample, ModuleCapability, ModuleState};
@@ -53,6 +53,12 @@ impl ProcSource for MockProc {
     }
     fn read_loadavg(&self) -> Result<LoadAvg, SourceError> {
         Ok(self.load.clone())
+    }
+    fn read_psi(&self, _resource: PsiResource) -> Result<PsiReading, SourceError> {
+        Ok(PsiReading {
+            some: [Some(0.0); 3],
+            full: [Some(0.0); 3],
+        })
     }
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError> {
         Ok(self.cap_eff)

@@ -15,6 +15,7 @@ pub(crate) mod process;
 pub(crate) mod process_actions;
 pub(crate) mod process_detail;
 pub mod procfs;
+pub mod psi;
 pub(crate) mod users;
 pub mod wireguard;
 
@@ -34,6 +35,7 @@ pub use netlink::{
 pub use procfs::{
     CpuTimes, FsProcSource, LoadAvg, MemInfo, ProcStatSnapshot, SoftirqCounts, SoftirqTotals,
 };
+pub use psi::{PsiReading, PsiResource};
 pub use wireguard::{query_wireguard_peers, WireGuardPeerReading};
 
 #[derive(Debug, Error)]
@@ -60,6 +62,9 @@ pub trait ProcSource: Send + Sync {
     }
     fn read_meminfo(&self) -> Result<MemInfo, SourceError>;
     fn read_loadavg(&self) -> Result<LoadAvg, SourceError>;
+    fn read_psi(&self, _resource: PsiResource) -> Result<PsiReading, SourceError> {
+        Err(SourceError::Unavailable("PSI source unavailable".into()))
+    }
     fn read_cap_eff_mask(&self) -> Result<u64, SourceError>;
     fn read_disk_io(&self) -> Result<Option<DiskIoSnapshot>, SourceError> {
         Ok(None)

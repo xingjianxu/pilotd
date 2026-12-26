@@ -101,6 +101,7 @@ export default defineConfig({
             { text: '生产部署与 Arch 打包', link: '/guide/deployment' },
             { text: 'Web 监控台', link: '/guide/web-console' },
             { text: '磁盘 I/O', link: '/guide/disk-io' },
+            { text: '资源压力 PSI', link: '/guide/psi' },
             { text: 'Agent 自身诊断', link: '/guide/agent-diagnostics' },
             { text: '深入查看进程', link: '/guide/process-details' },
             { text: '远程终端', link: '/guide/remote-terminal' },

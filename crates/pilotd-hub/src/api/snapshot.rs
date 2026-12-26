@@ -10,7 +10,7 @@ use pilotd_proto::v1::{DhcpResponse, DiskDevice, DiskFilesystem, DiskResponse, D
 
 use super::dto::{
     DhcpLeaseDto, DhcpResponseDto, DiskDeviceDto, DiskFilesystemDto, DiskResponseDto,
-    DiskSubvolumeDto,
+    DiskSubvolumeDto, LoginFailureDto, UserAccountDto, UserSessionDto, UsersSnapshotDto,
 };
 use super::overview::{format_ip_bytes, format_mac_bytes};
 use super::{json_error, require_session, WebState};
@@ -25,7 +25,8 @@ pub(super) async fn query_leases(
         &headers,
         &node_id,
         NodeRegistry::dhcp_peer,
-        DhcpResponseDto::from,
+        Default::default(),
+        |s| Ok(DhcpResponseDto::from(s)),
     )
     .await
 }
@@ -40,7 +41,38 @@ pub(super) async fn query_disks(
         &headers,
         &node_id,
         NodeRegistry::disk_peer,
-        DiskResponseDto::from,
+        Default::default(),
+        |s| Ok(DiskResponseDto::from(s)),
+    )
+    .await
+}
+
+pub(super) async fn query_users(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path((node_id, view)): Path<(String, String)>,
+) -> Response {
+    if !matches!(
+        view.as_str(),
+        "accounts" | "sessions" | "history" | "failures"
+    ) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid_view");
+    }
+    query(
+        &state,
+        &headers,
+        &node_id,
+        NodeRegistry::users_peer,
+        pilotd_proto::v1::UsersRequest {
+            request_id: 0,
+            view: view.clone(),
+        },
+        |s| {
+            s.snapshot
+                .filter(|snapshot| snapshot.view == view)
+                .map(UsersSnapshotDto::from)
+                .ok_or(QueryError::Failed)
+        },
     )
     .await
 }
@@ -50,7 +82,8 @@ async fn query<S: Snapshot, D: serde::Serialize>(
     headers: &HeaderMap,
     node_id: &str,
     peer_for: fn(&NodeRegistry, &str) -> Result<SnapshotPeer<S>, QueryError>,
-    convert: fn(S) -> D,
+    request: S::Request,
+    convert: impl FnOnce(S) -> Result<D, QueryError>,
 ) -> Response {
     let mut response = async {
         let session_id = match require_session(state, headers) {
@@ -61,12 +94,12 @@ async fn query<S: Snapshot, D: serde::Serialize>(
             Ok(peer) => peer,
             Err(error) => return request_error(error),
         };
-        let result = peer.query().await;
+        let result = peer.query(request).await;
         if state.sessions.get(&session_id).is_none() {
             return json_error(StatusCode::UNAUTHORIZED, "invalid or expired session");
         }
-        match result {
-            Ok(snapshot) => Json(convert(snapshot)).into_response(),
+        match result.and_then(convert) {
+            Ok(snapshot) => Json(snapshot).into_response(),
             Err(error) => request_error(error),
         }
     }
@@ -75,6 +108,64 @@ async fn query<S: Snapshot, D: serde::Serialize>(
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+impl From<pilotd_proto::v1::users_snapshot::Account> for UserAccountDto {
+    fn from(r: pilotd_proto::v1::users_snapshot::Account) -> Self {
+        Self {
+            user: r.user,
+            uid: r.uid,
+            gid: r.gid,
+            primary_group: r.primary_group,
+            groups: r.groups,
+            home: r.home,
+            shell: r.shell,
+            status: r.status,
+            last_login: r.last_login,
+            last_host: r.last_host,
+            last_tty: r.last_tty,
+            last_source: r.last_source,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::users_snapshot::Session> for UserSessionDto {
+    fn from(r: pilotd_proto::v1::users_snapshot::Session) -> Self {
+        Self {
+            user: r.user,
+            tty: r.tty,
+            host: r.host,
+            login: r.login,
+            logout: r.logout,
+            idle_secs: r.idle_secs,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::users_snapshot::Failure> for LoginFailureDto {
+    fn from(r: pilotd_proto::v1::users_snapshot::Failure) -> Self {
+        Self {
+            user: r.user,
+            host: r.host,
+            reason: r.reason,
+            time: r.time,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::UsersSnapshot> for UsersSnapshotDto {
+    fn from(r: pilotd_proto::v1::UsersSnapshot) -> Self {
+        Self {
+            collected_at_secs: r.collected_at_secs,
+            view: r.view,
+            source: r.source,
+            warnings: r.warnings,
+            truncated: r.truncated,
+            accounts: r.accounts.into_iter().map(Into::into).collect(),
+            sessions: r.sessions.into_iter().map(Into::into).collect(),
+            failures: r.failures.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 impl From<DhcpResponse> for DhcpResponseDto {

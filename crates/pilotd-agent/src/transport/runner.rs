@@ -236,6 +236,7 @@ async fn run_transport_loop(
     let processes =
         super::process::ProcessWorker::new(cfg.clone(), status.clone(), scheduler.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let users = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
     let sess_prefix = session_prefix(&session_id);
@@ -324,6 +325,7 @@ async fn run_transport_loop(
             supports_process: true,
             supports_dhcp: true,
             supports_system_logs: true,
+            supports_users: true,
             supports_disk: true,
         };
         let _ = ctrl_tx
@@ -459,6 +461,14 @@ async fn run_transport_loop(
         let dhcp_task = hello_ack
             .supports_dhcp
             .then(|| tokio::spawn(dhcp.clone().run_dhcp(client.clone(), conn_id.clone())));
+        let users_task = hello_ack.supports_users.then(|| {
+            tokio::spawn(users.clone().run_users(
+                client.clone(),
+                conn_id.clone(),
+                cfg.systemd.clone(),
+                cfg.dbus_socket(),
+            ))
+        });
         let disk_task = hello_ack
             .supports_disk
             .then(|| tokio::spawn(disk.clone().run_disk(client.clone(), conn_id.clone())));
@@ -846,7 +856,10 @@ async fn run_transport_loop(
             task.abort();
             let _ = task.await;
         }
-        for task in [dhcp_task, disk_task, process_task].into_iter().flatten() {
+        for task in [dhcp_task, disk_task, users_task, process_task]
+            .into_iter()
+            .flatten()
+        {
             task.abort();
             let _ = task.await;
         }

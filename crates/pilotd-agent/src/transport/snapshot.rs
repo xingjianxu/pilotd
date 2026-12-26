@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{DhcpResponse, DiskResponse};
+use pilotd_proto::v1::{DhcpResponse, DiskResponse, UsersResponse};
 use tokio::sync::{mpsc, Semaphore};
 
 use super::AgentGrpcClient;
 use crate::config::PolicyConfig;
-use crate::source::{dhcp, disk};
+use crate::source::{dhcp, disk, users};
 
 #[derive(Clone)]
 pub(super) struct SnapshotWorker {
@@ -28,7 +28,8 @@ impl SnapshotWorker {
         self.serve(
             |rx| client.open_disk_stream(&conn_id, rx),
             |request| request.request_id,
-            |policy, id, now| {
+            |policy, request, now| {
+                let id = request.request_id;
                 if policy.allow_disk_query {
                     disk::read_snapshot(id, now)
                 } else {
@@ -52,7 +53,7 @@ impl SnapshotWorker {
         self.serve(
             |rx| client.open_dhcp_stream(&conn_id, rx),
             |request| request.request_id,
-            dhcp::read_snapshot,
+            |policy, request, now| dhcp::read_snapshot(policy, request.request_id, now),
             |request_id, error| DhcpResponse {
                 request_id,
                 error: error.into(),
@@ -62,11 +63,33 @@ impl SnapshotWorker {
         .await;
     }
 
-    async fn serve<Q, F, R: Send + 'static>(
+    pub(super) async fn run_users(
+        self,
+        client: AgentGrpcClient,
+        conn_id: String,
+        systemd: crate::config::SystemdConfig,
+        socket: std::path::PathBuf,
+    ) {
+        self.serve(
+            |rx| client.open_users_stream(&conn_id, rx),
+            |request| request.request_id,
+            move |policy, request, now| {
+                users::read_snapshot(policy, &systemd, &socket, request, now)
+            },
+            |request_id, error| UsersResponse {
+                request_id,
+                error: error.into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    async fn serve<Q: Send + 'static, F, R: Send + 'static>(
         &self,
         open: impl Fn(mpsc::Receiver<R>) -> F,
-        request_id: fn(Q) -> u64,
-        read: fn(&PolicyConfig, u64, i64) -> R,
+        request_id: fn(&Q) -> u64,
+        read: impl Fn(&PolicyConfig, Q, i64) -> R + Clone + Send + Sync + 'static,
         failure: fn(u64, &str) -> R,
     ) where
         F: std::future::Future<Output = Result<tonic::Streaming<Q>, tonic::Status>> + Send,
@@ -76,19 +99,20 @@ impl SnapshotWorker {
             match open(rx).await {
                 Ok(mut requests) => {
                     while let Ok(Some(request)) = requests.message().await {
-                        let id = request_id(request);
+                        let id = request_id(&request);
                         if id == 0 {
                             break;
                         }
                         let response = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
                             let policy = self.policy.clone();
+                            let read = read.clone();
                             let job = tokio::task::spawn_blocking(move || {
                                 let _permit = permit;
                                 let now = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_secs() as i64;
-                                read(&policy, id, now)
+                                read(&policy, request, now)
                             });
                             match tokio::time::timeout(Duration::from_secs(8), job).await {
                                 Ok(Ok(response)) => response,

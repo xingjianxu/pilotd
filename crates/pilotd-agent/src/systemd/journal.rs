@@ -333,3 +333,45 @@ fn check_local_journal_permissions() -> Result<()> {
     }
     Ok(())
 }
+
+/// Restrict the index scan to local login processes. Only parsed fields leave the callback.
+pub(crate) fn login_events(
+    policy: &SystemdConfig,
+    deadline: Instant,
+    mut visit: impl FnMut(i64, String, &str) -> bool,
+) -> Result<bool> {
+    if !policy.system_logs_enabled || policy.log_allowlist.is_empty() {
+        return Err("denied");
+    }
+    let mut journal = Journal::open()?;
+    journal.add_match("_UID=0")?;
+    for name in events::LOGIN_PROCESSES {
+        journal.add_match(&format!("_COMM={name}"))?;
+    }
+    journal.seek(c"")?;
+    for _ in 0..4096 {
+        if Instant::now() >= deadline {
+            return Ok(true);
+        }
+        if !journal.step(false)? {
+            return Ok(false);
+        }
+        let origin = journal.origin()?;
+        let entry = journal.entry()?;
+        if !origin
+            .classify(policy, entry.priority, &entry.message)
+            .is_some_and(|(kind, _)| kind == "login")
+        {
+            continue;
+        }
+        let key = format!(
+            "{}:{}",
+            journal.field(c"_BOOT_ID")?,
+            journal.field(c"_PID")?
+        );
+        if !visit(entry.timestamp_ms / 1000, key, &entry.message) {
+            return Ok(true);
+        }
+    }
+    Ok(true)
+}

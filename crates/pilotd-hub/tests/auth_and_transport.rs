@@ -537,6 +537,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                 supports_dhcp: true,
                 supports_process: true,
                 supports_system_logs: true,
+                supports_users: true,
                 supports_disk: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
@@ -552,6 +553,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_systemd
                     && a.supports_system_logs
                     && a.supports_dhcp
+                    && a.supports_users
                     && a.supports_disk
             );
             a.conn_id
@@ -654,6 +656,63 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
+
+    let users = "/api/v1/nodes/node-a/users/accounts";
+    for (url, expected) in [
+        (
+            "/api/v1/nodes/node-b/users/accounts",
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            "/api/v1/nodes/node-a/users/unknown",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, ..) = https_h1_request(port, &ca_pem, "GET", url, cookie(), None).await;
+        assert_eq!(status, expected);
+    }
+    let (status, ..) = https_h1_request(port, &ca_pem, "GET", users, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_tx, rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_users_stream(&conn_id_a, rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (tx, rx) = mpsc::channel(1);
+    let mut stream = client_a.open_users_stream(&conn_id_a, rx).await.unwrap();
+    for (view, expected) in [
+        ("history", StatusCode::BAD_GATEWAY),
+        ("accounts", StatusCode::OK),
+    ] {
+        let respond = async {
+            let req = tokio::time::timeout(Duration::from_secs(3), stream.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.view, "accounts");
+            tx.send(pilotd_proto::v1::UsersResponse {
+                request_id: req.request_id,
+                snapshot: Some(pilotd_proto::v1::UsersSnapshot {
+                    view: view.into(),
+                    source: if view == "history" { "wtmp" } else { "passwd" }.into(),
+                    collected_at_secs: 1000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        };
+        let read = https_h1_request(port, &ca_pem, "GET", users, cookie(), None);
+        let ((), (status, headers, ..)) = tokio::join!(respond, read);
+        assert_eq!(status, expected);
+        assert_eq!(headers["cache-control"], "no-store");
+    }
 
     // Legacy peers keep other streams, but cannot open or answer disk queries.
     let disks = "/api/v1/nodes/node-a/disks";

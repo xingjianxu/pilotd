@@ -199,6 +199,10 @@ pub fn build_router(state: WebState) -> Router {
             post(process::query).layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route("/api/v1/nodes/{node_id}/dhcp", get(snapshot::query_leases))
+        .route(
+            "/api/v1/nodes/{node_id}/users/{view}",
+            get(snapshot::query_users),
+        )
         .route("/api/v1/nodes/{node_id}/disks", get(snapshot::query_disks))
         .route("/api/v1/nodes/{node_id}/domains", get(get_node_domains))
         .route(

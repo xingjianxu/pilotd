@@ -2,6 +2,8 @@ mod bus;
 mod events;
 mod journal;
 mod native;
+pub(crate) use bus::login_sessions;
+pub(crate) use journal::login_events;
 pub(crate) mod pattern;
 
 use std::ffi::CString;

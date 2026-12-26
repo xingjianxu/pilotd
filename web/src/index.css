@@ -348,6 +348,7 @@ body {
   background: var(--mt-border);
 }
 
+.users-panel button[aria-pressed="true"],
 .memory-panel button[aria-pressed="true"]:not(.memory-table button) {
   color: var(--mt-accent-blue);
   border-color: currentColor;

@@ -194,6 +194,7 @@ pub struct HubLinkConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
+    pub allow_users_query: bool,
     pub allow_disk_query: bool,
     pub allow_ebpf_tc: bool,
     pub allow_ebpf_cgroup: bool,
@@ -208,6 +209,7 @@ pub struct PolicyConfig {
 impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
+            allow_users_query: false,
             allow_disk_query: true,
             allow_ebpf_tc: false,
             allow_ebpf_cgroup: false,

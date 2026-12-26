@@ -58,12 +58,22 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
 | `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
-| `dhcp_lease_file` | path \| none | 无 | 本地 dnsmasq 租约文件路径，两项租约授权共用 |
+| `dhcp_lease_file` | path \| none | 自动查找 | 两项租约授权共用的本地 dnsmasq 租约文件路径 |
 | `probe_targets` | string[] | `[]` | 主动探测允许规则白名单（`icmp://`、`tcp://`、`dns://`） |
 
 ### 在 Hub 查看 IPv4 租约
 
-查询默认允许。请在 `[policy]` 中将 `dhcp_lease_file` 指向 dnsmasq 实际使用的租约文件，然后重启 Agent。请确认 `pilotd-agent` 运行账户能遍历租约目录并读取该文件。配置文件路径后，登录 Hub 的用户可查看该节点的租约。终端流量关联仍由独立的 `allow_dhcp_leases` 控制。
+查询默认允许。省略 `[policy]` 中的 `dhcp_lease_file` 时，Agent 每次读取都按以下顺序查找，使用第一份可读的文件。空文件也有效，不会合并其他文件中的记录。
+
+1. `/var/lib/misc/dnsmasq.leases`
+2. `/var/lib/dnsmasq/dnsmasq.leases`
+3. `/var/lib/dnsmasq.leases`
+4. `/var/lib/dnsmasq/leases`
+5. `/var/db/dnsmasq.leases`
+6. `/run/dnsmasq/dnsmasq.leases`
+7. `/run/dnsmasq.leases`
+
+使用自定义路径或多个 dnsmasq 实例时，设置 `dhcp_lease_file` 并重启 Agent。指定路径后只读取该文件，即使文件不存在也不会改用其他来源。请确认 `pilotd-agent` 运行账户能遍历目录并读取文件。设置 `allow_dhcp_query = false` 可禁止页面查询，终端流量关联由独立的 `allow_dhcp_leases` 控制。
 
 读取结果来自租约文件的快照。Agent 按本机时钟排除已到期的租约，保留无限租期的条目。单次最多显示 4096 条，文件和响应分别限制为 4 MiB 和 3 MiB。页面会提示损坏记录和未完整显示的结果。首版展示具有以太网 MAC 地址的 IPv4 分配。
 

@@ -1,5 +1,6 @@
 use pilotd_agent::config::PolicyConfig;
 use pilotd_agent::source::dhcp::read_snapshot;
+use pilotd_agent::source::lan_clients::{read_dhcp_leases_if_authorized, LeaseReadResult};
 use std::fs;
 
 #[test]
@@ -14,9 +15,6 @@ fn query_authorization_is_independent_and_lease_file_is_read_only() {
     policy.allow_dhcp_leases = false;
     policy.allow_dhcp_query = true;
     assert_eq!(read_snapshot(&policy, 4, 100).error, "not_found");
-    policy.dhcp_lease_file = None;
-    assert_eq!(read_snapshot(&policy, 5, 100).error, "unconfigured");
-    policy.dhcp_lease_file = Some(path.clone());
     let contents = "101 02:AA:bb:00:00:01 192.0.2.1 laptop 01:02:aa:bb:00:00:01
 0 02:00:00:00:00:02 192.0.2.2 * *
 100 02:00:00:00:00:03 192.0.2.3 just-expired *
@@ -44,6 +42,17 @@ malformed line
     assert_eq!(permanent.expires_at_secs, 0);
     assert!(permanent.hostname.is_empty() && permanent.client_id.is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+
+    // Both consumers expire a lease at the same instant, independently of query permission.
+    policy.allow_dhcp_query = false;
+    assert_eq!(read_snapshot(&policy, 7, 101).error, "denied");
+    let LeaseReadResult::Authorized(active) =
+        read_dhcp_leases_if_authorized(true, Some(&path), "lan", 101)
+    else {
+        panic!("hostname association should still be available");
+    };
+    assert!(!active.iter().any(|lease| lease.hostname == "laptop"));
+    assert!(active.iter().any(|lease| lease.ip == "192.0.2.2"));
 
     fs::remove_file(path).unwrap();
 }

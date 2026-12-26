@@ -117,4 +117,4 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 
 ### 只读查询 dnsmasq 租约
 
-仅在运行 dnsmasq 的节点上按需开启。在 Agent 本机的 `[policy]` 中设置 `allow_dhcp_query = true` 和 `dhcp_lease_file`，确认服务账户能读取该租约文件并重启 Agent。登录 Hub 后进入「节点详情 → DHCP」。安装与升级均不会自动开启查询、安装 dnsmasq 或更改地址分配。
+在运行 dnsmasq 的节点打开「节点详情 → DHCP」。Agent 默认允许查询，并自动查找 `/var/lib/misc/dnsmasq.leases` 等[常见路径](../../docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。使用自定义路径时，在 `[policy]` 中设置 `dhcp_lease_file` 并重启 Agent。请确认服务账户能读取该文件。需要关闭查询时设置 `allow_dhcp_query = false`。安装包不会安装 dnsmasq 或更改地址分配。

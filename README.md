@@ -10,7 +10,7 @@
 
 - 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
-- 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约，需[在 Agent 本机授权](docs/reference/agent-config.md)。
+- 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。
 - 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。
 - gRPC 控制、指标、连接、逐核及服务管理流分离，有界断网缓冲与累计 ACK 幂等补传。
 - 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 TLS 1.3 节点共享统一数据模型。
@@ -37,7 +37,7 @@
 
 ## DHCP 端到端测试
 
-运行 `./scripts/check.sh` 后，在允许创建用户及网络命名空间的 Linux 开发机上运行 `PILOTD_TEST_DHCP=1 ./scripts/test-e2e.sh`。需安装 dnsmasq、iproute2 和 BusyBox udhcpc，可用 `PILOTD_UDHCPC` 指定客户端路径。测试在独立网络中通过虚拟网卡实际分配地址，用临时 Hub 与 Agent 验证授权和租约内容。可按下节设置浏览器变量，核验页面搜索、刷新和切页行为。
+运行 `./scripts/check.sh` 后，在允许创建用户、挂载和网络命名空间的 Linux 开发机上运行 `PILOTD_TEST_DHCP=1 ./scripts/test-e2e.sh`。需安装 dnsmasq、iproute2、util-linux（含 setpriv）和 BusyBox udhcpc，可用 `PILOTD_UDHCPC` 指定客户端路径。测试在独立网络中通过虚拟网卡实际分配地址，用临时 Hub 与 Agent 验证自动发现、显式路径、授权和租约内容。可按下节设置浏览器变量，核验页面搜索、刷新和切页行为。
 
 ## 系统服务端到端测试
 

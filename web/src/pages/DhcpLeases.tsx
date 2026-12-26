@@ -14,16 +14,15 @@ type Props = {
   pageHidden: boolean;
 };
 
-function dhcpErrorLabel(error: unknown): string {
+function dhcpErrorLabel(error: unknown): string | null {
   if (error instanceof ApiError && error.status === 401) return "会话已失效，请重新登录。";
   const code = error instanceof ApiError ? error.message : undefined;
   switch (code) {
     case "denied":
       return "Agent 本机未授权查询 DHCP 租约。";
     case "unconfigured":
-      return "Agent 尚未配置 dnsmasq 租约文件。";
     case "not_found":
-      return "未找到 dnsmasq 租约文件或节点。";
+      return null; // Older Agents and missing local files have no lease data.
     case "permission_denied":
       return "Agent 缺少 dnsmasq 租约文件的读取权限。";
     case "failed":
@@ -104,7 +103,7 @@ export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
   }, [snapshot, search]);
 
   const emptyText = !snapshot && loading ? "正在查询 DHCP 租约…" :
-    search ? "没有符合搜索条件的租约" : "暂无有效 IPv4 租约";
+    search && snapshot?.leases.length ? "没有符合搜索条件的租约" : "暂无 DHCP 租约数据";
 
   const columns: DataTableColumn<DhcpLeaseDto>[] = [
     {
@@ -192,7 +191,7 @@ export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
       {online && !!snapshot?.malformed_lines && (
         <Alert tone="warning" title={`跳过了 ${snapshot.malformed_lines} 行无法解析的租约数据。`} />
       )}
-      {online && (snapshot || loading) && (
+      {online && !error && (
         <DataTable<DhcpLeaseDto>
           rowKey={(lease) => `${lease.ip}/${lease.mac}/${lease.client_id}`}
           size="small"

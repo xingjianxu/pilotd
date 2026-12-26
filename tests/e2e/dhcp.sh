@@ -57,8 +57,15 @@ csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er 
 api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$url/tokens" |
   jq -er .token >"$root/etc/agent.token"
 snapshot="$url/nodes/dev-local/dhcp"
+# Hide the host's leases and use a private set of discovery paths.
+mkdir -p "$root/var/lib/misc" "$root/var/lib/dnsmasq" "$root/empty-run"
 start_agent() {
-  "$root/bin/pilotd-agent" --config "$root/etc/agent.toml" >>"$root/logs/agent.log" 2>&1 &
+  unshare -Urm bash -eu -c '
+    setpriv=$(readlink -f "$(type -P setpriv)")
+    mount --bind "$1/var" /var
+    mount --bind "$1/empty-run" /run
+    exec "$setpriv" --bounding-set=-all --no-new-privs "$1/bin/pilotd-agent" --config "$1/etc/agent.toml"
+  ' bash "$root" >>"$root/logs/agent.log" 2>&1 &
   agent=$!
 }
 wait_for() {
@@ -69,7 +76,22 @@ wait_for() {
   return 1
 }
 start_agent
-wait_for '.error == "unconfigured"'
+wait_for '.leases == [] and .collected_at_secs > 0'
+primary="$root/var/lib/misc/dnsmasq.leases"
+secondary="$root/var/lib/dnsmasq/dnsmasq.leases"
+cp "$root/leases" "$secondary"
+wait_for '.leases | length == 1'
+touch "$primary"
+wait_for '.leases == []'
+if [[ $EUID != 0 ]]; then
+  chmod 000 "$primary"
+  wait_for '.leases | length == 1'
+  chmod 000 "$secondary"
+  wait_for '.error == "permission_denied"'
+  chmod 600 "$primary" "$secondary"
+fi
+mv "$primary" "$root/empty"
+wait_for '.leases | length == 1'
 stop_agent
 sed -i '/^\[policy\]/a allow_dhcp_query = false' "$root/etc/agent.toml"
 start_agent

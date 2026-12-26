@@ -14,7 +14,18 @@ use prost::Message;
 
 use crate::config::PolicyConfig;
 
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+// Only probe well-known system paths. Never scan directories or accept paths from the Hub.
+const LEASE_FILES: &[&str] = &[
+    "/var/lib/misc/dnsmasq.leases",
+    "/var/lib/dnsmasq/dnsmasq.leases",
+    "/var/lib/dnsmasq.leases",
+    "/var/lib/dnsmasq/leases",
+    "/var/db/dnsmasq.leases",
+    "/run/dnsmasq/dnsmasq.leases",
+    "/run/dnsmasq.leases",
+];
 
 pub(super) struct LeaseFields<'a> {
     pub expires_at_secs: i64,
@@ -111,6 +122,27 @@ fn read_stable_file(path: &Path) -> Result<Vec<u8>, &'static str> {
     })
 }
 
+/// Explicit paths are authoritative. Recheck defaults on each read so late starts
+/// and file removal need no Agent restart. An empty file is a valid snapshot.
+pub(super) fn read_leases(configured: Option<&Path>) -> Result<Vec<u8>, &'static str> {
+    if let Some(path) = configured {
+        return read_stable_file(path);
+    }
+    let mut permission_denied = false;
+    for name in LEASE_FILES {
+        match read_stable_file(Path::new(name)) {
+            Err("not_found") => continue,
+            Err("permission_denied") => permission_denied = true,
+            result => return result,
+        }
+    }
+    if permission_denied {
+        Err("permission_denied")
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 fn limit_text(value: &str, max_bytes: usize, truncated: &mut bool) -> String {
     *truncated |= value.len() > max_bytes;
     value[..value.floor_char_boundary(value.len().min(max_bytes))].to_owned()
@@ -156,11 +188,10 @@ fn snapshot(policy: &PolicyConfig, now_secs: i64) -> Result<DhcpResponse, &'stat
     if !policy.allow_dhcp_query {
         return Err("denied");
     }
-    let path = policy.dhcp_lease_file.as_deref().ok_or("unconfigured")?;
     if !(1..=MAX_DATE_SECS).contains(&now_secs) {
         return Err("failed");
     }
-    let content = read_stable_file(path)?;
+    let content = read_leases(policy.dhcp_lease_file.as_deref())?;
     let mut response = DhcpResponse {
         collected_at_secs: now_secs,
         truncated: content.len() > MAX_FILE_BYTES,

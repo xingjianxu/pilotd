@@ -33,6 +33,23 @@ async function run() {
     const auto = await page.waitForResponse(isDhcp);
     assert.equal(auto.status(), 200);
     assert.ok(methods.length >= 3 && methods.every((m) => m === "GET"));
+    const snapshot = await auto.json();
+    // Legacy Agent error codes and successful empty snapshots share a neutral empty state.
+    for (const [error, label] of [
+      ["unconfigured", "暂无 DHCP 租约数据"],
+      ["not_found", "暂无 DHCP 租约数据"],
+      ["denied", "Agent 本机未授权查询 DHCP 租约。"],
+      ["permission_denied", "Agent 缺少 dnsmasq 租约文件的读取权限。"],
+      [null, "暂无 DHCP 租约数据"],
+    ]) {
+      await page.route("**/dhcp", (route) => route.fulfill({
+        status: error ? 403 : 200,
+        json: error ? { error } : { ...snapshot, leases: [] },
+      }), { times: 1 });
+      await Promise.all([page.waitForResponse(isDhcp), click("刷新租约")]);
+      await panel.getByText(label, { exact: true }).waitFor();
+      assert.equal(await panel.getByText(ip, { exact: true }).count(), 0);
+    }
     await click("系统服务");
     const count = methods.length;
     await page.waitForTimeout(10500);

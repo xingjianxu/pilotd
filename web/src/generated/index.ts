@@ -61,6 +61,7 @@ export type { RouteEntryDto } from "./RouteEntryDto";
 export type { SequenceGapDto } from "./SequenceGapDto";
 export type { SeriesPointDto } from "./SeriesPointDto";
 export type { SessionResponseDto } from "./SessionResponseDto";
+export type { ShellLoginDto } from "./ShellLoginDto";
 export type { StorageCapacityDto } from "./StorageCapacityDto";
 export type { StorageCheckpointDto } from "./StorageCheckpointDto";
 export type { StorageFileSampleDto } from "./StorageFileSampleDto";

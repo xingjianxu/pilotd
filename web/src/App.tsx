@@ -189,7 +189,7 @@ export default function App() {
           view: "history",
         };
       }
-      if (detailSubTab === "processes" || detailSubTab === "agent" || detailSubTab === "terminal") {
+      if (detailSubTab === "processes" || detailSubTab === "agent" || detailSubTab === "terminal" || detailSubTab === "shell") {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],

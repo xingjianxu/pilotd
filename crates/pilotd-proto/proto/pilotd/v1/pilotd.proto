@@ -13,6 +13,7 @@ service PilotdService {
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
+  rpc ShellStream(stream ShellFrame) returns (stream ShellFrame);
   rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
@@ -173,6 +174,8 @@ message ModuleCapability {
 }
 
 // One ordered, non-resumable SSH session per stream. No destination or command fields.
+// Fragments of the fixed local Zellij PTY protocol, one attachment per RPC.
+message ShellFrame { bytes data = 1; }
 message SshFrame { bytes data = 1; }
 
 message HelloReq {
@@ -197,6 +200,7 @@ message HelloReq {
   bool supports_process = 19;
   bool supports_users = 20;
   bool supports_terminal = 21;
+  bool supports_shell = 22;
 }
 
 message HelloAck {
@@ -214,6 +218,7 @@ message HelloAck {
   bool supports_process = 12;
   bool supports_users = 13;
   bool supports_terminal = 14;
+  bool supports_shell = 15;
 }
 
 message ErrorNotice {

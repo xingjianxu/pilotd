@@ -1308,6 +1308,7 @@ name = "pilotd-agent"
 version = "0.1.0"
 dependencies = [
  "aya",
+ "futures-util",
  "hyper-util",
  "libc",
  "pilotd-ebpf-common",
@@ -1392,6 +1393,7 @@ dependencies = [
  "prost-types",
  "serde",
  "thiserror 2.0.24",
+ "tokio-util",
  "tonic",
  "tonic-build",
 ]

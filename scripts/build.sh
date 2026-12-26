@@ -53,6 +53,7 @@ if [[ -n "$OUT_BIN_DIR" ]]; then
   mkdir -p "$OUT_BIN_DIR"
   install -m 0755 "$TARGET_BIN_DIR/pilotd-hub" "$OUT_BIN_DIR/pilotd-hub"
   install -m 0755 "$TARGET_BIN_DIR/pilotd-agent" "$OUT_BIN_DIR/pilotd-agent"
+  install -m 0755 "$TARGET_BIN_DIR/pilotd-shell" "$OUT_BIN_DIR/pilotd-shell"
   echo "built binaries installed to $OUT_BIN_DIR"
 else
   echo "built binaries at $TARGET_BIN_DIR/pilotd-hub and $TARGET_BIN_DIR/pilotd-agent"

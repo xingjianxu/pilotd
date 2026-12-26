@@ -26,6 +26,8 @@ retention_5m_days = 30
 retention_1h_days = 365
 
 [auth]
+# All Web sessions can access these nodes as their local Shell user. Trusted networks only.
+shell_nodes = []
 session_ttl_secs = 28800
 login_rate_limit_per_min = 10
 trusted_origins = []

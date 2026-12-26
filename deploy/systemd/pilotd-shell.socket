@@ -1,0 +1,13 @@
+[Unit]
+Description=Local pilotd Shell socket
+
+[Socket]
+ListenStream=/run/pilotd-shell.sock
+SocketUser=root
+SocketGroup=pilotd-agent
+SocketMode=0660
+RemoveOnStop=yes
+Accept=no
+
+[Install]
+WantedBy=sockets.target

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Alert, Button, Input, Tag } from "@bixlab/mtone";
+import { Alert, Button, Dialog, Input, Tag } from "@bixlab/mtone";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { ApiError, requestJson } from "../api/client";
-import type { TerminalInfoDto, TerminalLoginDto, TerminalResizeDto } from "../generated";
+import type { ShellLoginDto, TerminalInfoDto, TerminalLoginDto, TerminalResizeDto } from "../generated";
 
 const messages: Record<string, string> = {
   auth: "SSH 认证失败，请检查账号口令和节点的登录策略。",
@@ -22,38 +22,86 @@ const messages: Record<string, string> = {
   closed: "终端已断开。",
 };
 
-export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; csrfToken: string }) {
-  const path = `/api/v1/nodes/${encodeURIComponent(nodeId)}/terminal`;
+const shellMessages: Record<string, string> = {
+  missing: "节点没有安装 Zellij。请安装后重新连接。",
+  account: "Shell 服务未配置可登录的普通用户，请检查本机服务配置。",
+  pty: "无法启动 Zellij，请检查节点的 Shell 服务和用户配置。",
+  unavailable: "无法连接节点的 Shell 服务，请检查 pilotd-shell.socket 和 Agent 状态。",
+  closed: "已断开连接，Zellij 会话仍在节点上运行。",
+  ended: "已结束 Zellij 会话。重新连接将创建新会话。",
+  end_failed: "未能确认会话已结束，请重新连接检查。",
+  exited: "Zellij 客户端已退出。",
+};
+
+interface Props {
+  nodeId: string;
+  csrfToken: string;
+  shell: boolean;
+  online: boolean;
+}
+
+export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Props) {
+  const path = `/api/v1/nodes/${encodeURIComponent(nodeId)}/${shell ? "shell" : "terminal"}`;
   const [user, setUser] = useState("");
   const [notice, setNotice] = useState("正在检查终端权限…");
-  const [phase, setPhase] = useState<"idle" | "connecting" | "ready" | "exited">("idle");
+  const [phase, setPhase] = useState<"idle" | "connecting" | "ready" | "exited" | "ending">("idle");
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [checking, setChecking] = useState(true);
   const host = useRef<HTMLDivElement>(null);
-  const session = useRef<{ close: (code: string) => void } | null>(null);
+  const session = useRef<{ close: (code: string) => void; end: () => void } | null>(null);
+  const attach = useRef(online);
 
   useEffect(() => {
+    if (!online) {
+      attach.current = false;
+      setPhase("idle");
+      setUser("");
+      setConfirmEnd(false);
+      setChecking(false);
+      setNotice("节点离线，无法连接终端。");
+      return;
+    }
     const controller = new AbortController();
-    requestJson<TerminalInfoDto>(path, { signal: controller.signal }).then((info) => {
-      setUser(info.user);
+    setChecking(true);
+    requestJson<TerminalInfoDto | { session: string }>(path, { signal: controller.signal }).then((info) => {
+      if (controller.signal.aborted) return;
+      setChecking(false);
       setNotice("");
+      if (shell && attach.current && "session" in info) {
+        attach.current = false;
+        connect("");
+      } else if (!shell && "user" in info) {
+        setUser(info.user);
+      }
     }).catch((error) => {
       if (controller.signal.aborted) return;
-      setNotice(error instanceof ApiError && error.status === 403
-        ? "Hub 未为此节点配置远程终端。请先配置 SSH 账号和主机指纹。"
-        : "节点未启用远程终端或暂不支持。请检查 Agent 版本和本机 SSH 配置。");
+      setChecking(false);
+      const disabled = error instanceof ApiError && error.status === 403;
+      if (shell) {
+        setNotice(disabled ? "Hub 未授权此节点使用 Shell，请检查 auth.shell_nodes。"
+          : "节点暂不支持 Shell，请检查 Agent 版本和本机 allow_shell 策略。");
+      } else {
+        setNotice(disabled ? "Hub 未为此节点配置远程终端。请先配置 SSH 账号和主机指纹。"
+          : "节点未启用远程终端或暂不支持。请检查 Agent 版本和本机 SSH 配置。");
+      }
     });
     return () => {
       controller.abort();
       session.current?.close("");
     };
-  }, [path]);
+  }, [path, online, attempt]);
 
-  function connect(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!host.current || session.current) return;
     const input = event.currentTarget.elements.namedItem("password") as HTMLInputElement;
-    let password = input.value;
-    if (!password) return;
+    if (!input.value) return;
+    connect(input.value);
     input.value = "";
+  }
+
+  function connect(password: string) {
+    if (!online || !host.current || session.current) return;
     setPhase("connecting");
     setNotice("");
     const socket = new WebSocket(`wss://${location.host}${path}/ws`);
@@ -75,15 +123,23 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
       socket.close();
       if (code) {
         setPhase("idle");
-        setNotice(messages[code] ?? "连接中断，请检查节点状态后重新连接。");
+        setConfirmEnd(false);
+        setNotice((shell ? shellMessages[code] : undefined) ?? messages[code] ?? "连接中断，请检查节点状态后重新连接。");
       }
     }
-    session.current = { close };
+    session.current = { close, end: () => {
+      if (!shell || !ready || socket.readyState !== WebSocket.OPEN) return;
+      setConfirmEnd(false);
+      ready = false;
+      setPhase("ending");
+      socket.send("end");
+    } };
     socket.onopen = () => {
       if (!host.current || session.current?.close !== close) return;
       terminal.open(host.current);
       fit.fit();
-      const login: TerminalLoginDto = { csrf_token: csrfToken, password, cols: terminal.cols, rows: terminal.rows };
+      const size = { csrf_token: csrfToken, cols: terminal.cols, rows: terminal.rows };
+      const login: ShellLoginDto | TerminalLoginDto = shell ? size : { ...size, password };
       socket.send(JSON.stringify(login));
       password = "";
     };
@@ -100,7 +156,8 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
     });
     socket.onmessage = ({ data }) => {
       if (session.current?.close !== close) return;
-      if (data === "ready" && host.current) {
+      if ((shell ? typeof data === "string" && data.startsWith("ready:") : data === "ready") && host.current) {
+        if (shell) setUser(data.slice(6));
         ready = true;
         setPhase("ready");
         observer.observe(host.current);
@@ -109,7 +166,7 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
         terminal.write(new Uint8Array(data), () => {
           if (socket.readyState === WebSocket.OPEN) socket.send("ack");
         });
-      } else if (data === "exited") {
+      } else if (!shell && data === "exited") {
         ready = false;
         terminal.options.disableStdin = true;
         terminal.options.cursorBlink = false;
@@ -124,22 +181,45 @@ export default function RemoteTerminal({ nodeId, csrfToken }: { nodeId: string; 
   }
 
   return (
-    <section aria-label="远程终端">
-      {user && <div className="section-header">
+    <section aria-label={shell ? "Shell" : "远程终端"}>
+      {(shell || user) && <div className="section-header">
         <div className="topbar-group">
-          <h3 className="section-title">{user}@{nodeId}</h3>
-          <Tag>{({ ready: "已连接", connecting: "连接中…", idle: "SSH", exited: "已退出 · 只读" })[phase]}</Tag>
-          <span className="muted">切换节点、离开终端页或 15 分钟无输入将断开</span>
+          <h3 className="section-title">{user ? `${user}@${nodeId}` : nodeId}</h3>
+          {shell && <Tag>Zellij · pilotd</Tag>}
+          <Tag>{({ ready: "已连接", connecting: "连接中…", ending: "正在结束…",
+            idle: shell ? (checking ? "检查中…" : "未连接") : "SSH", exited: "已退出 · 只读" })[phase]}</Tag>
+          <span className="muted">{shell
+            ? "离开页面或 15 分钟无输入将断开连接，后台会话保留"
+            : "切换节点、离开终端页或 15 分钟无输入将断开"}</span>
         </div>
-        {phase === "idle" ? (
-          <form className="topbar-group" onSubmit={connect} autoComplete="off">
+        {phase === "idle" ? shell ? (
+          <Button disabled={!online || checking} onClick={() => {
+            attach.current = true;
+            setAttempt((value) => value + 1);
+          }}>重新连接</Button>
+        ) : (
+          <form className="topbar-group" onSubmit={submit} autoComplete="off">
             <Input name="password" type="password" aria-label="SSH 口令" placeholder="SSH 口令" autoComplete="off" required />
             <Button type="submit">连接终端</Button>
           </form>
-        ) : <Button onClick={() => session.current?.close("closed")}>{phase === "exited" ? "清除屏幕" : "断开连接"}</Button>}
+        ) : (
+          <div className="topbar-group">
+            <Button disabled={phase === "ending"} onClick={() => session.current?.close("closed")}>
+              {phase === "exited" ? "清除屏幕" : "断开连接"}
+            </Button>
+            {shell && phase === "ready" && <Button tone="danger" onClick={() => setConfirmEnd(true)}>结束会话</Button>}
+          </div>
+        )}
       </div>}
       {notice && <Alert tone="info" title={notice} />}
       <div ref={host} hidden={phase === "idle"} style={{ height: "clamp(320px, 60vh, 960px)", padding: 12, background: "#101720", borderRadius: 6 }} />
+      {shell && <Dialog open={confirmEnd} onOpenChange={setConfirmEnd} title="结束 Zellij 会话？"
+        description={`将关闭 ${user}@${nodeId} 的 pilotd 会话和所有窗格，正在运行的程序可能中止。只想离开时请选择断开连接。`}
+        footer={<div className="form-row">
+          <Button onClick={() => setConfirmEnd(false)}>取消</Button>
+          <Button tone="danger" onClick={() => session.current?.end()}>确认结束</Button>
+        </div>}
+      />}
     </section>
   );
 }

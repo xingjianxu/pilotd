@@ -4,10 +4,20 @@ use axum::http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use pilotd_proto::process::Snapshot;
 use pilotd_proto::v1::ProcessRequest;
 use ring::digest::{digest, SHA256};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+static READERS: Semaphore = Semaphore::const_new(64);
+
+#[derive(Serialize)]
+struct Frame {
+    session: String,
+    #[serde(flatten)]
+    body: Snapshot,
+}
 
 use super::{json_error, require_session_and_csrf, snapshot::request_error, WebState};
 
@@ -36,6 +46,9 @@ pub(super) async fn query(
         if query.scope != "list" {
             return json_error(StatusCode::BAD_REQUEST, "invalid_request");
         }
+        let Ok(_reader) = READERS.try_acquire() else {
+            return json_error(StatusCode::TOO_MANY_REQUESTS, "busy");
+        };
         let (conn_id, peer) = match state.nodes.process_peer(&node_id) {
             Ok(peer) => peer,
             Err(error) => return request_error(error),
@@ -57,41 +70,49 @@ pub(super) async fn query(
             Ok(snapshot) => snapshot,
             Err(error) => return request_error(error),
         };
-        let Ok(Value::Object(mut body)) = serde_json::from_slice(&snapshot.snapshot_json) else {
-            return json_error(StatusCode::BAD_GATEWAY, "failed");
-        };
-        let valid_rows = body
-            .get("rows")
-            .and_then(Value::as_array)
-            .is_some_and(|rows| {
-                rows.len() <= 2000
-                    && rows.iter().all(|row| {
-                        row["pid"]
-                            .as_u64()
-                            .is_some_and(|n| (1..=i32::MAX as u64).contains(&n))
-                            && row["start_ticks"]
-                                .as_str()
-                                .is_some_and(|s| s.parse::<u64>().is_ok())
-                            && row["name"].is_string()
-                    })
-            });
-        if !valid_rows {
-            return json_error(StatusCode::BAD_GATEWAY, "failed");
-        }
-        if !query.io {
-            if let Some(rows) = body.get_mut("rows").and_then(Value::as_array_mut) {
-                for row in rows {
-                    row["read_bps"] = Value::Null;
-                    row["write_bps"] = Value::Null;
-                }
-            }
-        }
-        body.insert("session".into(), Value::String(session));
-        Json(body).into_response()
+        list_response(session, query.io, &snapshot.snapshot_json)
     }
     .await;
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn list_response(session: String, io: bool, bytes: &[u8]) -> Response {
+    let Ok(mut body) = serde_json::from_slice::<Snapshot>(bytes) else {
+        return json_error(StatusCode::BAD_GATEWAY, "failed");
+    };
+    if body.rows.len() > 2000
+        || body.rows.len() > body.scanned
+        || !(1000..=10000).contains(&body.min_interval_ms)
+        || body.rows.iter().any(|row| {
+            !(1..=i32::MAX as u32).contains(&row.pid)
+                || row.start_ticks.parse::<u64>().is_err()
+                || row.name.len() > 256
+                || row.state.len() != 1
+                || row.user.len() > 256
+        })
+    {
+        return json_error(StatusCode::BAD_GATEWAY, "failed");
+    }
+    if !io || !body.io_available {
+        for row in &mut body.rows {
+            row.read_bps = None;
+            row.write_bps = None;
+        }
+    }
+    Json(Frame { session, body }).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_process_snapshot_is_a_gateway_error() {
+        assert_eq!(
+            list_response(String::new(), false, br#"{"rows":[]}"#).status(),
+            StatusCode::BAD_GATEWAY
+        );
+    }
 }

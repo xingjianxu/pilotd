@@ -56,6 +56,7 @@ pub mod v1 {
     tonic::include_proto!("pilotd.v1");
 }
 
+pub mod process;
 pub mod validate;
 
 /// Shared bounds for the read-only IPv4 lease snapshot.

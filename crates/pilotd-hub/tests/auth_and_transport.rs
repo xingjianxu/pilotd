@@ -643,7 +643,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         proc_tx
             .send(pilotd_proto::v1::ProcessResponse {
                 request_id: req.request_id,
-                snapshot_json: br#"{"rows":[]}"#.to_vec(),
+                snapshot_json: br#"{"rows":[],"sampled_at_ms":100,"scan_ms":0,"scanned":0,"truncated":false,"incomplete":false,"min_interval_ms":1000,"io_available":false}"#.to_vec(),
                 ..Default::default()
             })
             .await

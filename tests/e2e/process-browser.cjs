@@ -49,7 +49,7 @@ async function run() {
     assert.ok(first.rows.some(({ name }) => name === workerName));
 
     const panel = page.getByRole("region", { name: "节点进程管理" });
-    const detail = panel.getByRole("region", { name: "进程详情" });
+    const detail = panel.getByRole("complementary", { name: "进程详情" });
     const findButton = (name) => panel.getByRole("button", { name, exact: true });
     const parent = findButton(parentName);
     const worker = findButton(workerName);

@@ -8,7 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use pilotd_proto::process::{ProcessRow, Snapshot};
 
 use super::procfs::parse_proc_meminfo;
 use crate::config::{ProcessConfig, SystemdConfig};
@@ -381,46 +381,6 @@ struct Baseline {
 pub(crate) struct Scanner {
     previous: HashMap<u32, Baseline>,
     interval_ms: u64,
-}
-
-#[derive(Serialize)]
-struct ProcessRow {
-    pid: u32,
-    ppid: u32,
-    name: String,
-    user: String,
-    uid: Option<u32>,
-    state: String,
-    start_ticks: String,
-    cpu_pct: Option<f64>,
-    rss_bytes: Option<u64>,
-    virt_bytes: u64,
-    threads: u32,
-    nice: i64,
-    priority: i64,
-    last_cpu: Option<u32>,
-    cpu_ms: u64,
-    elapsed_ms: Option<u64>,
-    unit: Option<String>,
-    read_bps: Option<f64>,
-    write_bps: Option<f64>,
-    kernel_thread: bool,
-    is_agent: bool,
-}
-
-#[derive(Serialize)]
-struct Snapshot {
-    rows: Vec<ProcessRow>,
-    sampled_at_ms: u64,
-    scan_ms: u64,
-    scan_cpu_ms: Option<f64>,
-    scanned: usize,
-    truncated: bool,
-    incomplete: bool,
-    mem_total_bytes: Option<u64>,
-    cpu_count: Option<u32>,
-    min_interval_ms: u64,
-    io_available: bool,
 }
 
 impl Scanner {

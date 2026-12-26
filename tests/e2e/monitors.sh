@@ -54,6 +54,15 @@ for resource in cpu memory io; do
   echo 'some avg10=1.25 avg60=0.50 avg300=0.00 total=240' >"$root/proc/pressure/$resource"
   echo 'full avg10=0.12 avg60=0.15 avg300=0.01 total=20' >>"$root/proc/pressure/$resource"
 done
+chip="$root/sys/class/hwmon/hwmon0"
+mkdir -p "$chip"
+echo board >"$chip/name"
+echo 42500 >"$chip/temp1_input"
+echo 85000 >"$chip/temp1_max"
+echo 95000 >"$chip/temp1_crit"
+echo 105000 >"$chip/temp1_emergency"
+echo 1 >"$chip/temp1_alarm"
+echo 0 >"$chip/fan1_input"
 cat >>"$root/etc/agent.toml" <<CONF
 
 [collector]
@@ -85,6 +94,9 @@ history="history?start_ms=$(date -d '1 hour ago' +%s000)&end_ms=$(date -d '1 min
 wait_for_result "${history}sys.disk_io.read_bytes_rate" '([.series[].points[].delta_sum] | add) == 1048576'
 wait_for_result monitors/psi '(.series | length) == 15 and any(.series[]; .values[-1] == 1.25)'
 wait_for_result "${history}sys.psi.avg10_pct" 'any(.series[].points[]; .weighted_mean == 1.25)'
+wait_for_result monitors/hardware 'any(.series[]; .metric_id == "sys.hwmon.fan_rpm" and .values[-1] == 0)
+  and any(.series[]; .metric_id == "sys.temp.millicelsius" and .values[-1] == 42500)'
+wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
 fi

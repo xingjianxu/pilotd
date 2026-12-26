@@ -20,6 +20,7 @@ pub(super) async fn query(
     let matches: fn(&str) -> bool = match monitor.as_str() {
         "disk-io" => |id| id.starts_with("sys.disk_io."),
         "psi" => |id| id.starts_with("sys.psi."),
+        "hardware" => |id| id == "sys.temp.millicelsius" || id.starts_with("sys.hwmon."),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     Json(window(&state.realtime, &node, matches)).into_response()

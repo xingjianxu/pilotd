@@ -20,6 +20,7 @@ async function run() {
     for (const [id, name, text] of [
       ["disk-io", "磁盘 I/O", "读写吞吐"],
       ["psi", "资源压力 PSI", "1.25%"],
+      ["hardware", "硬件健康", "42.5 °C"],
     ]) {
       await click(name);
       const panel = page.getByRole("region", { name, exact: true });
@@ -31,12 +32,20 @@ async function run() {
         await panel.getByText("0.12%").waitFor();
         await panel.getByText("0.00%").waitFor();
       }
+      if (id === "hardware") {
+        await panel.getByText(/紧急上限 105.0 °C/).waitFor();
+        await panel.getByText(/当前告警/).waitFor();
+        const select = panel.getByRole("combobox");
+        await select.selectOption({ index: 0 });
+        await panel.getByText("当前 0 RPM").waitFor();
+      }
       assert.ok(requests.at(-1).endsWith("/monitors/" + id));
       const sub = await page.evaluate(() => window.__PILOTD_APP__.getSubscription());
       assert.deepEqual(sub.requests.map((r) => r.module_id), ["sys"]);
       assert.equal(sub.requests[0].include_details, false);
       await click("1小时");
       await panel.getByText(/历史 · 每/).waitFor();
+      if (id === "hardware") await panel.getByText(/时段内告警/).waitFor();
       await panel.locator(".u-over").first().waitFor();
       if (id === "disk-io") {
         const select = panel.getByRole("combobox");

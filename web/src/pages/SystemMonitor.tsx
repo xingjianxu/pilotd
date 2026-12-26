@@ -52,6 +52,7 @@ function historical(data: HistoryQueryResponseDto): Data {
     const points = row.points.map((p) => ({
       time: p.bucket_start_ms,
       value: !p.sample_count || !p.covered_duration_ms ? null
+        : row.metric_id === "sys.hwmon.alarm" ? p.max_val
         : row.metric_id.endsWith("_rate") ? p.effective_rate_per_sec : p.weighted_mean,
     }));
     return {
@@ -178,7 +179,13 @@ function align(lines: Line[]): uPlot.AlignedData {
 
 const colors = ["var(--mt-accent-blue)", "var(--mt-accent-teal)", "var(--mt-accent-orange)"];
 
-export function MonitorChart({ title, unit, theme, lines }: ChartProps) {
+export function MonitorChart({ lines, ...props }: ChartProps) {
+  // Some drivers expose more limits than the bridge's three traces.
+  return <>{Array.from({ length: Math.ceil(lines.length / 3) }, (_, i) =>
+    <TraceGroup key={i} {...props} lines={lines.slice(i * 3, i * 3 + 3)} />)}</>;
+}
+
+function TraceGroup({ title, unit, theme, lines }: ChartProps) {
   const ref = useRef<ChartHandle>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const aligned = useMemo(() => align(lines), [lines]);

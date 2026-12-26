@@ -71,6 +71,13 @@ async function run() {
       await click("清除屏幕");
       return;
     }
+    // Hold the first font request through input, resize and disconnect.
+    let releaseFont;
+    const pendingFont = new Promise((resolve) => { releaseFont = resolve; });
+    await page.route("**/maple-mono-*.woff2", async (route) => {
+      await pendingFont;
+      await route.continue();
+    });
     await connect("wrong");
     await page.getByText(/SSH 认证失败/).waitFor();
     await ready();
@@ -80,7 +87,9 @@ async function run() {
     await page.setViewportSize({ width: 860, height: 720 });
     await page.waitForTimeout(300);
     await click("断开连接");
+    releaseFont();
     await ready();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector(".xterm-rows")).fontFamily.includes("Maple Mono NF CN"));
     await click("系统服务");
     await click("远程终端");
     await ready();

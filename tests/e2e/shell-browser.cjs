@@ -36,6 +36,11 @@ async function run() {
         ws.onclose = () => resolve("closed");
       });
     }, mode);
+    const fonts = [];
+    await page.route("**/maple-mono-*.woff2", (route) => {
+      fonts.push(new URL(route.request().url()));
+      return mode === "recover" ? route.abort() : route.continue();
+    });
     await page.goto(url);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
@@ -47,8 +52,30 @@ async function run() {
       await page.getByText(/节点没有安装 Zellij/).waitFor();
       return;
     }
+    assert.equal(fonts.length, 0);
     await enter();
     if (mode === "attach") {
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".xterm-rows")).fontFamily.includes("Maple Mono NF CN"));
+      assert.equal(fonts.length, 1);
+      // Print U+E0B0 and U+F120 via octal escapes so the login shell cannot filter private-use input.
+      await command("printf '中文\\356\\202\\260\\357\\204\\240\\n'; touch font-test", "font-test");
+      await page.waitForFunction(() => {
+        const sample = "中文\ue0b0\uf120";
+        const row = [...document.querySelectorAll(".xterm-rows > div")].find((r) => r.textContent.startsWith(sample));
+        if (!row || !document.fonts.check('14px "Maple Mono NF CN"', sample)) return false;
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.font = '14px "Maple Mono NF CN"';
+        const cell = ctx.measureText("M").width;
+        // Verify the rendered cells too, including xterm's cached letter spacing.
+        const text = row.firstChild.firstChild;
+        const range = document.createRange();
+        range.setStart(text, 0);
+        range.setEnd(text, 1);
+        return Math.abs(range.getBoundingClientRect().width - 2 * cell) < 0.5 &&
+          [...sample].every((char, i) => ctx.measureText(char).width === (i < 2 ? 2 : 1) * cell);
+      });
+      assert.equal(fonts.length, 2);
+      assert(fonts.every((font) => font.origin === new URL(url).origin));
       assert.equal(await probe("busy"), "busy");
       await page.setViewportSize({ width: 940, height: 740 });
       await command('cd work; echo pilotd-shell-private-marker > "$HOME/marker"', "marker");
@@ -69,6 +96,8 @@ async function run() {
       await click("登出");
       await page.getByPlaceholder("输入访问密码").waitFor();
     } else if (mode === "recover") {
+      assert.equal(fonts.length, 1);
+      assert(!await page.locator(".xterm-rows").evaluate((rows) => getComputedStyle(rows).fontFamily.includes("Maple")));
       assert.equal(await save("recovered"), state("first"));
       await click("断开连接");
       await text("重新连接");

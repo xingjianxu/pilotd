@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -8,6 +9,7 @@ use pilotd_proto::v1::{
     AgentControl, ErrorCode, HelloReq, ModuleCapability, ModuleStatus, NodeStatusReport,
 };
 use pilotd_proto::{PROTOCOL_VERSION, SESSION_ID_LEN};
+use prost::Message;
 use rand::{Rng, RngCore};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -36,6 +38,58 @@ pub struct TransportStatus {
     pub hub_regression_events: u64,
     pub session_id_prefix: String,
     pub last_error: Option<String>,
+    pub(crate) connected_since: Option<Instant>,
+    pub(crate) last_ack_at: Option<Instant>,
+    pub(crate) reconnects: u64,
+    pub(crate) traffic: TrafficStatus,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrafficStatus {
+    pub(crate) started: Option<Instant>,
+    pub(crate) bytes: u64,
+    pub(crate) backfill_bytes: u64,
+    pub(crate) ack_delay: Option<Duration>,
+    pub(crate) backfill_ack_delay: Option<Duration>,
+}
+
+const MAX_TRACKED_TRANSMISSIONS: usize = 256;
+
+#[derive(Default)]
+struct TrafficObservation {
+    tr: TrafficStatus,
+    pending: VecDeque<(u64, Instant, bool)>,
+}
+
+impl TrafficObservation {
+    fn sent(&mut self, seq: u64, sent: Instant, bytes: u64, backfill: bool) {
+        self.tr.started.get_or_insert(sent);
+        self.tr.bytes = self.tr.bytes.saturating_add(bytes);
+        if backfill {
+            self.tr.backfill_bytes = self.tr.backfill_bytes.saturating_add(bytes);
+        }
+        if self.pending.len() == MAX_TRACKED_TRANSMISSIONS {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((seq, sent, backfill));
+    }
+
+    fn acked(&mut self, seq: u64, now: Instant) {
+        while self
+            .pending
+            .front()
+            .is_some_and(|(sent_seq, ..)| *sent_seq <= seq)
+        {
+            if let Some((_, sent, backfill)) = self.pending.pop_front() {
+                let latency = now.saturating_duration_since(sent);
+                if backfill {
+                    self.tr.backfill_ack_delay = Some(latency);
+                } else {
+                    self.tr.ack_delay = Some(latency);
+                }
+            }
+        }
+    }
 }
 
 pub struct TransportRunner {
@@ -196,6 +250,7 @@ async fn run_transport_loop(
     let mut buffer = TelemetryRingBuffer::from_config(&cfg.transport);
     let mut limiter = BackfillRateLimiter::new(cfg.transport.backfill_max_batches_per_sec);
     let mut backoff = min_backoff;
+    let mut connected_once = false;
 
     update_status(
         &status,
@@ -352,6 +407,14 @@ async fn run_transport_loop(
             "agent connected to hub"
         );
         backoff = min_backoff;
+        if let Ok(mut details) = status.lock() {
+            details.connected_since = Some(Instant::now());
+            details.last_ack_at = None;
+            if connected_once {
+                details.reconnects = details.reconnects.saturating_add(1);
+            }
+        }
+        connected_once = true;
         update_status(&status, true, &buffer, &sess_prefix, reconcile.alert);
 
         let _ = ctrl_tx
@@ -409,7 +472,17 @@ async fn run_transport_loop(
             ))
         });
 
+        let mut traffic = TrafficObservation::default();
         'connected: loop {
+            let observe = scheduler
+                .as_ref()
+                .is_some_and(SchedulerHandle::diagnostics_active);
+            if !observe && traffic.tr.started.is_some() {
+                traffic = TrafficObservation::default();
+                if let Ok(mut details) = status.lock() {
+                    details.traffic = TrafficStatus::default();
+                }
+            }
             if let Some(gap_frame) = buffer.next_gap_frame(&session_id, &mut sent_gap_up_to) {
                 if tel_tx.send(gap_frame).await.is_err() {
                     last_err = Some("telemetry stream send closed".into());
@@ -420,7 +493,8 @@ async fn run_transport_loop(
             let mut rate_wait: Option<Duration> = None;
             let wall_now = now_ms();
             while buffer.has_unsent_batch() {
-                if buffer.is_backfilling(wall_now) {
+                let backfill = buffer.is_backfilling(wall_now);
+                if backfill {
                     let now_mono = Instant::now();
                     if !limiter.try_acquire(now_mono) {
                         rate_wait = Some(limiter.time_until_ready(now_mono));
@@ -434,9 +508,23 @@ async fn run_transport_loop(
                 ) else {
                     break;
                 };
+                let measurement = match &frame.body {
+                    Some(pilotd_proto::v1::telemetry_frame::Body::Batch(batch)) if observe => {
+                        Some((batch.seq, Instant::now(), frame.encoded_len() as u64))
+                    }
+                    _ => None,
+                };
                 if tel_tx.send(frame).await.is_err() {
                     last_err = Some("telemetry stream send closed".into());
                     break 'connected;
+                }
+                if let Some((seq, at, bytes)) = measurement {
+                    traffic.sent(seq, at, bytes, backfill);
+                }
+            }
+            if observe {
+                if let Ok(mut details) = status.lock() {
+                    details.traffic = traffic.tr.clone();
                 }
             }
 
@@ -635,6 +723,18 @@ async fn run_transport_loop(
                     match ack_res {
                         Ok(Some(ack)) => {
                             if ack.session_id == session_id {
+                                if ack.acked_seq > buffer.acked_seq() {
+                                    let at = Instant::now();
+                                    if observe {
+                                        traffic.acked(ack.acked_seq, at);
+                                    }
+                                    if let Ok(mut details) = status.lock() {
+                                        details.last_ack_at = Some(at);
+                                        if observe {
+                                            details.traffic = traffic.tr.clone();
+                                        }
+                                    }
+                                }
                                 buffer.apply_ack(ack.acked_seq);
                                 update_status(&status, true, &buffer, &sess_prefix, last_err.clone());
                             }
@@ -837,6 +937,11 @@ fn update_status(
     let s = buffer.stats();
     if let Ok(mut guard) = status.lock() {
         guard.connected = connected;
+        if !connected {
+            guard.connected_since = None;
+            guard.last_ack_at = None;
+            guard.traffic = TrafficStatus::default();
+        }
         guard.acked_seq = buffer.acked_seq();
         guard.buffered_batches = s.buffered_batches as usize;
         guard.buffered_bytes = s.buffered_bytes;
@@ -847,5 +952,28 @@ fn update_status(
         guard.hub_regression_events = buffer.hub_regression_events();
         guard.session_id_prefix = session_prefix.to_string();
         guard.last_error = last_error;
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_ack_separates_normal_and_backfill_timings() {
+        let mut traffic = TrafficObservation::default();
+        let sent = Instant::now();
+        traffic.sent(1, sent, 20, true);
+        traffic.sent(2, sent + Duration::from_millis(5), 45, false);
+        traffic.sent(3, sent + Duration::from_millis(10), 20, false);
+        traffic.acked(2, sent + Duration::from_millis(30));
+        assert_eq!(traffic.tr.bytes, 85);
+        assert_eq!(traffic.tr.backfill_bytes, 20);
+        assert_eq!(traffic.tr.ack_delay, Some(Duration::from_millis(25)));
+        assert_eq!(
+            traffic.tr.backfill_ack_delay,
+            Some(Duration::from_millis(30))
+        );
+        assert_eq!(traffic.pending.len(), 1);
     }
 }

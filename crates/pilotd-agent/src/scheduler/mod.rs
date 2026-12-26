@@ -1,3 +1,5 @@
+mod observation;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -7,6 +9,8 @@ use pilotd_proto::v1::{
     BoostLease, ConfigAck, ConfigAckStatus, ConfigPush, CoverageState, LeaseAck, MetricSample,
     ModuleCapability, ModuleConfig, ModuleState, ModuleStatus, TopologySnapshot,
 };
+use prost::Message;
+use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -20,6 +24,10 @@ use crate::config::{
     PolicyConfig,
 };
 use crate::source::SystemSources;
+
+use self::observation::{
+    CollectionObservation, CollectionOutputSize, CollectionTick, Observations,
+};
 
 #[derive(Debug, Clone)]
 pub struct CollectedBatch {
@@ -89,9 +97,24 @@ struct SchedulerConfigState {
     effective_modules: HashMap<String, ModuleSnapshotConfig>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct ModuleDiagnostics {
+    module_id: String,
+    state: i32,
+    interval_ms: u32,
+    base_interval_ms: Option<u32>,
+    active_leases: usize,
+    samples_emitted: u64,
+    errors: u64,
+    dropped_samples: u64,
+    kernel_ring_drops: u64,
+    timing: Option<CollectionObservation>,
+}
+
 #[derive(Clone)]
 pub struct SchedulerHandle {
     capabilities: Vec<ModuleCapability>,
+    observations: Arc<Observations>,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
     schedule_txs: HashMap<String, watch::Sender<EffectiveModuleConfig>>,
     flow_lease_tx: watch::Sender<Option<FlowLeaseTarget>>,
@@ -115,6 +138,46 @@ impl SchedulerHandle {
 
     pub fn module_statuses(&self) -> Vec<ModuleStatus> {
         read_statuses(&self.statuses)
+    }
+
+    pub(crate) fn diagnostics_active(&self) -> bool {
+        self.observations.active()
+    }
+
+    pub(crate) fn diagnostics(&self) -> Vec<ModuleDiagnostics> {
+        let mut observations = self.observations.refresh();
+        let mut leases = HashMap::new();
+        if let Ok(guard) = self.leases.lock() {
+            let now = tokio::time::Instant::now();
+            for lease in guard.values().filter(|lease| lease.expires_at > now) {
+                *leases.entry(lease.module_id.clone()).or_insert(0) += 1;
+            }
+        }
+        let statuses = self.module_statuses();
+        let config = self.config_state.lock().ok();
+        statuses
+            .into_iter()
+            .map(|status| {
+                let base_interval_ms = config.as_ref().and_then(|guard| {
+                    guard
+                        .effective_modules
+                        .get(&status.module_id)
+                        .map(|module| module.interval_ms)
+                });
+                ModuleDiagnostics {
+                    state: status.state,
+                    interval_ms: status.active_interval_ms,
+                    base_interval_ms,
+                    active_leases: leases.get(&status.module_id).copied().unwrap_or(0),
+                    samples_emitted: status.samples_emitted,
+                    errors: status.errors,
+                    dropped_samples: status.drops,
+                    kernel_ring_drops: status.kernel_ring_drops,
+                    timing: observations.remove(&status.module_id),
+                    module_id: status.module_id,
+                }
+            })
+            .collect()
     }
 
     pub fn config_version(&self) -> u64 {
@@ -515,6 +578,7 @@ impl SchedulerHandle {
     }
 
     pub fn clear_all_leases(&self) {
+        self.observations.clear();
         let Ok(cfg_guard) = self.config_state.lock() else {
             return;
         };
@@ -660,6 +724,7 @@ impl CollectorScheduler {
         let statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let cancel = CancellationToken::new();
+        let observations = Arc::new(Observations::default());
 
         let mut capabilities = Vec::new();
         let mut schedule_txs = HashMap::new();
@@ -820,6 +885,7 @@ impl CollectorScheduler {
                     sched_rx,
                     sample_tx.clone(),
                     statuses.clone(),
+                    observations.clone(),
                     cancel.clone(),
                     Duration::from_millis(cfg.collect_timeout_ms.max(100)),
                     Duration::from_millis(cfg.shutdown_timeout_ms.max(100)),
@@ -893,6 +959,7 @@ impl CollectorScheduler {
         let (cpu_detail_lease_tx, _) = watch::channel(None);
         let handle = SchedulerHandle {
             capabilities,
+            observations,
             statuses,
             schedule_txs,
             flow_lease_tx,
@@ -988,6 +1055,7 @@ fn spawn_module_worker(
     mut sched_rx: watch::Receiver<EffectiveModuleConfig>,
     sample_tx: mpsc::Sender<CollectedBatch>,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
+    observations: Arc<Observations>,
     cancel: CancellationToken,
     collect_timeout: Duration,
     shutdown_timeout: Duration,
@@ -1065,6 +1133,17 @@ fn spawn_module_worker(
             }
 
             let tick_start = Instant::now();
+            let observed = observations.active();
+            let missed_periods = if observed {
+                last_collect_start
+                    .map(|last| {
+                        (tick_start.duration_since(last).as_millis() / interval.as_millis())
+                            .saturating_sub(1) as u64
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             last_collect_start = Some(tick_start);
             let collected_at_ms = now_ms();
             let ctx = CollectContext {
@@ -1082,7 +1161,37 @@ fn spawn_module_worker(
                 guard.collect(&ctx).map_err(|e| e.to_string())
             });
 
-            match tokio::time::timeout(collect_timeout, blocking).await {
+            let result = tokio::time::timeout(collect_timeout, blocking).await;
+            if observed {
+                let completed = Instant::now();
+                let output = match &result {
+                    Ok(Ok(Ok(output))) => Some(CollectionOutputSize {
+                        samples: output.samples.len(),
+                        encoded_bytes: output
+                            .samples
+                            .iter()
+                            .map(Message::encoded_len)
+                            .sum::<usize>()
+                            + output
+                                .topologies
+                                .iter()
+                                .map(Message::encoded_len)
+                                .sum::<usize>(),
+                    }),
+                    _ => None,
+                };
+                observations.record(
+                    &module_id,
+                    CollectionTick {
+                        started: tick_start,
+                        completed,
+                        timeout: result.is_err(),
+                        missed_periods,
+                        output,
+                    },
+                );
+            }
+            match result {
                 Ok(Ok(Ok(output))) => {
                     let sample_count = output.samples.len() as u64;
                     let mut dropped = 0u64;

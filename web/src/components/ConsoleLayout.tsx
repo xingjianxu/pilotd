@@ -1,15 +1,15 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem } from "@bixlab/mtone";
+import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, Select } from "@bixlab/mtone";
 import {
-  Activity, ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
+  Activity, ChartNoAxesCombined, ChartPie, ChevronDown, Database, EthernetPort, Gauge,
   Globe, HardDrive, KeyRound, LayoutDashboard, ListTree, LogOut, MemoryStick,
-  Menu, MonitorCog, Moon, Network, ScrollText, ServerCog,
+  Menu, MonitorCog, Moon, Network, ScrollText, Server, ServerCog,
   SlidersHorizontal, SquareTerminal, Sun, Terminal, Thermometer, Users, Waypoints,
 } from "lucide-react";
 import { monitors } from "../pages/monitors";
 
-const pages = [
-  { id: "overview", title: "多节点总览", icon: LayoutDashboard },
+const overviewTitle = "多节点总览";
+const managementPages = [
   { id: "config", title: "节点配置", icon: SlidersHorizontal },
   { id: "tokens", title: "节点 Token", icon: KeyRound },
 ] as const;
@@ -40,7 +40,7 @@ const groups = [
   ] },
 ] as const;
 
-type GlobalPage = typeof pages[number]["id"];
+type GlobalPage = "overview" | typeof managementPages[number]["id"];
 export type ActiveTab = GlobalPage | "detail";
 export type DetailSubTab = typeof groups[number]["items"][number]["id"];
 
@@ -55,6 +55,8 @@ export function detailLocation(section: DetailSubTab) {
 type Props = {
   page: ActiveTab;
   nodeId: string | null;
+  nodes: { id: string; online: boolean; cached: boolean }[];
+  onSelectNode: (id: string) => void;
   section: DetailSubTab;
   onNavigate: (page: GlobalPage) => void;
   onSection: (section: DetailSubTab) => void;
@@ -69,7 +71,7 @@ type Props = {
 const mobileQuery = window.matchMedia("(max-width: 767px)");
 
 export function ConsoleLayout({
-  page, nodeId, section, onNavigate, onSection, theme, onTheme, onLogout,
+  page, nodeId, nodes, onSelectNode, section, onNavigate, onSection, theme, onTheme, onLogout,
   connection, storage, children,
 }: Props) {
   const [mobile, setMobile] = useState(mobileQuery.matches);
@@ -77,7 +79,9 @@ export function ConsoleLayout({
   const detail = page === "detail";
   const current = detail ? section : page;
   const location = detailLocation(section);
-  const title = detail ? location.title : pages.find(({ id }) => id === page)?.title;
+  const title = page === "overview" ? overviewTitle : managementPages.find(({ id }) => id === page)?.title;
+  const scopeTitle = nodeId ?? overviewTitle;
+  const ScopeIcon = detail ? Server : LayoutDashboard;
 
   useEffect(() => {
     const resize = () => {
@@ -94,20 +98,51 @@ export function ConsoleLayout({
 
   const navigation = (
     <nav aria-label="主导航">
-      <NavGroup>
-        {pages.map(({ id, title, icon: Icon }) => (
-          <NavItem key={id} icon={<Icon size={16} />} active={page === id}
-            onClick={() => { setOpen(false); onNavigate(id); }}>{title}</NavItem>
-        ))}
-      </NavGroup>
-      {detail && groups.map(({ title, items }) => (
+      <div className="node-switcher">
+        <Select
+          label="切换节点"
+          searchable="popup"
+          searchPlaceholder="搜索节点 ID"
+          trigger={
+            <Button className="node-switcher-button" title={scopeTitle}>
+              <ScopeIcon size={16} />
+              <span className="node-switcher-label">{scopeTitle}</span>
+              <ChevronDown className="node-switcher-arrow" size={14} />
+            </Button>
+          }
+          options={[
+            { value: "overview", label: overviewTitle },
+            ...nodes.map(({ id, online, cached }) => ({
+              value: `node:${id}`,
+              label: `${id} (${cached ? "上次" : ""}${online ? "在线" : "离线"})`,
+              searchText: id,
+            })),
+          ]}
+          // The overview option must remain actionable on either management page.
+          value={nodeId ? `node:${nodeId}` : page === "overview" ? "overview" : null}
+          onValueChange={(value) => {
+            if (value === null) return;
+            setOpen(false);
+            if (value === "overview") onNavigate("overview");
+            else onSelectNode(value.slice("node:".length));
+          }}
+        />
+      </div>
+      {detail ? groups.map(({ title, items }) => (
         <NavGroup label={title} key={title}>
           {items.map(({ id, title, icon: Icon }) => (
             <NavItem key={id} icon={<Icon size={16} />} active={section === id}
               onClick={() => { setOpen(false); onSection(id); }}>{title}</NavItem>
           ))}
         </NavGroup>
-      ))}
+      )) : (
+        <NavGroup>
+          {managementPages.map(({ id, title, icon: Icon }) => (
+            <NavItem key={id} icon={<Icon size={16} />} active={page === id}
+              onClick={() => { setOpen(false); onNavigate(id); }}>{title}</NavItem>
+          ))}
+        </NavGroup>
+      )}
     </nav>
   );
   const logo = <span className="console-brand"><Activity size={20} />pilotd</span>;
@@ -124,16 +159,18 @@ export function ConsoleLayout({
         <AdminLayout.Header
           breadcrumb={mobile ? (
             <Drawer placement="left" size="sm" title={logo} open={open} onOpenChange={setOpen}
+              // The nested Select popup inherits pointer-events from the drawer portal.
+              styles={{ root: { pointerEvents: open ? "auto" : undefined } }}
               trigger={<Button iconOnly aria-label="打开导航"><Menu size={18} /></Button>}>
               {navigation}
               <div className="drawer-storage tabular">{storage}</div>
             </Drawer>
           ) : (
             <Breadcrumb items={detail ? [
-              { label: "多节点总览", onClick: () => onNavigate("overview"), "aria-label": "返回总览" },
+              { label: overviewTitle, onClick: () => onNavigate("overview"), "aria-label": "返回总览" },
               { label: <span className="breadcrumb-node" title={nodeId ?? ""}>{nodeId}</span> },
               { label: location.group },
-              { label: title },
+              { label: location.title },
             ] : [{ label: title }]} />
           )}
           status={<div className="topbar-group tabular">{connection}{!mobile && storage}</div>}

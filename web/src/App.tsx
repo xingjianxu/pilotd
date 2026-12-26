@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchNodeTopology, fetchOverview, fetchSession, logout } from "./api/client";
 import { PilotdWsClient, type FollowJournal, type SubscribeMessage, type WsConnectionState } from "./api/ws";
@@ -54,7 +54,7 @@ export default function App() {
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
-  const [knownNodeIds, setKnownNodeIds] = useState<string[]>([]);
+  const [knownNodes, setKnownNodes] = useState(() => new Map<string, boolean>());
   const [flowsByNode, setFlowsByNode] = useState<Record<string, FlowSnapshotDto>>({});
   const [topologyByNode, setTopologyByNode] = useState<Record<string, NodeTopologyDto>>({});
   const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
@@ -101,11 +101,6 @@ export default function App() {
   const handleWsMessage = useCallback((msg: WsServerMessage) => {
     if (msg.type === "snapshot") {
       setOverview((prev) => applySnapshot(prev, msg.snapshot));
-      setKnownNodeIds((prev) => {
-        const next = new Set(prev);
-        for (const n of msg.snapshot.nodes) next.add(n.node_id);
-        return Array.from(next).sort();
-      });
       setLeasesByNode((prev) => {
         const next = { ...prev };
         for (const n of msg.snapshot.nodes) {
@@ -145,6 +140,21 @@ export default function App() {
       }));
     }
   }, []);
+
+  // Detail snapshots contain only the subscribed node. Keep the last observed
+  // status for the other devices without subscribing to their metrics.
+  useEffect(() => {
+    setKnownNodes((prev) => {
+      if (overview.nodes.every((n) => prev.get(n.node_id) === n.online)) return prev;
+      const next = new Map(prev);
+      for (const node of overview.nodes) next.set(node.node_id, node.online);
+      return next;
+    });
+  }, [overview.nodes]);
+
+  const nodeOptions = useMemo(() => Array.from(knownNodes, ([id, online]) => ({
+    id, online, cached: activeTab === "detail" && id !== detailNodeId,
+  })).sort((a, b) => a.id.localeCompare(b.id)), [knownNodes, activeTab, detailNodeId]);
 
   const detailNode = detailNodeId
     ? overview.nodes.find((n) => n.node_id === detailNodeId) ?? null
@@ -341,7 +351,7 @@ export default function App() {
     wsRef.current?.close();
     setSession(null);
     setOverview(initialOverviewState());
-    setKnownNodeIds([]);
+    setKnownNodes(new Map());
     setFlowsByNode({});
     setTopologyByNode({});
     setLeasesByNode({});
@@ -379,7 +389,9 @@ export default function App() {
     <MtoneProvider theme={theme}>
       <ConsoleLayout
         page={activeTab}
-        nodeId={detailNodeId}
+        nodeId={activeTab === "detail" ? detailNodeId : null}
+        nodes={nodeOptions}
+        onSelectNode={handleOpenNodeDetail}
         section={detailSubTab}
         onNavigate={setActiveTab}
         onSection={handleSectionChange}
@@ -407,7 +419,6 @@ export default function App() {
         ) : activeTab === "detail" && detailNodeId ? (
           <NodeDetailPage
             nodeId={detailNodeId}
-            availableNodeIds={knownNodeIds}
             overview={overview}
             liveFlow={flowsByNode[detailNodeId] ?? null}
             topology={topologyByNode[detailNodeId] ?? null}
@@ -428,7 +439,6 @@ export default function App() {
             subTab={detailSubTab}
             memoryLive={memoryLive}
             onMemoryLiveChange={setMemoryLive}
-            onSelectNode={handleOpenNodeDetail}
             onHistoryModeChange={setDetailHistoryMode}
             onCpuModeChange={setDetailCpuMode}
             onClientsHistoryModeChange={setClientsHistoryMode}

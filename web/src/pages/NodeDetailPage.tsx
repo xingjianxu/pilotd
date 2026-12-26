@@ -99,7 +99,6 @@ const RANGE_OPTIONS: { key: RangePreset; label: string; spanMs: number }[] = [
 
 type Props = {
   nodeId: string;
-  availableNodeIds?: string[];
   overview: OverviewState;
   liveFlow: FlowSnapshotDto | null;
   topology: NodeTopologyDto | null;
@@ -119,7 +118,6 @@ type Props = {
   subTab: DetailSubTab;
   memoryLive: boolean;
   onMemoryLiveChange: (live: boolean) => void;
-  onSelectNode?: (nodeId: string) => void;
   onHistoryModeChange: (history: boolean) => void;
   onCpuModeChange: (mode: "total" | "cores") => void;
   onClientsHistoryModeChange: (history: boolean) => void;
@@ -178,7 +176,6 @@ function findHistorySeriesByLabel(
 
 export function NodeDetailPage({
   nodeId,
-  availableNodeIds,
   overview,
   liveFlow,
   topology,
@@ -198,7 +195,6 @@ export function NodeDetailPage({
   subTab,
   memoryLive,
   onMemoryLiveChange,
-  onSelectNode,
   onHistoryModeChange,
   onCpuModeChange,
   onClientsHistoryModeChange,
@@ -1460,9 +1456,6 @@ export function NodeDetailPage({
     (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > 30_000);
   const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
-  const nodeOptions = Array.from(new Set([
-    ...(availableNodeIds ?? []), ...overview.nodes.map((n) => n.node_id), nodeId,
-  ])).sort();
   const showRange = showOverview || !!monitor;
   const showMode = showRange || ["memory", "flows", "processes", "agent", "clients", "domains"].includes(subTab);
 
@@ -1471,16 +1464,7 @@ export function NodeDetailPage({
       title={detailLocation(subTab).title}
       actions={
         <div className="topbar-group node-actions">
-          {onSelectNode && nodeOptions.length > 1 ? (
-            <select aria-label="切换节点" className="detail-select" value={nodeId}
-              onChange={(event) => onSelectNode(event.target.value)}>
-              {nodeOptions.map((id) => {
-                const info = overview.nodes.find((n) => n.node_id === id);
-                const status = info ? (info.online ? "在线" : "离线") : "";
-                return <option key={id} value={id}>{status ? `${id} (${status})` : id}</option>;
-              })}
-            </select>
-          ) : <strong>{nodeId}</strong>}
+          <strong>{nodeId}</strong>
           <Tag tone={node?.online ? "success" : "warning"}>{node?.online ? "在线" : "离线"}</Tag>
           {isStale && node?.last_sample_at_ms != null && (
             <Tag tone="warning">{`历史快照 · ${sampleTimestampText}`}</Tag>

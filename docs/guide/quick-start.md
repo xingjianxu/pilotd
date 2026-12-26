@@ -68,7 +68,7 @@ sudo systemctl enable --now pilotd-hub.service
 ### 3. 登录 Web 控制台并签发节点 Token
 
 1. 浏览器访问 `https://<hub-host>:8443`，输入密码 `1` 登录。
-2. 切换至 **节点 Token** 标签页，为目标节点（例如 `router-main`）签发独立 Token。
+2. 在左侧选择器中选择 **多节点总览**，点击下方的 **节点 Token**，为目标节点（例如 `router-main`）签发独立 Token。
 3. **立即复制明文 Token**（形如 `plt_...`）——明文仅在签发或轮换响应中返回一次，SQLite 仅保存 SHA-256 摘要。
 
 ### 4. 配置并启动 Agent

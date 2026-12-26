@@ -77,11 +77,15 @@ export function historyMemory(data: HistoryQueryResponseDto): MemoryData {
     }
     rows.push(r);
   }
+  const shorterLayers = rows.some(({ samples }) => {
+    const apps = samples.get("apps");
+    return apps && apps.weight < (samples.get(total)?.weight ?? 0);
+  });
   const granularity = step < 60_000 ? `${step / 1000} 秒` : step < 3_600_000
     ? `${step / 60_000} 分钟` : `${step / 3_600_000} 小时`;
   const notice = [
     `${granularity} / 点`,
-    partial || data.gaps.length ? "部分覆盖" : "",
+    shorterLayers ? "分层部分覆盖" : partial || data.gaps.length ? "部分覆盖" : "",
     data.pending_recompute ? "等待重算" : "",
   ].filter(Boolean).join(" · ");
   return { rows, start: data.start_ms, end: data.end_ms, notice };
@@ -134,11 +138,17 @@ export function stack(rows: Row[]) {
       sum += samples.get(id)?.value ?? 0;
       return sum;
     });
-    const valid = capacity && apps && physical.every(([id]) => {
-      const p = samples.get(id);
-      return !p || p.weight === capacity.weight;
-    }) &&
-      Math.abs(tops[layers.length - 2] - capacity.value) < 1;
+    // In the upgrade bucket the total may also include pre-upgrade data.
+    // Only compare means for identical coverage. Otherwise the simultaneous
+    // layers must still add up to a capacity observed within that bucket.
+    const ram = tops[physical.length - 1];
+    const valid = capacity && apps && samples.has("free") &&
+      physical.every(([id]) => {
+        const p = samples.get(id);
+        return !p || p.weight === apps.weight;
+      }) && (apps.weight === capacity.weight
+        ? Math.abs(ram - capacity.value) < 1
+        : apps.weight < capacity.weight && ram >= capacity.min - 1 && ram <= capacity.max + 1);
     base.push(valid ? 0 : null);
     columns.forEach((column, i) => {
       column.push(valid && (i < physical.length || samples.get(swap)?.weight === capacity.weight) ? tops[i] : null);

@@ -119,12 +119,14 @@ async function run() {
         points: values.map((value, i) => ({
           bucket_start_ms: start + [0, 1, 6, 7][i] * step,
           weighted_mean: value, min_val: value * 0.5, max_val: value * 2,
-          coverage_ratio: i < 2 ? 0.25 : 0.75, covered_duration_ms: step * (i < 2 ? 0.25 : 0.75),
+          // The base gauges existed before the Agent upgrade.
+          coverage_ratio: layer ? (i < 2 ? 0.25 : 0.75) : 1,
+          covered_duration_ms: step * (layer ? (i < 2 ? 0.25 : 0.75) : 1),
         })),
       });
       return route.fulfill({ json: {
         start_ms: start, end_ms: end, granularity_ms: step, gaps: [], series: [
-          series("sys.mem.total_bytes", null, [1000, 1000, 1000, 1000]),
+          series("sys.mem.total_bytes", null, [1000, 1000, 1100, 1100]),
           series("sys.mem.breakdown_bytes", "apps", [100, 100, 300, 300]),
           series("sys.mem.breakdown_bytes", "free", [900, 900, 700, 700]),
           series("sys.swap.total_bytes", null, [0, 0, 0, 0]),
@@ -134,6 +136,8 @@ async function run() {
     });
     await click("历史四图");
     await panel.getByText("未启用 Swap").waitFor();
+    await panel.getByText(/分层部分覆盖/).nth(3).waitFor();
+    assert.equal(await panel.locator(".memory-strip span").count(), 12);
     const apps = panel.locator("tr").filter({ hasText: "应用及其他" });
     await apps.nth(3).waitFor();
     assert.deepEqual(await apps.first().locator("td").allTextContents(), ["300 B", "50 B", "250 B", "600 B"]);

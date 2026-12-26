@@ -83,13 +83,16 @@ for pkg_file in \
   packaging/archlinux/pilotd-hub.tmpfiles \
   packaging/archlinux/pilotd-agent.tmpfiles \
   packaging/archlinux/README.md \
-  scripts/build-pacman.sh; do
+  scripts/build-pacman.sh \
+  scripts/deploy-dev-agents.sh; do
   test -f "$pkg_file"
 done
 
 bash -n scripts/build-docs.sh scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
 ./scripts/build-docs.sh --help >/dev/null
 ./scripts/build-pacman.sh --help >/dev/null
+bash -n scripts/deploy-dev-agents.sh
+./scripts/deploy-dev-agents.sh --help >/dev/null
 
 ws_ver="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' Cargo.toml | head -n 1)"
 pkg_ver="$(sed -n 's/^pkgver=//p' packaging/archlinux/PKGBUILD | head -n 1)"

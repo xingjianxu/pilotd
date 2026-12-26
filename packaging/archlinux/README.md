@@ -35,6 +35,10 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 - 宿主机缺少 `makepkg`（如 NixOS 开发机）时自动回退到容器构建（优先 `podman`，其次 `docker`），使用本地或拉取的 `archlinux` 镜像，并将缓存隔离在 `/data/pilotd/dev/cache/pacman` 及命名卷 `pilotd-arch-cargo`、`pilotd-arch-pnpm`（避免宿主机遗留 subuid 文件）。
 - 构建产物默认原子发布到持久化目录 `/data/pilotd/dev/packages/archlinux/`，包含 `pilotd-hub-<ver>-<rel>-<arch>.pkg.tar.zst`、`pilotd-agent-<ver>-<rel>-<arch>.pkg.tar.zst`、`SHA256SUMS` 与 `manifest.json`，并默认仅保留当前版本（自动清理被替换的旧包）。
 
+在共享开发环境中，标准输出目录的完整打包会读取 `runtime/etc/agent-vms.ssh-config`，通过其中的 `pilotd-router` 和 `pilotd-lan` SSH 别名更新两台已配置的来宾。来宾应预先安装 Agent、启用 systemd 服务并信任宿主机的 SSH 密钥。打包会核对包的校验和、连接状态及运行的 Git 提交。仅生成源包或使用隔离输出目录时，构建独立进行。
+
+若来宾暂时不可用，保留打包结果，修复后运行 `./scripts/deploy-dev-agents.sh` 重试。脚本检查两台来宾的当前提交，已更新的来宾只需重新核验，较旧或无祖先关系的包会被拒绝。
+
 常用参数：
 
 - `--out-dir <dir>`：指定输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`）

@@ -12,7 +12,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/lib/env.sh"
 
 PKG_SOURCE_DIR="packaging/archlinux"
-OUT_DIR="${PILOTD_PKG_OUT_DIR:-$PILOTD_DEV_ROOT/packages/archlinux}"
+DEFAULT_OUT_DIR="$PILOTD_DEV_ROOT/packages/archlinux"
+OUT_DIR="${PILOTD_PKG_OUT_DIR:-$DEFAULT_OUT_DIR}"
 STAGE_DIR="$PILOTD_BUILD_DIR/pacman/stage"
 PACMAN_CACHE_DIR="${PILOTD_PACMAN_CACHE_DIR:-$PILOTD_CACHE_DIR/pacman}"
 REF="HEAD"
@@ -346,6 +347,20 @@ if [[ -z "$PKG_ARCH" ]]; then
   PKG_ARCH="unknown"
 fi
 
+DEPLOY_VM_AGENTS=0
+if [[ "$OUT_DIR" -ef "$DEFAULT_OUT_DIR" && -f "$PILOTD_RUNTIME_DIR/etc/agent-vms.ssh-config" ]]; then
+  DEPLOY_VM_AGENTS=1
+  exec 8>"$OUT_DIR/../archlinux-publish.lock"
+  flock 8
+  if [[ -f "$OUT_DIR/manifest.json" ]]; then
+    published_sha="$(jq -er '.git_sha' "$OUT_DIR/manifest.json")"
+    if ! git -C "$PILOTD_REPO_ROOT" merge-base --is-ancestor "$published_sha" "$COMMIT_SHA"; then
+      echo "error: refusing to replace the development package $published_sha with $COMMIT_SHA" >&2
+      exit 1
+    fi
+  fi
+fi
+
 PUBLISH_TMP="$(mktemp -d "$OUT_DIR/.publish.XXXXXX")"
 install -m 0644 "$PKG_TMP_OUT/$HUB_PKG" "$PUBLISH_TMP/$HUB_PKG"
 install -m 0644 "$PKG_TMP_OUT/$AGENT_PKG" "$PUBLISH_TMP/$AGENT_PKG"
@@ -402,5 +417,9 @@ fi
   cd "$OUT_DIR"
   sha256sum -c SHA256SUMS
 )
+
+if [[ "$DEPLOY_VM_AGENTS" -eq 1 ]]; then
+  PILOTD_RUNTIME_DIR="$PILOTD_RUNTIME_DIR" "$SCRIPT_DIR/deploy-dev-agents.sh" "$OUT_DIR"
+fi
 
 echo "[build-pacman] SUCCESS ($BUILD_MODE) sha=$COMMIT_SHA out=$OUT_DIR"

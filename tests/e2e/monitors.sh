@@ -99,13 +99,14 @@ wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val ==
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
   # Exercise node switching with independent credentials and local state.
-  api -H "X-CSRF-Token: $csrf" -d '{"node_id":"second","label":"isolated"}' "$url/tokens" |
+  second_id="second-router-with-a-long-node-id-for-layout-checks"
+  api -H "X-CSRF-Token: $csrf" -d "$(jq -nc --arg id "$second_id" '{node_id:$id,label:"isolated"}')" "$url/tokens" |
     jq -er .token >"$root/etc/second.token"
-  sed -e 's/"dev-local"/"second"/' -e 's|/data/agent"|/data/second"|' \
+  sed -e "s/dev-local/$second_id/" -e 's|/data/agent"|/data/second"|' \
       -e 's|/agent\.token|/second.token|' -e 's|/agent-status|/second-status|' \
       -e 's|/agent\.pid|/second.pid|' "$root/etc/agent.toml" >"$root/etc/second.toml"
   "$root/bin/pilotd-agent" --config "$root/etc/second.toml" >>"$root/logs/second.log" 2>&1 &
   second=$!
-  node tests/e2e/layout-browser.cjs "https://127.0.0.1:$port"
+  node tests/e2e/layout-browser.cjs "https://127.0.0.1:$port" "$second_id"
 fi
 echo "System monitors E2E passed"

@@ -12,6 +12,21 @@ async function run() {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const main = page.getByRole("main");
     const nav = page.getByRole("navigation", { name: "主导航" });
+    const secondId = process.argv[3];
+    const switcher = nav.getByRole("button", { name: "切换节点" });
+    const listbox = page.getByRole("listbox", { name: "切换节点" });
+    const showOptions = async () => {
+      await switcher.click();
+      const first = listbox.getByRole("option").first();
+      await first.waitFor();
+      assert.equal(await first.innerText(), "多节点总览");
+      return first;
+    };
+    const selectOverview = async () => {
+      await (await showOptions()).click();
+      await checkPage("多节点对比总览");
+      assert.deepEqual(await demands(), []);
+    };
     const resize = (width) => page.setViewportSize({ width, height: 840 });
     const checkPage = async (title) => {
       await main.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
@@ -30,14 +45,26 @@ async function run() {
     await button("登录").click();
     await button("详情").nth(1).waitFor();
     await checkPage("多节点对比总览");
+    assert.equal(await nav.getByRole("button", { name: "多节点总览" }).count(), 0);
+    assert.equal(await button("节点概览").count(), 0);
+    await button("节点配置").click();
+    await checkPage("节点配置与安全诊断");
+    await selectOverview();
     assert.ok((await main.boundingBox()).width > 1440);
     await resize(1440);
     await button("收起侧边栏").click();
     await page.reload();
+    await showOptions();
+    await listbox.getByRole("option", { name: secondId }).click();
+    await checkPage("节点概览");
+    await selectOverview();
     await button("展开侧边栏").click();
     await page.getByRole("row").filter({ hasText: "dev-local" }).getByRole("button", { name: "详情" }).click();
     await checkPage("节点概览");
-    assert.equal(await nav.getByRole("button").count(), 21);
+    assert.equal(await switcher.getAttribute("title"), "dev-local");
+    assert.equal(await button("节点配置").count(), 0);
+    assert.equal(await button("节点 Token").count(), 0);
+    assert.equal(await main.getByLabel("切换节点").count(), 0);
     await main.locator(".chart-host").first().waitFor();
     await main.evaluate((el) => el.scrollTo(0, el.scrollHeight));
     await button("内存").press("Enter");
@@ -45,10 +72,16 @@ async function run() {
     assert.equal(await main.evaluate((el) => el.scrollTop), 0);
     assert.equal(await button("内存").getAttribute("aria-current"), "page");
     assert.deepEqual(await demands(), []);
-    const switcher = page.getByLabel("切换节点");
-    for (const id of ["second", "dev-local"]) {
-      await switcher.selectOption(id);
+    for (const id of [secondId, "dev-local"]) {
+      await showOptions();
+      const search = page.getByPlaceholder("搜索节点 ID");
+      await search.fill(id.slice(0, 6));
+      await listbox.getByRole("option", { name: id }).waitFor();
+      assert.equal(await listbox.getByRole("option").count(), 1);
+      await search.press("Enter");
       await checkPage("节点概览");
+      assert.equal(await switcher.getAttribute("title"), id);
+      assert.ok(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth));
       await page.waitForFunction((id) => {
         const sub = window.__PILOTD_APP__.getSubscription();
         return sub.node_ids[0] === id && sub.requests.length === 2 &&
@@ -88,6 +121,9 @@ async function run() {
       await navigate(name);
       assert.equal(await page.getByLabel("CPU 视图").count(), 0);
     }
+    await button("打开导航").click();
+    await selectOverview();
+    await nav.waitFor({ state: "hidden" });
     await navigate("节点配置", "节点配置与安全诊断");
     await page.getByTestId("config-version-bar").waitFor();
     await checkPage("节点配置与安全诊断");
@@ -97,8 +133,7 @@ async function run() {
     await resize(1440);
     await nav.waitFor();
     assert.equal(await field.inputValue(), "layout-test");
-    await button("多节点总览").click();
-    await checkPage("多节点对比总览");
+    await selectOverview();
     await button("登出").click();
     await button("登录").waitFor();
     assert.deepEqual(errors, []);

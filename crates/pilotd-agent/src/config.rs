@@ -26,6 +26,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub policy: PolicyConfig,
     #[serde(default)]
+    pub systemd: SystemdConfig,
+    #[serde(default)]
     pub limits: LimitsConfig,
     #[serde(default)]
     pub probe: ProbeConfig,
@@ -204,6 +206,23 @@ pub struct PolicyConfig {
     pub dhcp_lease_file: Option<PathBuf>,
     #[serde(default)]
     pub probe_targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SystemdConfig {
+    pub control_allowlist: Vec<String>,
+    pub log_allowlist: Vec<String>,
+}
+
+impl SystemdConfig {
+    pub fn can_control(&self, unit: &str) -> bool {
+        self.control_allowlist.iter().any(|entry| entry == unit)
+    }
+
+    pub fn can_log(&self, unit: &str) -> bool {
+        self.log_allowlist.iter().any(|entry| entry == unit)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -607,6 +626,18 @@ impl AgentConfig {
             crate::source::probe::parse_allow_rule(raw).map_err(|e| {
                 ConfigError::Invalid(format!("invalid policy.probe_targets entry '{raw}': {e}"))
             })?;
+        }
+        for (field, units) in [
+            ("control_allowlist", &self.systemd.control_allowlist),
+            ("log_allowlist", &self.systemd.log_allowlist),
+        ] {
+            for unit in units {
+                if !crate::systemd::service_name(unit, false) {
+                    return Err(ConfigError::Invalid(format!(
+                        "systemd.{field} entry {unit:?} must be an exact service unit name"
+                    )));
+                }
+            }
         }
         let t = &self.transport;
         if t.flush_window_ms < 10 {

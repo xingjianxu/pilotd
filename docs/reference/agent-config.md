@@ -135,3 +135,19 @@ Hub 无法扩大 `[policy]` 定义的任何授权范围：
 | :--- | :--- | :--- | :--- |
 | `status_file` | path \| none | 无 | 可选运行状态 JSON 文件路径 |
 | `pid_file` | path \| none | 无 | 可选 PID 文件路径 |
+
+## `[systemd]` 系统服务权限
+
+即使未配置本节，支持 systemd 的节点也会在用户打开「系统服务」时按需列出系统级服务。两个白名单默认为空，分别决定用户能启停哪些服务、能看哪些服务的日志。修改本机配置并重启 Agent 后生效。Hub 不能下发这些权限。`collector.systemd_units` 仍只负责定期采集状态和重启次数。
+
+```toml
+[systemd]
+control_allowlist = ["nginx.service"]
+log_allowlist = ["nginx.service", "sshd.service"]
+```
+
+填写完整的主单元名。实例需要指定具体名称，如 `worker@one.service`。不要使用别名、通配符或路径。授权前核实服务依赖关系，避免停掉 Agent 自身或维持网络连接所需的服务。
+
+1. **启停权限**。安装 Polkit。按需修改 `/usr/share/doc/pilotd-agent/polkit/50-pilotd-agent.rules.example` 中的服务列表，与启停白名单一致。将审核后的规则以 root 所有、权限 0644 放入 `/etc/polkit-1/rules.d/50-pilotd-agent.rules`。仅允许 `pilotd-agent` 用户对列出的服务执行 start 和 stop。
+2. **日志权限**。需要读取系统日志时，把 `/usr/share/doc/pilotd-agent/systemd/journal.conf.example` 复制为 `/etc/systemd/system/pilotd-agent.service.d/journal.conf`。此授权使本机 Agent 进程可以读取系统 journal，Hub 可见内容再由日志白名单限制。确认能接受这一权限范围后再启用。
+3. 执行 `sudo pilotd-agent --check-config --config /etc/pilotd/agent.toml`、`sudo systemctl daemon-reload`、`sudo systemctl restart pilotd-agent.service`。撤销权限时同步移除相应规则或附加组，更新白名单并重启。缺少系统权限时，检查本机规则及服务身份。

@@ -9,6 +9,8 @@ use pilotd_proto::v1::{
 use tokio::sync::{mpsc, oneshot};
 use tonic::Status;
 
+use crate::systemd::{SystemdBroker, SystemdError, SystemdPeer};
+
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
     pub node_id: String,
@@ -31,6 +33,7 @@ pub struct NodeRecord {
     pub last_sample_at_ms: Option<i64>,
     pub acked_seq: u64,
     telemetry_window: (u32, u64),
+    supports_systemd: bool,
 }
 
 type ControlSenderMap = HashMap<String, (String, mpsc::Sender<Result<HubControl, Status>>)>;
@@ -41,6 +44,7 @@ pub struct NodeRegistry {
     nodes: Arc<Mutex<HashMap<String, NodeRecord>>>,
     controls: Arc<Mutex<ControlSenderMap>>,
     config_waiters: Arc<Mutex<ConfigWaiterMap>>,
+    pub(crate) systemd: SystemdBroker,
 }
 
 fn now_ms() -> i64 {
@@ -63,6 +67,7 @@ impl NodeRegistry {
             if let Some(node) = guard.get_mut(node_id) {
                 node.conn_id = Some(new_conn_id.to_string());
                 node.online = true;
+                node.supports_systemd = false;
             }
         }
     }
@@ -93,6 +98,7 @@ impl NodeRegistry {
                     last_sample_at_ms: None,
                     acked_seq,
                     telemetry_window: telemetry_window(hello),
+                    supports_systemd: hello.supports_systemd,
                 });
             if entry.session_id != hello.session_id {
                 entry.session_changes = entry.session_changes.saturating_add(1);
@@ -111,7 +117,26 @@ impl NodeRegistry {
             entry.last_seen_ms = now;
             entry.acked_seq = acked_seq;
             entry.telemetry_window = telemetry_window(hello);
+            entry.supports_systemd = hello.supports_systemd;
         }
+    }
+
+    pub(crate) fn supports_systemd_on(&self, node_id: &str, conn_id: &str) -> bool {
+        self.nodes
+            .lock()
+            .expect("node registry mutex poisoned")
+            .get(node_id)
+            .is_some_and(|node| node.supports_systemd && node.conn_id.as_deref() == Some(conn_id))
+    }
+
+    pub(crate) fn systemd_peer(&self, node_id: &str) -> Result<SystemdPeer, SystemdError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(SystemdError::UnknownNode)?;
+        let conn_id = node.conn_id.as_deref().ok_or(SystemdError::Offline)?;
+        if !node.supports_systemd {
+            return Err(SystemdError::Unsupported);
+        }
+        self.systemd.peer(conn_id)
     }
 
     pub(crate) fn telemetry_window_for_conn(

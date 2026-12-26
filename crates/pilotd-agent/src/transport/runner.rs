@@ -178,6 +178,7 @@ async fn run_transport_loop(
     status: Arc<Mutex<TransportStatus>>,
     cancel: CancellationToken,
 ) {
+    let systemd = super::systemd::ServiceWorker::new(cfg.clone());
     let session_id = generate_session_id();
     let sess_prefix = session_prefix(&session_id);
     let hostname = read_hostname();
@@ -260,6 +261,7 @@ async fn run_transport_loop(
             hostname: hostname.clone(),
             kernel_release: kernel_release.clone(),
             arch: arch.clone(),
+            supports_systemd: true,
         };
         let _ = ctrl_tx
             .send(AgentControl {
@@ -373,6 +375,9 @@ async fn run_transport_loop(
         let mut flow_rx = scheduler.as_ref().map(|s| s.flow_lease_rx());
         let mut flow_cancel: Option<CancellationToken> = None;
         let mut flow_snap_seq = 0u64;
+        let systemd_task = hello_ack
+            .supports_systemd
+            .then(|| tokio::spawn(systemd.clone().run(client.clone(), conn_id.clone())));
         let cpu_detail_cancel = cancel.child_token();
         let cpu_detail_task = scheduler.as_ref().map(|sched| {
             tokio::spawn(super::cpu_detail::run(
@@ -715,6 +720,10 @@ async fn run_transport_loop(
 
         if let Some(fc) = flow_cancel.take() {
             fc.cancel();
+        }
+        if let Some(task) = systemd_task {
+            task.abort();
+            let _ = task.await;
         }
         cpu_detail_cancel.cancel();
         if let Some(task) = cpu_detail_task {

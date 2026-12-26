@@ -7,6 +7,7 @@ pub mod node;
 pub mod realtime;
 pub mod server;
 pub mod storage;
+mod systemd;
 pub mod version;
 
 use std::fs;

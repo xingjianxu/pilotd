@@ -130,6 +130,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
 
     // Start real Agent with local min_interval_ms=4000 and basic policy (no ebpf_net).
     let agent_cfg = AgentConfig {
+        systemd: Default::default(),
         node: NodeConfig {
             node_id: "node-cfg".into(),
             state_dir: agent_state.clone(),

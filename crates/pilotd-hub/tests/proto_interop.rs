@@ -151,6 +151,10 @@ async fn monitoring_stream_binding_ack_and_cpu_detail_lifecycle() {
         other => panic!("expected HelloAck, got {other:?}"),
     };
     assert_eq!(ack.protocol_version, PROTOCOL_VERSION);
+    assert!(
+        !ack.supports_systemd,
+        "legacy agents do not negotiate service access"
+    );
     let conn_id = ack.conn_id;
 
     // Ping/pong round-trip on ControlStream.

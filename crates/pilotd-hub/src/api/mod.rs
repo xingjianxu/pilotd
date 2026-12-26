@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod dto;
 pub mod overview;
+mod systemd;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -37,6 +38,7 @@ use crate::api::overview::{
     build_node_traffic_summary_dto, build_node_view, build_overview_snapshot,
     build_storage_summary, empty_topology_dto, flow_snapshot_to_dto, topology_to_dto,
 };
+use crate::api::systemd::{journal_error, JournalFollow};
 use crate::auth::{
     verify_web_password, LoginRateLimiter, SessionInfo, SessionStore, TokenError, TokenStore,
     SESSION_COOKIE_NAME,
@@ -202,6 +204,18 @@ pub fn build_router(state: WebState) -> Router {
         .route(
             "/api/v1/tokens/{token_id}",
             axum::routing::delete(revoke_token),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/systemd/services",
+            get(systemd::list_services),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/systemd/actions",
+            post(systemd::service_action),
+        )
+        .route(
+            "/api/v1/nodes/{node_id}/systemd/logs",
+            get(systemd::query_logs),
         )
         .route("/api/v1/ws", get(ws_upgrade))
         .route("/", get(serve_index))
@@ -1695,6 +1709,7 @@ async fn handle_ws(
     let mut subscribed = false;
     let mut filter_nodes: Vec<String> = Vec::new();
     let mut detail_nodes: HashSet<String> = HashSet::new();
+    let mut journal: Option<JournalFollow> = None;
     let mut buf = WsClientBuffer::new(state.ws_max_pending_bytes, state.ws_slow_timeout);
 
     loop {
@@ -1883,6 +1898,20 @@ async fn handle_ws(
                                     }
                                 }
                             }
+                            Ok(WsClientMessage::JournalFollow { node_id, unit, cursor }) => {
+                                journal = None;
+                                match JournalFollow::start(&state, &node_id, &unit, cursor) {
+                                    Ok(follow) => journal = Some(follow),
+                                    Err(error) => {
+                                        let frame = journal_error(&node_id, &unit, error);
+                                        if !buf.enqueue_p1(frame, &state.realtime) {
+                                            state.realtime.record_slow_client_disconnect();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(WsClientMessage::JournalCancel) => journal = None,
                             Ok(WsClientMessage::Ping { id }) => {
                                 let out = WsServerMessage::Pong {
                                     id,
@@ -1916,6 +1945,34 @@ async fn handle_ws(
                     }
                     WsMessage::Close(_) => break,
                     _ => {}
+                }
+            }
+            reply = async { journal.as_mut().expect("active journal follow").next().await }, if journal.is_some() => {
+                let follow = journal.as_mut().expect("active journal follow");
+                let frame = match reply.and_then(|response| follow.advance(response, buf.max_bytes)) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        let frame = follow.error_frame(error);
+                        journal = None;
+                        Some(frame)
+                    }
+                };
+                if let Some(frame) = frame {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        result = tokio::time::timeout(
+                            state.ws_slow_timeout,
+                            socket.send(WsMessage::Text(frame.into())),
+                        ) => match result {
+                            Ok(Ok(())) => {}
+                            Ok(Err(_)) => break,
+                            Err(_) => {
+                                state.realtime.record_slow_client_disconnect();
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }

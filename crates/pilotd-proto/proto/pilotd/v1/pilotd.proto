@@ -8,6 +8,7 @@ service PilotdService {
   rpc TelemetryStream(stream TelemetryFrame) returns (stream MetricAck);
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
+  rpc SystemdStream(stream SystemdResponse) returns (stream SystemdRequest);
 }
 
 message CpuDetailSnapshot {
@@ -181,6 +182,7 @@ message HelloReq {
   string hostname = 12;
   string kernel_release = 13;
   string arch = 14;
+  bool supports_systemd = 15;
 }
 
 message HelloAck {
@@ -191,6 +193,7 @@ message HelloAck {
   uint32 protocol_version = 5;
   int64 server_time_ms = 6;
   bool resync_required = 7;
+  bool supports_systemd = 8;
 }
 
 message ErrorNotice {
@@ -484,4 +487,48 @@ message FlowSnapshot {
 message FlowStreamAck {
   uint64 received_snapshots = 1;
   uint64 received_bytes = 2;
+}
+
+// Independent, connection-scoped service management. No telemetry replay.
+enum SystemdOperation {
+  SYSTEMD_OPERATION_UNSPECIFIED = 0;
+  SYSTEMD_OPERATION_LIST = 1;
+  SYSTEMD_OPERATION_START = 2;
+  SYSTEMD_OPERATION_STOP = 3;
+  SYSTEMD_OPERATION_LOGS = 4;
+  SYSTEMD_OPERATION_FOLLOW = 5;
+  SYSTEMD_OPERATION_CANCEL = 6;
+}
+
+message SystemdRequest {
+  uint64 request_id = 1;
+  SystemdOperation operation = 2;
+  string unit = 3;
+  // Exclusive journal boundary. Empty requests the newest page.
+  string cursor = 4;
+}
+
+message SystemdResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  repeated SystemdService services = 3;
+  repeated JournalEntry entries = 4;
+  bool has_more = 5;
+}
+
+message SystemdService {
+  string name = 1;
+  string description = 2;
+  string active_state = 3;
+  string sub_state = 4;
+  string unit_file_state = 5;
+  bool can_control = 6;
+  bool can_log = 7;
+}
+
+message JournalEntry {
+  string cursor = 1;
+  int64 timestamp_ms = 2;
+  uint32 priority = 3;
+  string message = 4;
 }

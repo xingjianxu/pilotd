@@ -109,3 +109,7 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 ## 许可证说明
 
 当前仓库尚未包含 `LICENSE` 文件，`PKGBUILD` 使用 `license=('LicenseRef-unknown')`。正式对外分发前需先确定并补充仓库许可证。
+
+### 可选的系统服务权限
+
+Agent 默认只列出系统服务。按 [Agent 配置](../../docs/reference/agent-config.md) 设置独立的启停和日志白名单。包内的 `/usr/share/doc/pilotd-agent/polkit/50-pilotd-agent.rules.example` 与 `/usr/share/doc/pilotd-agent/systemd/journal.conf.example` 仅作示例，安装或升级均不会启用这些权限。

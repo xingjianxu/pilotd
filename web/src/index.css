@@ -172,6 +172,56 @@ body {
   gap: 2px;
 }
 
+.systemd-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.systemd-wrap {
+  overflow-wrap: anywhere;
+}
+
+.journal-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.journal-entries {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--mt-border);
+  border-radius: 6px;
+}
+
+.journal-entry,
+.journal-empty {
+  padding: 8px 10px;
+}
+
+.journal-entry + .journal-entry {
+  border-top: 1px solid var(--mt-border);
+}
+
+.journal-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.journal-message {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
 .mt-card {
   min-width: 0;
 }

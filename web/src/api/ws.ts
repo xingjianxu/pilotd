@@ -2,6 +2,12 @@ import type { WsClientMessage, WsServerMessage } from "../generated";
 
 export type WsConnectionState = "connecting" | "connected" | "reconnecting" | "closed";
 export type SubscribeMessage = Extract<WsClientMessage, { type: "subscribe" }>;
+type JournalRequest = Extract<WsClientMessage, { type: "journal_follow" }>;
+type JournalMessage = Extract<WsServerMessage, { type: "journal" }>;
+export type FollowJournal = (
+  request: Omit<JournalRequest, "type">,
+  onMessage: (message: JournalMessage) => void,
+) => (() => void) | null;
 
 type Handlers = {
   onState: (state: WsConnectionState) => void;
@@ -23,6 +29,7 @@ export class PilotdWsClient {
   private retryMs = 500;
   private timer: number | null = null;
   private lastSub: SubscribeMessage = DEFAULT_SUBSCRIBE_MSG;
+  private journalListener: ((message: JournalMessage) => void) | null = null;
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -44,6 +51,25 @@ export class PilotdWsClient {
     return this.lastSub;
   }
 
+  followJournal: FollowJournal = (request, onMessage) => {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return null;
+    const listen = (message: JournalMessage) => {
+      if (message.node_id === request.node_id && message.unit === request.unit) onMessage(message);
+    };
+    this.journalListener = listen;
+    const follow: JournalRequest = { type: "journal_follow", ...request };
+    ws.send(JSON.stringify(follow));
+    return () => {
+      if (this.journalListener !== listen) return;
+      this.journalListener = null;
+      if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+        const cancel: WsClientMessage = { type: "journal_cancel" };
+        ws.send(JSON.stringify(cancel));
+      }
+    };
+  };
+
   reconnectNow(): void {
     if (this.closed) return;
     if (this.timer !== null) {
@@ -51,6 +77,7 @@ export class PilotdWsClient {
       this.timer = null;
     }
     this.retryMs = 500;
+    this.journalListener = null;
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -60,6 +87,7 @@ export class PilotdWsClient {
 
   close(): void {
     this.closed = true;
+    this.journalListener = null;
     if (this.timer !== null) {
       window.clearTimeout(this.timer);
       this.timer = null;
@@ -93,16 +121,20 @@ export class PilotdWsClient {
       if (this.ws !== ws || typeof ev.data !== "string") return;
       try {
         const parsed = JSON.parse(ev.data) as WsServerMessage;
-        this.handlers.onMessage(parsed);
+        if (parsed.type === "journal") {
+          this.journalListener?.(parsed);
+        } else {
+          this.handlers.onMessage(parsed);
+        }
       } catch {
         // ignore non-JSON frames
       }
     };
 
     ws.onclose = () => {
-      if (this.ws === ws) {
-        this.ws = null;
-      }
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.journalListener = null;
       if (this.closed) {
         this.handlers.onState("closed");
         return;

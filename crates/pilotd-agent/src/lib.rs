@@ -2,6 +2,7 @@ pub mod collector;
 pub mod config;
 pub mod scheduler;
 pub mod source;
+pub mod systemd;
 pub mod transport;
 pub mod version;
 

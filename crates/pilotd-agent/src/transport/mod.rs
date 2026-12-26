@@ -1,6 +1,7 @@
 pub mod buffer;
 mod cpu_detail;
 pub mod runner;
+mod systemd;
 
 use std::fs;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use hyper_util::rt::TokioIo;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, FlowSnapshot, FlowStreamAck, HubControl,
-    MetricAck, TelemetryFrame,
+    MetricAck, SystemdRequest, SystemdResponse, TelemetryFrame,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -160,6 +161,21 @@ impl AgentGrpcClient {
     ) -> Result<Streaming<HubControl>, Status> {
         let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), None)?;
         Ok(self.inner.control_stream(req).await?.into_inner())
+    }
+
+    pub async fn open_systemd_stream(
+        &mut self,
+        conn_id: &str,
+        rx: mpsc::Receiver<SystemdResponse>,
+    ) -> Result<Streaming<SystemdRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(4096)
+            .systemd_stream(req)
+            .await?
+            .into_inner())
     }
 
     pub async fn open_telemetry_stream(

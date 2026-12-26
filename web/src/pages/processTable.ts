@@ -69,7 +69,7 @@ export function matchesProcess(row: ProcessRow, search: string, user: string, st
 }
 
 // Linux reports integer start ticks as decimal strings. Compare without losing 64-bit precision.
-function mayBeParent(parent: ProcessRow, child: ProcessRow) {
+export function mayBeParent(parent: ProcessRow, child: ProcessRow) {
   return parent.pid !== child.pid && (
     parent.start_ticks.length < child.start_ticks.length ||
     (parent.start_ticks.length === child.start_ticks.length && parent.start_ticks <= child.start_ticks)
@@ -82,6 +82,7 @@ export function buildProcessItems(
   tree: boolean,
   collapsed: ReadonlySet<string>,
   filtering: boolean,
+  rootKey?: string,
 ): ProcessListItem[] {
   const item = (
     row: ProcessRow, depth = 0, hasChildren = false, orphan = false,
@@ -138,7 +139,8 @@ export function buildProcessItems(
   }
 
   const result: ProcessListItem[] = [];
-  const pending = roots.reverse().map((row) => ({ row, depth: 0 }));
+  const root = rootKey && sorted.find((row) => processKey(row) === rootKey && included.has(row.pid));
+  const pending = (rootKey ? (root ? [root] : []) : roots.reverse()).map((row) => ({ row, depth: 0 }));
   while (pending.length) {
     const current = pending.pop();
     if (!current) break;

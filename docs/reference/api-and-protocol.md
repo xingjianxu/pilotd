@@ -65,7 +65,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/config` | 会话 | 读取指定节点配置详情 |
 | `PUT /api/v1/nodes/{node_id}/config` | 会话 + CSRF | 下发 `UpdateNodeConfigRequestDto`（`modules` 列表） |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
-| `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态 |
+| `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
@@ -113,6 +113,8 @@ service PilotdService {
 ### 进程快照
 
 Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通独立查询流。请求 ID 只在当前流内匹配。Hub 合并并发同类请求，Agent 在最小间隔内共享一次采样。快照包含 `session`（当前连接的公开标识）、`sampled_at_ms`、`rows`、`min_interval_ms`、`scanned`、`incomplete`（扫描不完整）、`truncated`（返回截断）。`pid` 和字符串 `start_ticks` 连同节点和连接标识用于区分进程实例。可选的 `io` 仅当本机允许时生效。未获得速率或权限时对应值为 null。错误以 `error` 返回，如 `unsupported`、`offline`、`denied`、`busy`、`timeout`。不产生普通指标、补传或历史。
+
+指定实例时，POST 传入 `session`、整数 `pid`、字符串 `start_ticks` 和作用域 `detail`、`threads`、`memory` 或 `fds`。前三个字段取自列表响应。结果包含当前 `session`、`pid`、`start_ticks`、采样时间、本机生效周期、可确认的服务单元（`unit`）、日志授权（`can_view_logs`）以及该作用域的 `data`。实例或连接变化返回 `stale_target`，精查冷却返回 `cooldown`。Hub 校验返回身份并仅转发相应的字段。进程资源、线程数据由基线计算速率，重连接入后重新预热。
 
 ### 磁盘快照
 

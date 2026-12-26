@@ -26,6 +26,7 @@ type Props = {
   pageHidden: boolean;
   wsState: WsConnectionState;
   followJournal: FollowJournal;
+  initialTarget?: { unit: string; showLogs: boolean };
 };
 
 function canRunAction(service: SystemdServiceDto, action: SystemdActionRequestDto["action"]) {
@@ -37,13 +38,17 @@ function canRunAction(service: SystemdServiceDto, action: SystemdActionRequestDt
   return ["active", "activating", "reloading", "refreshing"].includes(service.active_state);
 }
 
-export function SystemdServices({ nodeId, online, csrfToken, pageHidden, wsState, followJournal }: Props) {
+export function SystemdServices({
+  nodeId, online, csrfToken, pageHidden, wsState, followJournal, initialTarget,
+}: Props) {
   const [services, setServices] = useState<SystemdServiceDto[]>([]);
   const [hasList, setHasList] = useState(false);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [nameFilter, setNameFilter] = useState("");
+  const [nameFilter, setNameFilter] = useState(initialTarget?.unit ?? "");
+  const [exactTarget, setExactTarget] = useState(initialTarget?.unit);
+  const requestedJournal = useRef(initialTarget?.showLogs ? initialTarget.unit : undefined);
   const [stateFilter, setStateFilter] = useState("");
   const [tablePage, setTablePage] = useState(1);
   const [journalUnit, setJournalUnit] = useState<string | null>(null);
@@ -67,6 +72,16 @@ export function SystemdServices({ nodeId, online, csrfToken, pageHidden, wsState
         setServices(result.services.sort((a, b) => a.name.localeCompare(b.name)));
         setHasList(true);
         setListError(null);
+        const requested = requestedJournal.current;
+        if (requested) {
+          requestedJournal.current = undefined;
+          const service = result.services.find((item) => item.name === requested);
+          if (service?.can_log) {
+            setJournalUnit(service.name);
+          } else {
+            setNotice({ tone: "warning", text: "无法打开该服务的日志，请核对服务状态和本机授权。" });
+          }
+        }
       } catch (error) {
         if (!request.signal.aborted) setListError(systemdErrorLabel(error));
       } finally {
@@ -121,7 +136,7 @@ export function SystemdServices({ nodeId, online, csrfToken, pageHidden, wsState
 
   const search = nameFilter.trim().toLowerCase();
   const visible = services.filter((service) =>
-    service.name.toLowerCase().includes(search) &&
+    (exactTarget ? service.name === exactTarget : service.name.toLowerCase().includes(search)) &&
     (!stateFilter || service.active_state === stateFilter),
   );
   const states = [...new Set([stateFilter, ...services.map((service) => service.active_state)])]
@@ -203,6 +218,8 @@ export function SystemdServices({ nodeId, online, csrfToken, pageHidden, wsState
             placeholder="搜索服务名称"
             value={nameFilter}
             onChange={(event) => {
+              requestedJournal.current = undefined;
+              setExactTarget(undefined);
               setNameFilter(event.target.value);
               setTablePage(1);
             }}

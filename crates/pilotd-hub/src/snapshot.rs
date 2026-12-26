@@ -304,6 +304,14 @@ impl Snapshot for ProcessResponse {
         if self.error == "unsupported" {
             return Err(QueryError::Unsupported);
         }
+        if self.snapshot_json.is_empty()
+            && matches!(
+                self.error.as_str(),
+                "cooldown" | "stale_target" | "invalid_request"
+            )
+        {
+            return Ok(self);
+        }
         check_error(&self.error)?;
         Ok(self)
     }

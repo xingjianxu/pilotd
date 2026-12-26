@@ -1,0 +1,98 @@
+.process-inspector {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-block: 12px;
+}
+
+.process-inspector-tabs,
+.process-inspector-service {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.process-inspector-tabs button[aria-pressed="true"] {
+  border-color: var(--mt-accent-blue);
+  color: var(--mt-accent-blue);
+}
+
+.process-inspector-service code {
+  overflow-wrap: anywhere;
+}
+
+.process-inspector-plots {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.process-inspector-plots .u-title {
+  text-align: left;
+  font-size: 13px;
+}
+
+.process-inspector-metrics {
+  margin: 0;
+  padding: 0;
+}
+
+.process-inspector-metrics > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--mt-border);
+  font-size: 12px;
+}
+
+.process-inspector-metrics dt {
+  color: var(--mt-fg-secondary);
+}
+
+.process-inspector-metrics dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.process-inspector-scroll {
+  overflow-x: auto;
+}
+
+.process-inspector-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.process-inspector-scroll :is(th, td) {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--mt-border);
+  text-align: left;
+}
+
+.process-inspector-compare {
+  display: grid;
+  gap: 8px;
+}
+
+.process-inspector-target {
+  border-inline-start: 3px solid var(--mt-accent-blue);
+  padding-inline: 10px;
+  font-size: 12px;
+}
+
+.process-inspector-target.series-2 {
+  border-inline-start-color: var(--mt-accent-teal);
+}
+
+.process-inspector-target.series-3 {
+  border-inline-start-color: var(--mt-accent-orange);
+}
+
+.process-inspector-target strong {
+  overflow-wrap: anywhere;
+}

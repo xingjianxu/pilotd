@@ -70,6 +70,13 @@ async function run() {
 
     await search.fill("");
     await findButton("进程树").click();
+    await worker.click();
+    await findButton("只看子树").click();
+    await parent.waitFor({ state: "hidden" });
+    await worker.waitFor();
+    await findButton("转到父进程").click();
+    await detail.getByText(parentName, { exact: true }).waitFor();
+    await findButton("关闭详情").click();
     await findButton("收起 " + parentName + "（PID " + parentPid + "）").click();
     await worker.waitFor({ state: "hidden" });
     await findButton("展开 " + parentName + "（PID " + parentPid + "）").click();

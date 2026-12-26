@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, Semaphore};
 use super::AgentGrpcClient;
 use crate::config::AgentConfig;
 use crate::source::process::Scanner;
+use crate::source::process_detail::{Details, InspectionLimits};
 
 type Sample = Result<Vec<u8>, &'static str>;
 
@@ -24,7 +25,7 @@ pub(super) struct ProcessWorker {
     status: Arc<Mutex<TransportStatus>>,
     scheduler: Option<SchedulerHandle>,
     // The manual inspection cooldown must survive idle expiry and reconnect.
-    inspection: Arc<Mutex<Diagnostics>>,
+    inspection_limits: Arc<InspectionLimits>,
 }
 
 // Keep a bounded baseline across ordinary 5–10 second refreshes. Timers
@@ -38,6 +39,7 @@ struct View {
     io_requested: Option<Instant>,
     diagnostics: Diagnostics,
     agent_frame: Option<(Instant, Value, bool)>,
+    details: Details,
 }
 
 impl View {
@@ -59,6 +61,7 @@ impl View {
             self.agent_frame = None;
             self.diagnostics = Diagnostics::default();
         }
+        self.details.expire();
     }
 
     fn next_expiry(&self) -> Option<Instant> {
@@ -66,6 +69,7 @@ impl View {
             .iter()
             .map(|(at, ..)| *at + IDLE)
             .chain(self.agent_frame.iter().map(|(at, ..)| *at + IDLE))
+            .chain(self.details.next_expiry())
             .min()
     }
 
@@ -81,11 +85,7 @@ impl View {
             return Err("denied");
         }
         if req.inspect {
-            let value = worker
-                .inspection
-                .lock()
-                .map_err(|_| "failed")?
-                .inspect(cfg)?;
+            let value = Diagnostics::inspect(cfg, &worker.inspection_limits)?;
             return serde_json::to_vec(&value).map_err(|_| "failed");
         }
         let interval = Duration::from_millis(cfg.process.min_interval_ms);
@@ -124,6 +124,11 @@ impl View {
 
     fn read(&mut self, cfg: &AgentConfig, req: &ProcessRequest) -> Sample {
         let policy = &cfg.process;
+        if matches!(req.scope.as_str(), "detail" | "threads" | "memory" | "fds") {
+            return self
+                .details
+                .sample(cfg, req.pid, req.start_ticks, &req.scope);
+        }
         if req.scope != "list" {
             return Err("unsupported");
         }
@@ -159,8 +164,15 @@ impl ProcessWorker {
             cfg: Arc::new(cfg),
             status,
             scheduler,
-            inspection: Default::default(),
             slot: Arc::new(Semaphore::new(1)),
+            inspection_limits: Arc::default(),
+        }
+    }
+
+    fn new_view(&self) -> View {
+        View {
+            details: Details::with_limits(self.inspection_limits.clone()),
+            ..View::default()
         }
     }
 
@@ -169,7 +181,7 @@ impl ProcessWorker {
             let (tx, rx) = mpsc::channel(1);
             match client.open_process_stream(&conn_id, rx).await {
                 Ok(mut requests) => {
-                    let mut view = View::default();
+                    let mut view = self.new_view();
                     loop {
                         let wait = async {
                             match view.next_expiry() {
@@ -206,7 +218,7 @@ impl ProcessWorker {
                                     sample
                                 }
                                 _ => {
-                                    view = View::default();
+                                    view = self.new_view();
                                     Err("timeout")
                                 }
                             }

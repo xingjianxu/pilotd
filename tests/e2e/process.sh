@@ -65,6 +65,16 @@ wait_for_process_request() {
 wait_for() {
   wait_for_process_request "$list" "$@"
 }
+fixture_target() {
+  local kind="$1" session
+  session="$(snapshot | jq -er '.session | select(type == "string" and length > 0)')"
+  jq -ce --arg session "$session" --arg kind "$kind" '
+    {session: $session, pid: .[$kind], start_ticks: .[$kind + "_start"]}
+  ' "$root/fixture.json"
+}
+target_scope() {
+  jq -c --arg scope "$2" '. + {scope:$scope}' <<<"$1"
+}
 suffix="${root: -6}"
 parent_name="pd-a-$suffix"
 worker_name="pd-b-$suffix"
@@ -159,6 +169,14 @@ touch "$root/worker.stop"
 wait_for --arg name "$worker_name" '.sampled_at_ms > 0 and all(.rows[]; .name != $name)'
 stop_agent
 wait_for '.error == "offline"'
+if [[ "${PILOTD_TEST_PROCESS_DETAILS:-}" == 1 ]]; then
+  printf 'allow_io_table = true\nallow_memory_inspect = true\nallow_fd_summary = true\n' >>"$root/etc/agent.toml"
+  start_agent "$root/bin/pilotd-agent"
+  wait_for --arg name "$worker_name" 'any(.rows[]?; .name == $name)'
+  source tests/e2e/process/details.sh
+  stop_agent
+  wait_for '.error == "offline"'
+fi
 if [[ -n "${PILOTD_TEST_OLD_AGENT:-}" ]]; then
   cp "$root/default-agent.toml" "$root/etc/agent.toml"
   start_agent "$PILOTD_TEST_OLD_AGENT"

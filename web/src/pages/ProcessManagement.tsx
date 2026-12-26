@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ProcessDetail } from "./ProcessDetail";
 import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
 import type uPlot from "uplot";
 import { ApiError } from "../api/client";
@@ -6,7 +7,7 @@ import { processErrorLabel, processQuery, type ProcessRow, type ProcessSnapshot,
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import { formatBytes, formatDurationSecs } from "../stores/overviewStore";
 import {
-  buildProcessItems,
+  buildProcessItems, mayBeParent,
   compareRows,
   matchesProcess,
   memoryPercent,
@@ -156,7 +157,7 @@ function updateSelection(previous: Selection | null, frame: ListFrame): Selectio
     previousPoints.push({ at: last.at + 1, cpu: null, rss: null });
   }
   const samples = [...previousPoints, row ? processSample(row, at) : { at, cpu: null, rss: null }].slice(-MAX_POINTS);
-  return { ...previous, row: row ?? previous.row, seenAt: row ? at : previous.seenAt, samples };
+  return { ...previous, following: previous.following && !!row, row: row ?? previous.row, seenAt: row ? at : previous.seenAt, samples };
 }
 
 function ProcessTrend({
@@ -199,6 +200,7 @@ function ProcessTrend({
 
 function ProcessDetails({
   selection, shown, snapshot, theme, changeFollow, close, locate, onDiagnostics, onService, paused,
+  nodeId, csrfToken, available, intervalMs, manualRefresh, showFamily, selectParent,
 }: {
   selection: Selection;
   shown: boolean;
@@ -210,7 +212,15 @@ function ProcessDetails({
   onDiagnostics?: () => void;
   onService?: Props["onService"];
   paused: boolean;
+  nodeId: string;
+  csrfToken: string;
+  available: boolean;
+  intervalMs: number;
+  manualRefresh: number;
+  showFamily: () => void;
+  selectParent?: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const { row, seenAt, samples, following, target } = selection;
   const unit = row.unit;
   const samePid = snapshot.rows.find((candidate) => candidate.pid === target.pid);
@@ -243,9 +253,11 @@ function ProcessDetails({
       {!present && <Alert tone="info" title={`${missing} 最后可见于 ${timestamp(seenAt)}。`} />}
       {present && !shown && <p className="muted">当前筛选或折叠范围未显示该进程。</p>}
       <div className="topbar-group">
-        <Button size="small" aria-pressed={following} onClick={changeFollow}>
+        <Button size="small" aria-pressed={following} disabled={!present} onClick={changeFollow}>
           {following ? "取消跟随" : "跟随进程"}
         </Button>
+        {present && selectParent && <Button size="small" onClick={selectParent}>转到父进程</Button>}
+        {present && <Button size="small" onClick={showFamily}>只看子树</Button>}
         {present && !shown && <Button size="small" onClick={locate}>定位进程</Button>}
         {present && row.is_agent && onDiagnostics && (
           <Button size="small" disabled={paused} onClick={onDiagnostics}>查看 Agent 诊断</Button>
@@ -253,15 +265,32 @@ function ProcessDetails({
         {present && unit && onService && (
           <Button size="small" disabled={paused} onClick={() => onService(unit, false)}>前往系统服务</Button>
         )}
+        <Button
+          size="small"
+          aria-expanded={expanded}
+          disabled={paused && !expanded}
+          onClick={() => setExpanded((previous) => !previous)}
+        >
+          {expanded ? "收起深入详情" : "深入查看"}
+        </Button>
       </div>
       <dl className="process-details-fields tabular">
         {fields.map(([label, value]) => <div key={label}><dt className="muted">{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      <div className="process-trends">
-        <div className="muted">当前查看期间 · 最多 5 分钟</div>
-        <ProcessTrend samples={samples} kind="cpu" theme={theme} />
-        <ProcessTrend samples={samples} kind="rss" theme={theme} />
-      </div>
+      {expanded ? (
+        <ProcessDetail
+          nodeId={nodeId} session={target.session} csrfToken={csrfToken}
+          row={row} active={available && !paused && snapshot.session === target.session}
+          intervalMs={intervalMs} manualRefresh={manualRefresh} themeKey={theme}
+          onService={onService}
+        />
+      ) : (
+        <div className="process-trends">
+          <div className="muted">当前查看期间 · 最多 5 分钟</div>
+          <ProcessTrend samples={samples} kind="cpu" theme={theme} />
+          <ProcessTrend samples={samples} kind="rss" theme={theme} />
+        </div>
+      )}
     </aside>
   );
 }
@@ -375,6 +404,8 @@ export function ProcessManagement({
   const [refetch, setRefetch] = useState(0);
   const [interval, setIntervalValue] = useState(DEFAULT_INTERVAL);
   const [tree, setTree] = useState(false);
+  const [subtree, setSubtree] = useState<ProcessTarget | null>(null);
+  const viewPages = useRef({ tree: 1, list: 1 });
   const [showKernel, setShowKernel] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [sort, setSort] = useState<ProcessSort>({ key: "cpu_pct", ascending: false });
@@ -391,6 +422,7 @@ export function ProcessManagement({
     if (!available) {
       setFrame(null);
       setSelection(null);
+      setSubtree(null);
       setError(null);
       lastFrame.current = null;
     }
@@ -494,12 +526,14 @@ export function ProcessManagement({
     [rows, search, userFilter, stateFilter],
   );
   const sorted = useMemo(() => [...rows].sort(compareRows(sort, memTotal)), [rows, sort, memTotal]);
+  const rootKey = tree && subtree && subtree.session === snapshot?.session ? processKey(subtree) : undefined;
   const items = useMemo(
-    () => buildProcessItems(sorted, matched, tree, collapsed, filtering),
-    [sorted, matched, tree, collapsed, filtering],
+    () => buildProcessItems(sorted, matched, tree, collapsed, filtering, rootKey),
+    [sorted, matched, tree, collapsed, filtering, rootKey],
   );
 
   const selected = selection?.target.session === snapshot?.session ? selection : null;
+  const parent = selected && rows.find((candidate) => candidate.pid === selected.row.ppid && mayBeParent(candidate, selected.row));
   const selectedKey = selected ? processKey(selected.target) : undefined;
   const selectedIndex = items.findIndex((item) => item.key === selectedKey);
   const effectivePage = selected?.following && selectedIndex >= 0
@@ -529,6 +563,13 @@ export function ProcessManagement({
     }
   }
 
+  function switchView(asTree: boolean) {
+    if (asTree === tree) return;
+    viewPages.current[tree ? "tree" : "list"] = effectivePage;
+    setPage(viewPages.current[asTree ? "tree" : "list"]);
+    setTree(asTree);
+  }
+
   function changePage(next: number) {
     setPage(next);
     setSelection((previous) => previous?.following ? { ...previous, following: false } : previous);
@@ -555,6 +596,7 @@ export function ProcessManagement({
 
   function locateSelected() {
     resetFilters();
+    setSubtree(null);
     setCollapsed(new Set());
     setSelection((previous) => previous ? { ...previous, following: true } : previous);
   }
@@ -620,6 +662,7 @@ export function ProcessManagement({
         <div className="summary-kv-grid process-summary tabular">
           <div className="summary-kv"><span className="muted">{`整机 CPU · ${snapshot.cpu_count ?? "—"} 核`}</span><strong>{cpuLabel}</strong></div>
           <div className="summary-kv"><span className="muted">整机内存占用</span><strong>{memoryLabel}</strong></div>
+          <div className="summary-kv"><span className="muted">整机 Swap 已用</span><strong>{bytes(snapshot.swap_used_bytes)}</strong></div>
           <div className="summary-kv"><span className="muted">负载 · 1 分钟</span><strong>{loadLabel}</strong></div>
           <div className="summary-kv"><span className="muted">可见进程 / 线程</span><strong>{rows.length} / {summary.threads ?? "—"}</strong></div>
           <div className="summary-kv"><span className="muted">运行 / 等待 / 僵尸</span><strong>{summary.states.R ?? 0} / {summary.states.D ?? 0} / {summary.states.Z ?? 0}</strong></div>
@@ -627,8 +670,9 @@ export function ProcessManagement({
       )}
       <div className="process-controls">
         <div className="topbar-group">
-          <Button size="small" aria-pressed={!tree} onClick={() => { setTree(false); setPage(1); }}>列表</Button>
-          <Button size="small" aria-pressed={tree} onClick={() => { setTree(true); setPage(1); }}>进程树</Button>
+          <Button size="small" aria-pressed={!tree} onClick={() => switchView(false)}>列表</Button>
+          <Button size="small" aria-pressed={tree} onClick={() => switchView(true)}>进程树</Button>
+          {rootKey && <Button size="small" onClick={() => { setSubtree(null); setPage(1); }}>显示完整树</Button>}
           <div className="process-search" ref={searchRef}>
             <Input aria-label="搜索进程" placeholder="名称、用户、PID 或服务" value={searchValue}
               onChange={(event) => { setSearchValue(event.target.value); setPage(1); }} />
@@ -689,7 +733,8 @@ export function ProcessManagement({
       {snapshot && (
         <div className="process-meta muted tabular">
           <span>{paused ? "已冻结" : "采集于"} {timestamp(snapshot.sampled_at_ms)}</span>
-          <span>{`匹配 ${matched.size} / ${rows.length} 条${tree && filtering ? " · 含可见父级" : ""}`}</span>
+          {io && snapshot.io_available && <span>读写速率可用 {rows.filter((r) => r.read_bps != null && r.write_bps != null).length} / {rows.length}</span>}
+          <span>{`匹配 ${rootKey ? items.filter((r) => !r.context).length : matched.size} / ${rows.length} 条${tree && filtering ? " · 含可见父级" : ""}`}</span>
           <span>{`扫描 ${snapshot.scanned} 项 · ${snapshot.scan_ms.toFixed(1)} ms`}</span>
           {!paused && interval !== "manual" && frame && (
             <span>{`刷新 ${(frame.nextIntervalMs / 1000).toFixed(1)} 秒${frame.elapsedMs ? ` · 实际采样间隔 ${(frame.elapsedMs / 1000).toFixed(1)} 秒` : ""}`}</span>
@@ -722,7 +767,23 @@ export function ProcessManagement({
             <ProcessDetails
               selection={selected} shown={selectedIndex >= 0} snapshot={snapshot} theme={theme}
               changeFollow={toggleFollow} locate={locateSelected} close={() => setSelection(null)}
-              onDiagnostics={onDiagnostics} onService={onService} paused={paused}
+              onDiagnostics={onDiagnostics} onService={onService} paused={paused} nodeId={nodeId} csrfToken={csrfToken}
+              available={available} intervalMs={interval === "manual" ? 0 : Number(interval)}
+              manualRefresh={refetch}
+              showFamily={() => {
+                switchView(true);
+                setSubtree(selected.target);
+                resetFilters();
+                setCollapsed(new Set());
+                setPage(1);
+              }}
+              selectParent={parent ? () => {
+                setSubtree(null);
+                resetFilters();
+                setCollapsed(new Set());
+                setSelection({ target: { session: snapshot.session, pid: parent.pid, start_ticks: parent.start_ticks },
+                  row: parent, seenAt: snapshot.sampled_at_ms, samples: [processSample(parent, snapshot.sampled_at_ms)], following: true });
+              } : undefined}
             />
           </div>
         )}

@@ -204,6 +204,10 @@ export function NodeDetailPage({
   onFlowPausedChange,
 }: Props) {
   const [clockTick, setClockTick] = useState(() => Date.now());
+  const [serviceTarget, setServiceTarget] = useState<{ nodeId: string; unit: string; showLogs: boolean }>();
+  useEffect(() => {
+    if (subTab !== "systemd" || serviceTarget?.nodeId !== nodeId) setServiceTarget(undefined);
+  }, [nodeId, serviceTarget?.nodeId, subTab]);
   const [selectedCpu, setSelectedCpu] = useState<string>("total");
   const [selectedIface, setSelectedIface] = useState<string>("");
   const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
@@ -2280,7 +2284,10 @@ export function NodeDetailPage({
               cpuLabel={node ? formatPercentDatum(node.cpu_utilization) : "—"}
               memoryLabel={node ? formatPercentDatum(node.mem_used_pct) : "—"}
               loadLabel={node?.load_1m?.quality === "ok" ? node.load_1m.value?.toFixed(2) ?? "—" : "—"}
-              onService={() => onSubTabChange("systemd")}
+              onService={(unit, showLogs) => {
+                setServiceTarget({ nodeId, unit, showLogs });
+                onSubTabChange("systemd");
+              }}
             />
           )
         ) : subTab === "dhcp" ? (
@@ -2305,6 +2312,7 @@ export function NodeDetailPage({
             pageHidden={pageHidden}
             wsState={wsState}
             followJournal={followJournal}
+            initialTarget={serviceTarget?.nodeId === nodeId ? serviceTarget : undefined}
           />
         ) : (
           <div style={{ display: "grid", gap: 12 }}>

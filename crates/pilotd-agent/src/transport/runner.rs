@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::config::AgentConfig;
+use crate::config::{read_hostname, AgentConfig};
 use crate::scheduler::{CollectedBatch, FlowLeaseTarget, SchedulerHandle};
 use crate::source::conntrack::{dump_conntrack_flows, FlowScanBudget};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
@@ -149,15 +149,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn read_hostname() -> String {
-    fs::read_to_string("/proc/sys/kernel/hostname")
-        .or_else(|_| fs::read_to_string("/etc/hostname"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
 fn read_kernel_release() -> String {
     fs::read_to_string("/proc/sys/kernel/osrelease")
         .ok()
@@ -242,7 +233,7 @@ async fn run_transport_loop(
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
     let sess_prefix = session_prefix(&session_id);
-    let hostname = read_hostname();
+    let hostname = read_hostname().unwrap_or_else(|| "unknown".to_string());
     let kernel_release = read_kernel_release();
     let arch = std::env::consts::ARCH.to_string();
     let build = BuildInfo::current();

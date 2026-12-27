@@ -3,7 +3,8 @@
 # Arch packages grant monitoring capabilities via the systemd monitoring drop-in. Restrict Hub access to trusted users.
 
 [node]
-node_id = "node-example-1"
+# Defaults to the current hostname. Use the same node ID when issuing the token.
+# node_id = "node-example-1"
 state_dir = "/var/lib/pilotd/agent"
 
 [hub]

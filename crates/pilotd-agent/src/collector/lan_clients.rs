@@ -83,13 +83,13 @@ impl Collector for LanClientsCollector {
                 state: ModuleState::Unauthorized as i32,
                 min_interval_ms: 1_000,
                 supports_details: false,
-                reason: "allow_ebpf_tc=false in local policy (no Conntrack byte fallback)".into(),
+                reason: "本地策略未授权流量计量（allow_ebpf_tc=false）".into(),
             };
         }
         let reason = if !self.allow_dhcp_leases {
-            "neighbor-only mode (allow_dhcp_leases=false)"
+            "仅通过邻居表识别设备（allow_dhcp_leases=false）"
         } else {
-            "TC LAN + neighbor + authorized DHCP leases"
+            "通过内网接口计量流量，结合邻居表和 DHCP 租约识别设备"
         };
         ModuleCapability {
             module_id: "lan_clients".into(),
@@ -120,7 +120,7 @@ impl Collector for LanClientsCollector {
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
                 coverage: CoverageState::Unavailable,
-                reason: "allow_ebpf_tc=false (no Conntrack byte fallback)".into(),
+                reason: "本地策略未授权流量计量（allow_ebpf_tc=false）".into(),
                 map_entries_used: 0,
                 map_entries_max: 0,
                 map_evictions: 0,
@@ -134,7 +134,7 @@ impl Collector for LanClientsCollector {
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
                 coverage: CoverageState::Unavailable,
-                reason: "lan_clients disabled".into(),
+                reason: "内网设备统计已停用".into(),
                 map_entries_used: 0,
                 map_entries_max: 0,
                 map_evictions: 0,
@@ -152,13 +152,13 @@ impl Collector for LanClientsCollector {
 
         let mut issues = Vec::new();
         if pending.dropped {
-            issues.push("LAN observation queue overflow (gap)".into());
+            issues.push("内网流量采集队列已满，部分数据缺失".into());
         }
         let neighbors = match self.topology.as_ref() {
             Some(topo) => match topo.read_neighbors(&HashMap::new()) {
                 Ok(n) => n,
                 Err(e) => {
-                    issues.push(format!("neighbors unavailable: {e}"));
+                    issues.push(format!("无法读取邻居表，{e}"));
                     Vec::new()
                 }
             },
@@ -177,7 +177,7 @@ impl Collector for LanClientsCollector {
         ) {
             LeaseReadResult::Authorized(list) => list,
             LeaseReadResult::Unauthorized => {
-                issues.push("dhcp leases unauthorized (allow_dhcp_leases=false)".into());
+                issues.push("未授权读取 DHCP 租约（allow_dhcp_leases=false）".into());
                 Vec::new()
             }
             LeaseReadResult::Failed(e) => {
@@ -254,7 +254,7 @@ impl Collector for LanClientsCollector {
         }
 
         if any_unknown_identity {
-            issues.push("some clients have unknown identity".into());
+            issues.push("部分设备身份未知".into());
         }
 
         let (state, coverage) = if issues.is_empty() {
@@ -272,7 +272,7 @@ impl Collector for LanClientsCollector {
             topologies: Vec::new(),
             state,
             coverage,
-            reason: issues.join("; "),
+            reason: issues.join("。"),
             map_entries_used: 0,
             map_entries_max: 0,
             map_evictions: 0,

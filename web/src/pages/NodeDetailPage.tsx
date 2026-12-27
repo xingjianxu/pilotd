@@ -73,6 +73,34 @@ import { SystemdServices } from "./SystemdServices";
 const SYNC_KEY = "pilotd-detail-sync";
 const MAX_RENDER_FLOWS = 500;
 
+type DomainRow = DomainRankDto | DomainLiveRankDto;
+
+function deviceIdentitySource(value: string): string {
+  switch (value) {
+    case "neighbor": return "邻居表";
+    case "dhcp": return "DHCP 租约";
+    case "neighbor+dhcp": return "邻居表和 DHCP";
+    case "neighbor+dhcp_mac": return "邻居表和 DHCP（按 MAC）";
+    case "merged": return "已合并";
+    case "unknown": return "未知";
+    default: return value;
+  }
+}
+
+// Bit order follows QUALITY_FLAG_* in pilotd-hub/src/ingest/aggregate.rs.
+const qualityFlags = ["无数据", "部分覆盖", "估算", "采样缺口", "时钟异常", "计数器重置"];
+
+function deviceQuality(flags: number): string {
+  const labels = qualityFlags.filter((_, bit) => flags & (1 << bit));
+  const extra = flags & ~((1 << qualityFlags.length) - 1);
+  if (extra) labels.push(`0x${(extra >>> 0).toString(16)}`);
+  return labels.join("、") || "无标记";
+}
+
+function deviceField(value: string): string {
+  return value === "unknown" ? "未知" : value === "other" ? "其他" : value;
+}
+
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
@@ -374,7 +402,7 @@ export function NodeDetailPage({
       })
       .catch((err) => {
         if (alive) {
-          setLanClientsHistoryErr(err instanceof Error ? err.message : "历史排行查询失败");
+          setLanClientsHistoryErr(err instanceof Error ? err.message : "历史设备流量查询失败");
         }
       });
     return () => {
@@ -401,7 +429,7 @@ export function NodeDetailPage({
       })
       .catch((err) => {
         if (alive) {
-          setDomainsErr(err instanceof Error ? err.message : "域名实时估算查询失败");
+          setDomainsErr(err instanceof Error ? err.message : "实时域名流量查询失败");
         }
       });
     return () => {
@@ -441,7 +469,7 @@ export function NodeDetailPage({
       })
       .catch((err) => {
         if (alive) {
-          setDomainsErr(err instanceof Error ? err.message : "域名历史排行查询失败");
+          setDomainsErr(err instanceof Error ? err.message : "历史域名流量查询失败");
         }
       });
     return () => {
@@ -789,7 +817,7 @@ export function NodeDetailPage({
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
       {
         key: "ip",
-        title: "终端 IP",
+        title: "设备 IP",
         dataIndex: "ip",
         width: 155,
         render: (_v, r) => <span className="tabular">{r.ip}</span>,
@@ -799,40 +827,40 @@ export function NodeDetailPage({
         title: "MAC",
         dataIndex: "mac",
         width: 155,
-        render: (_v, r) => <span className="tabular">{r.mac}</span>,
+        render: (_v, r) => <span className="tabular">{deviceField(r.mac)}</span>,
       },
-      { key: "hostname", title: "租约主机名", dataIndex: "hostname", width: 130 },
+      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 130, render: (_, r) => deviceField(r.hostname) },
       {
         key: "evidence",
-        title: "身份证据",
+        title: "识别依据",
         dataIndex: "evidence",
         width: 120,
-        render: (_v, r) => <Tag>{r.evidence}</Tag>,
+        render: (_v, r) => <Tag>{deviceIdentitySource(r.evidence)}</Tag>,
       },
       {
         key: "policy",
         title: "策略标记",
         dataIndex: "policy",
         width: 105,
-        render: (_v, r) => <Tag>{r.policy}</Tag>,
+        render: (_v, r) => <Tag>{deviceField(r.policy)}</Tag>,
       },
       {
         key: "upload",
-        title: "上行",
+        title: "发送量",
         dataIndex: "upload_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
       },
       {
         key: "download",
-        title: "下行",
+        title: "接收量",
         dataIndex: "download_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
         key: "total",
-        title: "合计",
+        title: "总流量",
         dataIndex: "total_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
@@ -847,61 +875,61 @@ export function NodeDetailPage({
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 105 },
       {
         key: "ip",
-        title: "终端 IP",
+        title: "设备 IP",
         dataIndex: "ip",
         width: 150,
-        render: (_v, r) => <span className="tabular">{r.is_overflow ? "other（溢出归并）" : r.ip}</span>,
+        render: (_v, r) => <span className="tabular">{r.is_overflow ? "其他设备（合并）" : r.ip}</span>,
       },
       {
         key: "mac",
         title: "MAC",
         dataIndex: "mac",
         width: 150,
-        render: (_v, r) => <span className="tabular">{r.mac}</span>,
+        render: (_v, r) => <span className="tabular">{deviceField(r.mac)}</span>,
       },
-      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 120 },
+      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 120, render: (_, r) => deviceField(r.hostname) },
       {
         key: "evidence",
-        title: "证据",
+        title: "识别依据",
         dataIndex: "evidence",
         width: 115,
-        render: (_v, r) => <Tag>{r.evidence}</Tag>,
+        render: (_v, r) => <Tag>{deviceIdentitySource(r.evidence)}</Tag>,
       },
       {
         key: "policy",
         title: "策略标记",
         dataIndex: "policy",
         width: 100,
-        render: (_v, r) => <Tag>{r.policy}</Tag>,
+        render: (_v, r) => <Tag>{deviceField(r.policy)}</Tag>,
       },
       {
         key: "upload",
-        title: "上行",
+        title: "发送量",
         dataIndex: "upload_bytes",
         width: 105,
         render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
       },
       {
         key: "download",
-        title: "下行",
+        title: "接收量",
         dataIndex: "download_bytes",
         width: 105,
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
         key: "total",
-        title: "合计",
+        title: "总流量",
         dataIndex: "total_bytes",
         width: 105,
         render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
       },
       {
         key: "flags",
-        title: "质量",
+        title: "质量标记",
         dataIndex: "quality_flags",
-        width: 90,
+        width: 140,
         render: (_v, r) => (
-          <Tag>{r.is_overflow ? "已归并" : r.quality_flags > 0 ? `部分/0x${r.quality_flags.toString(16)}` : "完整"}</Tag>
+          <Tag>{r.is_overflow ? "已合并" : deviceQuality(r.quality_flags)}</Tag>
         ),
       },
     ],
@@ -917,32 +945,32 @@ export function NodeDetailPage({
         title: "策略标记",
         dataIndex: "policy",
         width: 120,
-        render: (_v, r) => <Tag>{r.policy}</Tag>,
+        render: (_v, r) => <Tag>{deviceField(r.policy)}</Tag>,
       },
       {
         key: "client_count",
-        title: "终端数",
+        title: "IP/MAC 组合数",
         dataIndex: "client_count",
-        width: 90,
+        width: 130,
         render: (_v, r) => <span className="tabular">{String(r.client_count)}</span>,
       },
       {
         key: "upload",
-        title: "上行",
+        title: "发送量",
         dataIndex: "upload_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.upload_bytes)}</span>,
       },
       {
         key: "download",
-        title: "下行",
+        title: "接收量",
         dataIndex: "download_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
         key: "total",
-        title: "合计",
+        title: "总流量",
         dataIndex: "total_bytes",
         width: 110,
         render: (_v, r) => <span className="tabular">{formatBytes(r.total_bytes)}</span>,
@@ -957,28 +985,28 @@ export function NodeDetailPage({
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 115 },
       {
         key: "observed",
-        title: "已观测字节",
+        title: "观测流量",
         dataIndex: "observed_bytes",
         width: 115,
         render: (_v, r) => <span className="tabular">{formatBytes(r.observed_bytes)}</span>,
       },
       {
         key: "attributed",
-        title: "已归属（含 other）",
+        title: "已归属流量",
         dataIndex: "attributed_bytes",
         width: 135,
         render: (_v, r) => <span className="tabular">{formatBytes(r.attributed_bytes)}</span>,
       },
       {
         key: "other",
-        title: "other（估算）",
+        title: "其他域名流量",
         dataIndex: "other_bytes",
         width: 115,
         render: (_v, r) => <span className="tabular">{formatBytes(r.other_bytes)}</span>,
       },
       {
         key: "unknown",
-        title: "unknown（未归属）",
+        title: "未归属",
         dataIndex: "unknown_bytes",
         width: 130,
         render: (_v, r) => <span className="tabular">{formatBytes(r.unknown_bytes)}</span>,
@@ -1001,16 +1029,16 @@ export function NodeDetailPage({
       },
       {
         key: "estimated",
-        title: "口径",
+        title: "统计方式",
         dataIndex: "estimated",
         width: 90,
-        render: (_v, r) => <Tag>{r.estimated ? "估算" : "观测"}</Tag>,
+        render: (_v, r) => <Tag>{r.estimated ? "含估算" : "直接统计"}</Tag>,
       },
     ],
     [],
   );
 
-  const domainHistoryColumns: DataTableColumn<DomainRankDto>[] = useMemo(
+  const domainColumns: DataTableColumn<DomainRow>[] = useMemo(
     () => [
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 95 },
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
@@ -1029,18 +1057,18 @@ export function NodeDetailPage({
         render: (_v, r) => (
           <span className="tabular">
             {r.domain === "other"
-              ? "other（长尾/溢出归并 · 估算）"
+              ? "其他域名（合并）"
               : r.domain === "unknown"
-                ? "unknown（未归属）"
+                ? "未归属"
                 : r.domain}
           </span>
         ),
       },
       {
         key: "evidence",
-        title: "证据 / 未归属原因",
+        title: "识别依据 / 未归属原因",
         dataIndex: "evidence",
-        width: 145,
+        width: 180,
         render: (_v, r) => <Tag>{formatDomainEvidenceLabel(r.evidence)}</Tag>,
       },
       {
@@ -1059,82 +1087,13 @@ export function NodeDetailPage({
       },
       {
         key: "attr",
-        title: "性质",
+        title: "归属状态",
         dataIndex: "is_estimated",
         width: 95,
         render: (_v, r) => (
           <Tag>
-            {r.is_estimated || r.domain === "other"
-              ? "估算"
-              : r.domain === "unknown"
-                ? "未归属"
-                : "已识别"}
-          </Tag>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const domainLiveColumns: DataTableColumn<DomainLiveRankDto>[] = useMemo(
-    () => [
-      { key: "scope", title: "网络范围", dataIndex: "scope", width: 95 },
-      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
-      {
-        key: "direction",
-        title: "方向",
-        dataIndex: "direction",
-        width: 110,
-        render: (_v, r) => <Tag>{formatDirectionLabel(r.direction)}</Tag>,
-      },
-      {
-        key: "domain",
-        title: "域名 / 分类",
-        dataIndex: "domain",
-        width: 210,
-        render: (_v, r) => (
-          <span className="tabular">
-            {r.domain === "other"
-              ? "other（长尾归并 · 估算）"
-              : r.domain === "unknown"
-                ? "unknown（未归属）"
-                : r.domain}
-          </span>
-        ),
-      },
-      {
-        key: "evidence",
-        title: "证据 / 未归属原因",
-        dataIndex: "evidence",
-        width: 145,
-        render: (_v, r) => <Tag>{formatDomainEvidenceLabel(r.evidence)}</Tag>,
-      },
-      {
-        key: "metering_coverage",
-        title: "计量覆盖",
-        dataIndex: "metering_coverage",
-        width: 100,
-        render: (_v, r) => <Tag>{formatCoverageLabel(r.metering_coverage)}</Tag>,
-      },
-      {
-        key: "bytes",
-        title: "流量",
-        dataIndex: "bytes",
-        width: 110,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.bytes)}</span>,
-      },
-      {
-        key: "attr",
-        title: "性质",
-        dataIndex: "is_estimated",
-        width: 95,
-        render: (_v, r) => (
-          <Tag>
-            {r.is_estimated || r.domain === "other"
-              ? "估算"
-              : r.domain === "unknown"
-                ? "未归属"
-                : "已识别"}
+            {r.domain === "unknown" ? "未归属"
+              : r.is_estimated || r.domain === "other" ? "估算" : "已识别"}
           </Tag>
         ),
       },
@@ -1146,7 +1105,7 @@ export function NodeDetailPage({
     () => [
       {
         key: "bucket",
-        title: "UTC 小时桶",
+        title: "起始时间（UTC）",
         dataIndex: "bucket_start_ms",
         width: 170,
         render: (_v, r) => (
@@ -1155,32 +1114,32 @@ export function NodeDetailPage({
           </span>
         ),
       },
-      { key: "scope", title: "范围", dataIndex: "scope", width: 90 },
+      { key: "scope", title: "网络范围", dataIndex: "scope", width: 90 },
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
       {
         key: "observed",
-        title: "已观测",
+        title: "观测流量",
         dataIndex: "observed_bytes",
         width: 100,
         render: (_v, r) => <span className="tabular">{formatBytes(r.observed_bytes)}</span>,
       },
       {
         key: "attributed",
-        title: "已归属",
+        title: "已归属流量",
         dataIndex: "attributed_bytes",
         width: 100,
         render: (_v, r) => <span className="tabular">{formatBytes(r.attributed_bytes)}</span>,
       },
       {
         key: "other",
-        title: "other",
+        title: "其他域名流量",
         dataIndex: "other_bytes",
-        width: 95,
+        width: 130,
         render: (_v, r) => <span className="tabular">{formatBytes(r.other_bytes)}</span>,
       },
       {
         key: "unknown",
-        title: "unknown",
+        title: "未归属",
         dataIndex: "unknown_bytes",
         width: 95,
         render: (_v, r) => <span className="tabular">{formatBytes(r.unknown_bytes)}</span>,
@@ -1201,16 +1160,16 @@ export function NodeDetailPage({
       },
       {
         key: "merged",
-        title: "归并 / 口径",
+        title: "统计方式 / 节点合并量",
         dataIndex: "merged_rows",
         width: 150,
         render: (_v, r) => (
           <Tag>
             {r.merged_rows > 0
-              ? `估算 · 归并 ${r.merged_rows} (${formatBytes(r.merged_bytes)})`
+              ? `合并 ${r.merged_rows} 条 (${formatBytes(r.merged_bytes)})`
               : r.estimated
-                ? "估算"
-                : "观测"}
+                ? "含估算"
+                : "直接统计"}
           </Tag>
         ),
       },
@@ -1810,7 +1769,7 @@ export function NodeDetailPage({
               aria-pressed={clientsHistoryMode}
               onClick={() => onClientsHistoryModeChange(true)}
             >
-              30 天历史排行
+              历史排行
             </Button>
             {clientsHistoryMode &&
               ([1, 7, 30] as const).map((days) => (
@@ -1832,14 +1791,14 @@ export function NodeDetailPage({
               aria-pressed={!domainsHistoryMode}
               onClick={() => onDomainsHistoryModeChange(false)}
             >
-              实时估算
+              实时排行
             </Button>
             <Button
               size="small"
               aria-pressed={domainsHistoryMode}
               onClick={() => onDomainsHistoryModeChange(true)}
             >
-              30 天历史排行
+              历史排行
             </Button>
             {domainsHistoryMode &&
               ([1, 7, 30] as const).map((days) => (
@@ -1882,10 +1841,10 @@ export function NodeDetailPage({
               onChange={(e) => setDomainsDirFilter(e.target.value)}
             >
               <option value="">方向: 全部</option>
-              <option value="upload">上行 (upload)</option>
-              <option value="download">下行 (download)</option>
-              <option value="ingress">入站 (ingress)</option>
-              <option value="egress">出站 (egress)</option>
+              <option value="upload">上行</option>
+              <option value="download">下行</option>
+              <option value="ingress">入站</option>
+              <option value="egress">出站</option>
             </select>
           </div>
         )}
@@ -1969,29 +1928,32 @@ export function NodeDetailPage({
           <div className="page-stack">
           <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0} theme={theme} hidden={pageHidden} />
           <details open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
-            <summary>终端身份与策略明细</summary>
+            <summary>设备身份与策略明细</summary>
           {showPolicies && (clientsHistoryMode ? (
             <div className="page-stack">
               {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
               {lanClientsHistory?.truncated && (
                 <Alert
                   tone="info"
-                  title={`已触发维度归并或返回截断：归并 ${lanClientsHistory.merged_rows} 项（${formatBytes(lanClientsHistory.merged_bytes)}），返回 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。`}
+                  title={`当前显示 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。${
+                    lanClientsHistory.merged_rows
+                      ? `已合并 ${lanClientsHistory.merged_rows} 条记录（${formatBytes(lanClientsHistory.merged_bytes)}）。`
+                      : ""
+                  }`}
                 />
               )}
               <div className="module-badges tabular">
                 <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
-                <Tag>{`归档终端 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
-                <Tag>{`策略数 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
-                <Tag>{`小时桶 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
-                {lanClientsHistory?.truncated && <Tag>已截断/归并</Tag>}
+                <Tag>{`设备记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
+                <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
+                <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
                 <span className="muted">
-                  {lanClientsHistory?.source_note ?? "只读查询小时归档，不产生提频租约。"}
+                  {lanClientsHistory?.source_note ?? "按小时汇总历史流量。"}
                 </span>
               </div>
               <div>
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  终端历史排行
+                  设备历史流量排行
                 </h3>
                 <DataTable<LanClientHourlyRankDto>
                   rowKey={(r) =>
@@ -2026,9 +1988,9 @@ export function NodeDetailPage({
                   {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
                 </Tag>
                 <Tag>
-                  {`覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
+                  {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
                 </Tag>
-                <Tag>{`终端数 ${lanClients?.clients.length ?? 0}`}</Tag>
+                <Tag>{`设备记录 ${lanClients?.clients.length ?? 0}`}</Tag>
                 {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
               </div>
               <DataTable<LanClientRankDto>
@@ -2049,35 +2011,36 @@ export function NodeDetailPage({
               {domainsErr && <Alert tone="error" title={domainsErr} />}
               <Alert
                 tone="info"
-                title={
-                  domainsHistory?.estimated
-                    ? `长期排行为估算值（含周期 Top-N / 维度归并）：已归并 ${domainsHistory.merged_rows} 项（${formatBytes(domainsHistory.merged_bytes)}）。other 计入已归属，unknown 单独列示；零分母显示无数据。`
-                    : "30 天域名历史排行基于周期归档估算口径，不可视为精确计费结果；归属覆盖率与计量覆盖状态分别展示，零分母显示无数据。"
-                }
+                title={`历史排行按小时汇总，部分已识别的域名可能合并为「其他域名」。流量为估算值，不适用于精确计费。${
+                  domainsHistory?.merged_rows
+                    ? `该节点在此时段内因超出统计上限合并了 ${domainsHistory.merged_rows} 条记录（${formatBytes(domainsHistory.merged_bytes)}）。`
+                    : ""
+                }`}
               />
               {domainsHistory?.truncated && (
                 <Alert
                   tone="info"
-                  title={`已触发维度归并或返回截断：返回 ${domainsHistory.returned_domains} / ${domainsHistory.total_domains} 项。`}
+                  title={`部分记录已合并或未显示，当前显示 ${domainsHistory.returned_domains} / ${domainsHistory.total_domains} 项。`}
                 />
               )}
               <div className="module-badges tabular">
                 <Tag>{`保留期 ${domainsHistory?.retention_days ?? 30} 天`}</Tag>
-                <Tag>{domainsHistory?.estimated ? "估算口径" : "归档估算"}</Tag>
-                <Tag>{`域名项 ${domainsHistory?.total_domains ?? 0}`}</Tag>
-                <Tag>{`观测点组 ${domainsHistory?.coverage_by_obs.length ?? 0}`}</Tag>
-                <Tag>{`小时桶 ${domainsHistory?.hourly.length ?? 0}`}</Tag>
-                {domainsHistory?.coverage_by_obs.length === 0 && <Tag>归属覆盖率: 无数据</Tag>}
+                <Tag>{`排行记录 ${domainsHistory?.total_domains ?? 0}`}</Tag>
+                <Tag>{`观测分组 ${domainsHistory?.coverage_by_obs.length ?? 0}`}</Tag>
+                <Tag>{`每小时统计记录 ${domainsHistory?.hourly.length ?? 0}`}</Tag>
+                {domainsHistory?.coverage_by_obs.length === 0 && <Tag>归属覆盖率无数据</Tag>}
                 <span className="muted">
-                  {domainsHistory?.source_note ?? "只读查询小时归档，不产生提频租约。"}
+                  {domainsHistory?.source_note ?? "按小时汇总历史流量。"}
                 </span>
               </div>
               <div style={{ minWidth: 0 }}>
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  双重覆盖状态（按观测点独立核算）
+                  各观测点的流量与归属覆盖率
                 </h3>
-                {(domainsHistory?.coverage_by_obs.length ?? 0) === 0 ? (
-                  <span className="muted">当前筛选范围内无已观测流量（分母为 0，归属覆盖率：无数据）。</span>
+                {!domainsHistory ? (
+                  !domainsErr && <span className="muted">正在读取域名流量…</span>
+                ) : domainsHistory.coverage_by_obs.length === 0 ? (
+                  <span className="muted">当前筛选范围内暂无观测流量，无法计算归属覆盖率。</span>
                 ) : (
                   <DataTable<DomainObsCoverageDto>
                     rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}`}
@@ -2093,20 +2056,20 @@ export function NodeDetailPage({
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
                   域名流量排行（估算）
                 </h3>
-                <DataTable<DomainRankDto>
+                <DataTable<DomainRow>
                   rowKey={(r) =>
                     `${r.scope}-${r.observation_point}-${r.direction}-${r.source}-${r.domain}-${r.evidence}-${r.metering_coverage}`
                   }
                   size="small"
                   pagination={false}
-                  columns={domainHistoryColumns}
+                  columns={domainColumns}
                   dataSource={domainsHistory?.domains ?? []}
                   scroll={{ x: 980 }}
                 />
               </div>
               <div style={{ minWidth: 0 }}>
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  小时归档汇总与覆盖明细
+                  每小时流量与归属覆盖率
                 </h3>
                 <DataTable<DomainHourlyBucketDto>
                   rowKey={(r) => `${r.bucket_start_ms}-${r.scope}-${r.observation_point}`}
@@ -2125,23 +2088,24 @@ export function NodeDetailPage({
               {domainsLive?.estimated && (
                 <Alert
                   tone="info"
-                  title="当前实时窗口包含 Top-N / other 估算归并条目，不可作为精确值解读。"
+                  title="当前排行含估算流量，部分已识别的域名可能合并为「其他域名」。"
                 />
               )}
               <div className="module-badges tabular">
-                <Tag>{`模块 ${formatModuleStateLabel(domainsLive?.module_state ?? "no_data")}`}</Tag>
+                <Tag>{`状态 ${formatModuleStateLabel(domainsLive?.module_state ?? "no_data")}`}</Tag>
                 <Tag>{`计量覆盖 ${formatCoverageLabel(domainsLive?.coverage ?? "unspecified")}`}</Tag>
-                <Tag>{domainsLive?.estimated ? "含估算" : "实时窗口"}</Tag>
-                <Tag>{`域名项 ${domainsLive?.domains.length ?? 0}`}</Tag>
-                {domainsLive?.coverage_by_obs.length === 0 && <Tag>归属覆盖率: 无数据</Tag>}
+                <Tag>{`排行记录 ${domainsLive?.domains.length ?? 0}`}</Tag>
+                {domainsLive?.coverage_by_obs.length === 0 && <Tag>归属覆盖率无数据</Tag>}
                 {domainsLive?.source_note && <span className="muted">{domainsLive.source_note}</span>}
               </div>
               <div style={{ minWidth: 0 }}>
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  双重覆盖状态（实时窗口）
+                  各观测点的流量与归属覆盖率
                 </h3>
-                {(domainsLive?.coverage_by_obs.length ?? 0) === 0 ? (
-                  <span className="muted">当前筛选范围内无已观测流量（分母为 0，归属覆盖率：无数据）。</span>
+                {!domainsLive ? (
+                  !domainsErr && <span className="muted">正在读取域名流量…</span>
+                ) : domainsLive.coverage_by_obs.length === 0 ? (
+                  <span className="muted">当前筛选范围内暂无观测流量，无法计算归属覆盖率。</span>
                 ) : (
                   <DataTable<DomainObsCoverageDto>
                     rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}`}
@@ -2155,15 +2119,15 @@ export function NodeDetailPage({
               </div>
               <div style={{ minWidth: 0 }}>
                 <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  实时域名估算排行
+                  域名流量排行（估算）
                 </h3>
-                <DataTable<DomainLiveRankDto>
+                <DataTable<DomainRow>
                   rowKey={(r) =>
                     `${r.scope}-${r.observation_point}-${r.direction}-${r.source}-${r.domain}-${r.evidence}-${r.metering_coverage}`
                   }
                   size="small"
                   pagination={false}
-                  columns={domainLiveColumns}
+                  columns={domainColumns}
                   dataSource={domainsLive?.domains ?? []}
                   scroll={{ x: 980 }}
                 />

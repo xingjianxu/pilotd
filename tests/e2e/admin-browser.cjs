@@ -111,6 +111,15 @@ async function testConfig(page, origin, secondId, csrf, suffix) {
   await page.goBack();
   assert.equal(await sys.inputValue(), "45000");
   assert.equal(await sys.isDisabled(), true);
+  // An old history entry may refer to a node the Hub no longer knows.
+  await page.evaluate(() => {
+    history.pushState(null, "", "/nodes/missing-node/metrics");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await main.getByRole("heading", { level: 1, name: "多节点对比总览" }).waitFor();
+  await page.goBack();
+  assert.equal(await sys.inputValue(), "45000");
+  assert.equal(await sys.isDisabled(), true);
   assert.equal(await button("下发采集配置").isDisabled(), true);
   resume();
   assert.equal((await saved).status(), 200);

@@ -422,11 +422,11 @@ export default function App() {
     navigate({ page: "overview" }, true);
   };
 
-  if (checkingAuth || (session && pendingNode && wsState !== "reconnecting")) {
+  if (checkingAuth) {
     return (
       <MtoneProvider theme={theme}>
         <div className="login-shell">
-          <span className="muted">{checkingAuth ? "正在检查会话..." : "正在加载节点..."}</span>
+          <span className="muted">正在检查会话…</span>
         </div>
       </MtoneProvider>
     );
@@ -475,7 +475,9 @@ export default function App() {
       >
         {/* Keep drafts and the in-flight write together until the user signs out. */}
         <ConfigSecurityPage csrfToken={session.csrf_token} active={activeTab === "config"} />
-        {activeTab === "overview" ? (
+        {pendingNode && wsState !== "reconnecting" ? (
+          <span className="muted" role="status">正在加载节点…</span>
+        ) : activeTab === "overview" ? (
           <OverviewPage
             onOpenTokens={() => navigate({ page: "tokens" })}
             onTrendNode={setTrendNode}

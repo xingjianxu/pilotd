@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ProcessDetail } from "./ProcessDetail";
-import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, DataTable, Drawer, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
 import type uPlot from "uplot";
 import { ApiError } from "../api/client";
 import { processErrorLabel, processQuery, type ProcessRow, type ProcessSnapshot, type ProcessTarget } from "../api/process";
+import { CompactDetails, CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import { formatBytes, formatDurationSecs } from "../stores/overviewStore";
 import { ProcessActions } from "./ProcessActions";
@@ -201,9 +202,10 @@ function ProcessTrend({
 
 function ProcessDetails({
   selection, shown, snapshot, theme, changeFollow, close, locate, actions, onDiagnostics, onService, paused,
-  nodeId, csrfToken, available, intervalMs, manualRefresh, showFamily, selectParent,
+  nodeId, csrfToken, available, intervalMs, manualRefresh, showFamily, selectParent, compact,
 }: {
   selection: Selection;
+  compact: boolean;
   shown: boolean;
   snapshot: ProcessSnapshot;
   theme: string;
@@ -244,13 +246,13 @@ function ProcessDetails({
   ];
 
   return (
-    <aside className="process-details" aria-label="进程详情" id="process-details">
+    <aside className={compact ? "process-details process-details-in-drawer" : "process-details"} aria-label="进程详情" id="process-details">
       <div className="process-details-heading">
         <div>
           <h3>{row.name}</h3>
           <p className="muted tabular">PID {row.pid} · {PROCESS_STATES[row.state] ?? row.state}{row.is_agent ? " · Agent" : ""}</p>
         </div>
-        <Button size="small" onClick={close}>关闭详情</Button>
+        {!compact && <Button size="small" onClick={close}>关闭详情</Button>}
       </div>
       {!present && <Alert tone="info" title={`${missing} 最后可见于 ${timestamp(seenAt)}。`} />}
       {present && !shown && <p className="muted">当前筛选或折叠范围未显示该进程。</p>}
@@ -300,9 +302,10 @@ function ProcessDetails({
 
 function ProcessTable({
   items, tableColumns, tree, filtering, collapsed, sort, memTotal, selectedKey, page, setPage,
-  setSort, select, toggleFold, emptyText,
+  setSort, select, toggleFold, emptyText, compact,
 }: {
   items: ProcessListItem[];
+  compact: boolean;
   tableColumns: ColumnId[];
   tree: boolean;
   filtering: boolean;
@@ -317,6 +320,58 @@ function ProcessTable({
   toggleFold: (key: string) => void;
   emptyText: string;
 }) {
+  function identity(item: ProcessListItem) {
+    const label = `${item.row.name}（PID ${item.row.pid}）`;
+    const folded = collapsed.has(item.key) && !filtering;
+    return (
+      <span className="process-name" style={{ paddingInlineStart: Math.min(item.depth, 8) * 10 }}>
+        {tree && (item.hasChildren ? (
+          <button
+            type="button"
+            className="process-table-button process-fold"
+            disabled={filtering}
+            aria-expanded={!folded}
+            aria-label={`${folded ? "展开" : "收起"} ${label}`}
+            onClick={() => toggleFold(item.key)}
+          >
+            <span aria-hidden="true">{folded ? "▸" : "▾"}</span>
+          </button>
+        ) : <span className="process-fold" aria-hidden="true">{item.depth ? "└" : ""}</span>)}
+        <button
+          type="button"
+          className="process-table-button process-name-select"
+          data-process-key={item.key}
+          aria-pressed={selectedKey === item.key}
+          title={item.orphan ? `${label} · 父进程不可见` : label}
+          onClick={() => select(item)}
+        >
+          {item.row.name}
+        </button>
+        {item.orphan && <span className="muted" title="父进程不可见" aria-label="父进程不可见">↳</span>}
+      </span>
+    );
+  }
+
+  if (compact) {
+    const hiddenColumns = tableColumns.filter((key) => !["name", "pid", "cpu_pct", "rss_bytes", "state"].includes(key));
+    return (
+      <CompactList rows={items} rowKey={(row) => row.key} page={page} onPageChange={setPage}
+        pageSize={PAGE_SIZE} emptyText={emptyText}
+        render={(item) => (
+          <CompactRow label={identity(item)} badge={<Tag>{PROCESS_STATES[item.row.state] ?? item.row.state}</Tag>}
+            details={hiddenColumns.length > 0
+              ? <CompactDetails fields={hiddenColumns.map((key) => [COLUMNS[key].label, displayCell(item.row, key, memTotal)])} />
+              : undefined}>
+            <div className="process-row-readings tabular">
+              <span>PID {item.row.pid}</span>
+              <span>CPU {displayCell(item.row, "cpu_pct", memTotal)}</span>
+              <span>RSS {displayCell(item.row, "rss_bytes", memTotal)}</span>
+            </div>
+          </CompactRow>
+        )} />
+    );
+  }
+
   const columns: DataTableColumn<ProcessListItem>[] = tableColumns.map((key) => {
     const column = COLUMNS[key];
     return {
@@ -335,35 +390,7 @@ function ProcessTable({
             {displayCell(item.row, key, memTotal)}
           </span>;
         }
-        const label = `${item.row.name}（PID ${item.row.pid}）`;
-        const folded = collapsed.has(item.key) && !filtering;
-        return (
-          <span className="process-name" style={{ paddingInlineStart: Math.min(item.depth, 8) * 10 }}>
-            {tree && (item.hasChildren ? (
-              <button
-                type="button"
-                className="process-table-button process-fold"
-                disabled={filtering}
-                aria-expanded={!folded}
-                aria-label={`${folded ? "展开" : "收起"} ${label}`}
-                onClick={() => toggleFold(item.key)}
-              >
-                <span aria-hidden="true">{folded ? "▸" : "▾"}</span>
-              </button>
-            ) : <span className="process-fold" aria-hidden="true">{item.depth ? "└" : ""}</span>)}
-            <button
-              type="button"
-              className="process-table-button process-name-select"
-              data-process-key={item.key}
-              aria-pressed={selectedKey === item.key}
-              title={item.orphan ? `${label} · 父进程不可见` : label}
-              onClick={() => select(item)}
-            >
-              {item.row.name}
-            </button>
-            {item.orphan && <span className="muted" title="父进程不可见" aria-label="父进程不可见">↳</span>}
-          </span>
-        );
+        return identity(item);
       },
     };
   });
@@ -397,7 +424,8 @@ export function ProcessManagement({
 }: Props) {
   const searchRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
-  const detailsRef = useRef<HTMLDivElement>(null);
+  const compact = useCompactLayout();
+  const [detailOpen, setDetailOpen] = useState(false);
   const pendingFocus = useRef<string | null>(null);
   const lastFrame = useRef<ProcessSnapshot | null>(null);
   const [frame, setFrame] = useState<ListFrame | null>(null);
@@ -425,6 +453,7 @@ export function ProcessManagement({
     if (!available) {
       setFrame(null);
       setSelection(null);
+      setDetailOpen(false);
       setSubtree(null);
       setError(null);
       lastFrame.current = null;
@@ -554,7 +583,9 @@ export function ProcessManagement({
   }, [effectivePage, selectedKey]);
 
   function select(item: ProcessListItem, revealDetail = false) {
-    if (!snapshot || item.key === selectedKey) return;
+    if (!snapshot) return;
+    if (revealDetail) setDetailOpen(true);
+    if (item.key === selectedKey) return;
     const at = snapshot.sampled_at_ms;
     setSelection({
       target: { session: snapshot.session, pid: item.row.pid, start_ticks: item.row.start_ticks },
@@ -563,9 +594,21 @@ export function ProcessManagement({
       samples: [processSample(item.row, at)],
       following: false,
     });
-    if (revealDetail && window.matchMedia("(max-width: 920px)").matches) {
-      window.requestAnimationFrame(() => detailsRef.current?.scrollIntoView({ block: "nearest" }));
+  }
+
+  function closeDetail() {
+    setDetailOpen(false);
+    if (!compact) {
+      setSelection(null);
+      return;
     }
+    window.requestAnimationFrame(() => {
+      const row = selectedKey && sectionRef.current?.querySelector<HTMLButtonElement>(
+        `[data-process-key="${CSS.escape(selectedKey)}"]`,
+      );
+      if (row) row.focus({ preventScroll: true });
+      else searchRef.current?.querySelector("input")?.focus({ preventScroll: true });
+    });
   }
 
   function switchView(asTree: boolean) {
@@ -637,6 +680,7 @@ export function ProcessManagement({
       event.preventDefault();
       toggleFollow();
     } else if (key === "escape" && selected) {
+      setDetailOpen(false);
       setSelection(null);
     } else if ((key === "arrowup" || key === "arrowdown") && (target === sectionRef.current || target.dataset.processKey)) {
       const offset = key === "arrowup" ? -1 : 1;
@@ -661,95 +705,155 @@ export function ProcessManagement({
   if (!connected) return <Alert tone="info" title="监控连接暂不可用。正在等待重新连接。" />;
   if (pageHidden) return null;
 
+  const details = selected && snapshot && (!compact || detailOpen) ? (
+    <ProcessDetails
+      compact={compact}
+      selection={selected} shown={selectedIndex >= 0} snapshot={snapshot} theme={theme}
+      changeFollow={toggleFollow} locate={locateSelected} close={closeDetail}
+      onDiagnostics={onDiagnostics} onService={onService} paused={paused} nodeId={nodeId} csrfToken={csrfToken}
+      available={available} intervalMs={interval === "manual" ? 0 : Number(interval)}
+      manualRefresh={refetch}
+      showFamily={() => {
+        switchView(true);
+        setSubtree(selected.target);
+        resetFilters();
+        setCollapsed(new Set());
+        setPage(1);
+      }}
+      selectParent={parent ? () => {
+        setSubtree(null);
+        resetFilters();
+        setCollapsed(new Set());
+        setSelection({ target: { session: snapshot.session, pid: parent.pid, start_ticks: parent.start_ticks },
+          row: parent, seenAt: snapshot.sampled_at_ms, samples: [processSample(parent, snapshot.sampled_at_ms)], following: true });
+      } : undefined}
+      actions={(
+        <ProcessActions
+          nodeId={nodeId}
+          present={!!selectedCurrent}
+          row={selected.row}
+          session={selected.target.session}
+          active={available && !paused && !error}
+          csrfToken={csrfToken}
+        />
+      )}
+    />
+  ) : null;
+
   return (
     <section className="process-management" aria-label="节点进程管理" tabIndex={0} onKeyDown={handleKeys} ref={sectionRef}>
-      {snapshot && (
-        <div className="summary-kv-grid process-summary tabular">
-          <div className="summary-kv"><span className="muted">{`整机 CPU · ${snapshot.cpu_count ?? "—"} 核`}</span><strong>{cpuLabel}</strong></div>
-          <div className="summary-kv"><span className="muted">整机内存占用</span><strong>{memoryLabel}</strong></div>
-          <div className="summary-kv"><span className="muted">整机 Swap 已用</span><strong>{bytes(snapshot.swap_used_bytes)}</strong></div>
-          <div className="summary-kv"><span className="muted">负载 · 1 分钟</span><strong>{loadLabel}</strong></div>
-          <div className="summary-kv"><span className="muted">可见进程 / 线程</span><strong>{rows.length} / {summary.threads ?? "—"}</strong></div>
-          <div className="summary-kv"><span className="muted">运行 / 等待 / 僵尸</span><strong>{summary.states.R ?? 0} / {summary.states.D ?? 0} / {summary.states.Z ?? 0}</strong></div>
-        </div>
-      )}
       <div className="process-controls">
-        <div className="topbar-group">
-          <Button size="small" aria-pressed={!tree} onClick={() => switchView(false)}>列表</Button>
-          <Button size="small" aria-pressed={tree} onClick={() => switchView(true)}>进程树</Button>
-          {rootKey && <Button size="small" onClick={() => { setSubtree(null); setPage(1); }}>显示完整树</Button>}
-          <div className="process-search" ref={searchRef}>
-            <Input aria-label="搜索进程" placeholder="名称、用户、PID 或服务" value={searchValue}
-              onChange={(event) => { setSearchValue(event.target.value); setPage(1); }} />
-          </div>
-          <select className="detail-select" aria-label="筛选进程用户" value={userFilter}
-            onChange={(event) => { setUserFilter(event.target.value); setPage(1); }}>
-            <option value="">全部用户</option>
-            {summary.users.map((user) => <option key={user} value={user}>{user === "—" ? "未知用户" : user}</option>)}
-          </select>
-          <select className="detail-select" aria-label="筛选进程状态" value={stateFilter}
-            onChange={(event) => { setStateFilter(event.target.value); setPage(1); }}>
-            <option value="">全部状态</option>
-            {Object.entries(PROCESS_STATES).map(([state, label]) => <option key={state} value={state}>{`${state} · ${label}`}</option>)}
-          </select>
-          <details className="process-column-picker">
-            <summary className="detail-select">列设置</summary>
-            <div className="process-column-menu" aria-label="可选进程列">
-              <label className="process-kernel-option">
-                <input type="checkbox" checked={showKernel} onChange={(event) => {
-                  setShowKernel(event.target.checked);
-                  setPage(1);
-                }} />
-                显示内核线程
-              </label>
-              {OPTIONAL.map((key) => (
-                <label key={key}>
-                  <input type="checkbox" checked={optionalColumns.has(key)} onChange={(event) => {
-                    const checked = event.target.checked;
-                    setOptionalColumns((previous) => {
-                      const current = new Set(previous);
-                      if (checked) current.add(key);
-                      else current.delete(key);
-                      return current;
-                    });
-                    if (!checked && sort.key === key) chooseSort("cpu_pct", false);
-                  }} />
-                  {COLUMNS[key].label}
-                </label>
-              ))}
-            </div>
-          </details>
+        <div ref={searchRef} className="process-search">
+          <Input aria-label="搜索进程" placeholder="名称、用户、PID 或服务" value={searchValue}
+            onChange={(event) => { setSearchValue(event.target.value); setPage(1); }} />
         </div>
-        <div className="topbar-group">
-          <select className="detail-select" aria-label="进程刷新周期" value={interval} disabled={paused}
-            onChange={(event) => setIntervalValue(event.target.value)}>
-            {INTERVALS.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
-          </select>
+        <div className="topbar-group" role="group" aria-label="进程视图">
+          <Button size="small" tone={!tree ? "accent" : undefined}
+            aria-pressed={!tree} onClick={() => switchView(false)}>列表</Button>
+          <Button size="small" tone={tree ? "accent" : undefined}
+            aria-pressed={tree} onClick={() => switchView(true)}>进程树</Button>
+          {rootKey && <Button size="small" onClick={() => { setSubtree(null); setPage(1); }}>显示完整树</Button>}
+        </div>
+        <div className="topbar-group" role="group" aria-label="刷新进程列表">
           <Button size="small" disabled={paused || loading} onClick={() => setRefetch((previous) => previous + 1)}>刷新进程</Button>
           <Button size="small" disabled={!snapshot && !paused && !loading} aria-pressed={paused} onClick={togglePause}>
             {paused ? "恢复刷新" : "暂停刷新"}
           </Button>
         </div>
       </div>
+      <div className="process-subcontrols">
+        <details className="process-options">
+          <summary className="detail-select">
+            更多筛选{userFilter || stateFilter ? " · 已筛选" : ""}
+          </summary>
+          <div className="topbar-group process-options-body">
+            <select className="detail-select" aria-label="筛选进程用户" value={userFilter}
+              onChange={(event) => { setUserFilter(event.target.value); setPage(1); }}>
+              <option value="">全部用户</option>
+              {summary.users.map((user) => <option key={user} value={user}>{user === "—" ? "未知用户" : user}</option>)}
+            </select>
+            <select className="detail-select" aria-label="筛选进程状态" value={stateFilter}
+              onChange={(event) => { setStateFilter(event.target.value); setPage(1); }}>
+              <option value="">全部状态</option>
+              {Object.entries(PROCESS_STATES).map(([state, label]) => <option key={state} value={state}>{`${state} · ${label}`}</option>)}
+            </select>
+            <details className="process-column-picker">
+              <summary className="detail-select">列设置</summary>
+              <div className="process-column-menu" aria-label="可选进程列">
+                <label className="process-kernel-option">
+                  <input type="checkbox" checked={showKernel} onChange={(event) => {
+                    setShowKernel(event.target.checked);
+                    setPage(1);
+                  }} />
+                  显示内核线程
+                </label>
+                {OPTIONAL.map((key) => (
+                  <label key={key}>
+                    <input type="checkbox" checked={optionalColumns.has(key)} onChange={(event) => {
+                      const checked = event.target.checked;
+                      setOptionalColumns((previous) => {
+                        const current = new Set(previous);
+                        if (checked) current.add(key);
+                        else current.delete(key);
+                        return current;
+                      });
+                      if (!checked && sort.key === key) chooseSort("cpu_pct", false);
+                    }} />
+                    {COLUMNS[key].label}
+                  </label>
+                ))}
+              </div>
+            </details>
+            <select className="detail-select" aria-label="进程刷新周期" value={interval} disabled={paused}
+              onChange={(event) => setIntervalValue(event.target.value)}>
+              {INTERVALS.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
+            </select>
+          </div>
+          {snapshot && (
+            <p className="muted tabular">
+              Swap 已用 {bytes(snapshot.swap_used_bytes)} · 1 分钟负载 {loadLabel} · 运行 / 等待 / 僵尸 {summary.states.R ?? 0} / {summary.states.D ?? 0} / {summary.states.Z ?? 0}
+            </p>
+          )}
+        </details>
+        {compact && (
+          <div className="form-row">
+            <select className="detail-select" aria-label="进程排序字段" value={sort.key}
+              onChange={(event) => chooseSort(event.target.value as ColumnId)}>
+              {tableColumns.map((key) => <option value={key} key={key}>{COLUMNS[key].label}</option>)}
+            </select>
+            <Button size="small" aria-label="反转进程排序" onClick={() => chooseSort(sort.key)}>
+              {sort.ascending ? "升序 ↑" : "降序 ↓"}
+            </Button>
+          </div>
+        )}
+      </div>
+      {snapshot && (
+        <div className="process-meta process-overview tabular">
+          <span><span className="muted">整机 CPU</span> <strong>{cpuLabel}</strong></span>
+          <span><span className="muted">整机内存</span> <strong>{memoryLabel}</strong></span>
+          <span><span className="muted">进程 / 线程</span> <strong>{rows.length} / {summary.threads ?? "—"}</strong></span>
+        </div>
+      )}
       {error && <Alert tone="warning" title={error.label} />}
       {snapshot?.incomplete && <Alert tone="warning" title="扫描覆盖不完整。进程数量和排序只覆盖本次可见范围。" />}
       {snapshot?.truncated && <Alert tone="warning" title="返回的进程列表已截断。搜索和排序只覆盖已返回项。" />}
       {io && snapshot?.io_available === false && <Alert tone="info" title="Agent 本机未授权全表 I/O 采集。" />}
       {snapshot && (
         <div className="process-meta muted tabular">
-          <span>{paused ? "已冻结" : "采集于"} {timestamp(snapshot.sampled_at_ms)}</span>
+          <span>{paused ? "已冻结" : "实时快照"} {timestamp(snapshot.sampled_at_ms)}</span>
           {io && snapshot.io_available && <span>读写速率可用 {rows.filter((r) => r.read_bps != null && r.write_bps != null).length} / {rows.length}</span>}
           <span>{`匹配 ${rootKey ? items.filter((r) => !r.context).length : matched.size} / ${rows.length} 条${tree && filtering ? " · 含可见父级" : ""}`}</span>
-          <span>{`扫描 ${snapshot.scanned} 项 · ${snapshot.scan_ms.toFixed(1)} ms`}</span>
-          {!paused && interval !== "manual" && frame && (
+          {!compact && <span>{`扫描 ${snapshot.scanned} 项 · ${snapshot.scan_ms.toFixed(1)} ms`}</span>}
+          {!compact && !paused && interval !== "manual" && frame && (
             <span>{`刷新 ${(frame.nextIntervalMs / 1000).toFixed(1)} 秒${frame.elapsedMs ? ` · 实际采样间隔 ${(frame.elapsedMs / 1000).toFixed(1)} 秒` : ""}`}</span>
           )}
-          <span>CPU 按单核计 · 进程数据仅驻内存</span>
+          {!compact && <span>CPU 按单核计 · 进程数据仅驻内存</span>}
         </div>
       )}
-      <div className={selected ? "process-workspace process-workspace-selected" : "process-workspace"}>
+      <div className={selected && !compact ? "process-workspace process-workspace-selected" : "process-workspace"}>
         <div className="process-table">
           <ProcessTable
+            compact={compact}
             items={items}
             tableColumns={tableColumns}
             tree={tree}
@@ -767,43 +871,16 @@ export function ProcessManagement({
               error ? "进程快照不可用" : filtering ? "没有符合条件的进程" : "暂无可见进程"}
           />
         </div>
-        {selected && snapshot && (
-          <div ref={detailsRef} className="process-details-wrap">
-            <ProcessDetails
-              selection={selected} shown={selectedIndex >= 0} snapshot={snapshot} theme={theme}
-              changeFollow={toggleFollow} locate={locateSelected} close={() => setSelection(null)}
-              onDiagnostics={onDiagnostics} onService={onService} paused={paused} nodeId={nodeId} csrfToken={csrfToken}
-              available={available} intervalMs={interval === "manual" ? 0 : Number(interval)}
-              manualRefresh={refetch}
-              showFamily={() => {
-                switchView(true);
-                setSubtree(selected.target);
-                resetFilters();
-                setCollapsed(new Set());
-                setPage(1);
-              }}
-              selectParent={parent ? () => {
-                setSubtree(null);
-                resetFilters();
-                setCollapsed(new Set());
-                setSelection({ target: { session: snapshot.session, pid: parent.pid, start_ticks: parent.start_ticks },
-                  row: parent, seenAt: snapshot.sampled_at_ms, samples: [processSample(parent, snapshot.sampled_at_ms)], following: true });
-              } : undefined}
-              actions={(
-                <ProcessActions
-                  nodeId={nodeId}
-                  present={!!selectedCurrent}
-                  row={selected.row}
-                  session={selected.target.session}
-                  active={available && !paused && !error}
-                  csrfToken={csrfToken}
-                />
-              )}
-            />
-          </div>
-        )}
+        {details && (compact ? (
+          <Drawer open onOpenChange={(open) => { if (!open) closeDetail(); }} title="进程详情"
+            placement="right" size="lg" closeButton={{ label: "关闭详情" }}>
+            {details}
+          </Drawer>
+        ) : (
+          <div className="process-details-wrap">{details}</div>
+        ))}
       </div>
-      <span className="muted">/ 搜索 · P 按 CPU 排序 · M 按内存排序 · F 跟随 · 空格暂停或恢复</span>
+      <span className="muted process-keyboard-help">/ 搜索 · P 按 CPU 排序 · M 按内存排序 · F 跟随 · 空格暂停或恢复</span>
     </section>
   );
 }

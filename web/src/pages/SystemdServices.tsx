@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button, DataTable, Dialog, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
 import { ApiError, fetchSystemdServices, sendSystemdAction, systemdErrorLabel } from "../api/client";
 import type { FollowJournal, WsConnectionState } from "../api/ws";
+import { CompactDetails, CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
 import { SystemdJournal } from "../components/SystemdJournal";
 import type { SystemdActionRequestDto, SystemdServiceDto } from "../generated";
 
 const REFRESH_MS = 10_000;
+const PAGE_SIZE = 40;
 const RUN_STATES: Record<string, string> = {
   active: "已启动",
   reloading: "重载中",
@@ -38,9 +40,19 @@ function canRunAction(service: SystemdServiceDto, action: SystemdActionRequestDt
   return ["active", "activating", "reloading", "refreshing"].includes(service.active_state);
 }
 
+function serviceStatus(service: SystemdServiceDto) {
+  const state = service.active_state;
+  return (
+    <Tag tone={state === "active" ? "success" : state === "failed" ? "error" : undefined}>
+      {RUN_STATES[state] ?? (state || "未知")}
+    </Tag>
+  );
+}
+
 export function SystemdServices({
   nodeId, online, csrfToken, pageHidden, wsState, followJournal, initialTarget,
 }: Props) {
+  const compact = useCompactLayout();
   const [services, setServices] = useState<SystemdServiceDto[]>([]);
   const [hasList, setHasList] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -141,6 +153,28 @@ export function SystemdServices({
   );
   const states = [...new Set([stateFilter, ...services.map((service) => service.active_state)])]
     .filter(Boolean).sort();
+  const emptyText = !hasList && loading ? "正在查询系统服务…" :
+    nameFilter || stateFilter ? "没有符合筛选条件的服务" : "没有系统服务";
+
+  function actionButtons(service: SystemdServiceDto) {
+    return (["start", "stop"] as const).map((action) => (
+      <Button key={action} size="small" aria-label={`${ACTION_TEXT[action]} ${service.name}`}
+        disabled={!available || running || !canRunAction(service, action)}
+        onClick={() => setPending({ unit: service.name, action })}>
+        {ACTION_TEXT[action]}
+      </Button>
+    ));
+  }
+
+  function logButton(service: SystemdServiceDto) {
+    return (
+      <Button size="small" aria-label={`查看日志 ${service.name}`} disabled={!available || !service.can_log}
+        onClick={() => setJournalUnit(service.name)}>
+        查看日志
+      </Button>
+    );
+  }
+
   const columns: DataTableColumn<SystemdServiceDto>[] = [
     {
       title: "服务名称",
@@ -157,13 +191,9 @@ export function SystemdServices({
       title: "运行状态",
       dataIndex: "active_state",
       width: 140,
-      render: (state: string, service) => (
+      render: (_state, service) => (
         <div className="cell-stack">
-          <span>
-            <Tag tone={state === "active" ? "success" : state === "failed" ? "error" : undefined}>
-              {RUN_STATES[state] ?? (state || "未知")}
-            </Tag>
-          </span>
+          <span>{serviceStatus(service)}</span>
           {service.sub_state && <span className="muted systemd-wrap">{service.sub_state}</span>}
         </div>
       ),
@@ -176,25 +206,8 @@ export function SystemdServices({
       render: (_value, service) => (
         <div className="cell-stack">
           <div className="form-row">
-            {(["start", "stop"] as const).map((action) => (
-              <Button
-                key={action}
-                size="small"
-                aria-label={`${ACTION_TEXT[action]} ${service.name}`}
-                disabled={!available || running || !canRunAction(service, action)}
-                onClick={() => setPending({ unit: service.name, action })}
-              >
-                {ACTION_TEXT[action]}
-              </Button>
-            ))}
-            <Button
-              size="small"
-              aria-label={`查看日志 ${service.name}`}
-              disabled={!available || !service.can_log}
-              onClick={() => setJournalUnit(service.name)}
-            >
-              查看日志
-            </Button>
+            {actionButtons(service)}
+            {logButton(service)}
           </div>
           {(!service.can_control || !service.can_log) && (
             <span className="muted">
@@ -211,9 +224,10 @@ export function SystemdServices({
 
   return (
     <section className="systemd-stack" aria-label="节点系统服务">
-      <div className="topbar">
+      <div className="topbar ops-lookup">
         <div className="topbar-group">
           <Input
+            className="ops-search"
             aria-label="搜索服务名称"
             placeholder="搜索服务名称"
             value={nameFilter}
@@ -253,17 +267,39 @@ export function SystemdServices({
       {online && listError && <Alert tone="warning" title={listError} />}
       {notice && <Alert tone={notice.tone} title={notice.text} />}
       {(hasList || loading) && (
-        <DataTable<SystemdServiceDto>
+        compact ? (
+          <CompactList rows={visible} rowKey={(service) => service.name} page={tablePage} onPageChange={setTablePage}
+            pageSize={PAGE_SIZE} emptyText={emptyText}
+            render={(service) => (
+              <CompactRow label={<code>{service.name}</code>} badge={serviceStatus(service)}
+                details={
+                  <CompactDetails fields={[
+                    ["描述", service.description],
+                    ["运行子状态", service.sub_state],
+                    ["开机启动", service.unit_file_state],
+                  ]}>
+                    {service.can_control
+                      ? <div className="form-row">{actionButtons(service)}</div>
+                      : <p className="muted">启停未授权</p>}
+                  </CompactDetails>
+                }>
+                <div className="form-row">
+                  {logButton(service)}
+                  {!service.can_log && <span className="muted">日志未授权</span>}
+                </div>
+              </CompactRow>
+            )} />
+        ) : <DataTable<SystemdServiceDto>
           rowKey="name"
           size="small"
           columns={columns}
           dataSource={visible}
           loading={loading && !hasList}
-          locale={{ emptyText: nameFilter || stateFilter ? "没有符合筛选条件的服务" : "没有系统服务" }}
+          locale={{ emptyText }}
           pagination={{
             current: tablePage,
             onPageChange: setTablePage,
-            pageSize: 40,
+            pageSize: PAGE_SIZE,
             hideOnSinglePage: true,
             showSizeChanger: false,
             size: "sm",

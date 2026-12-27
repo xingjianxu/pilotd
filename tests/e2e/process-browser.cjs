@@ -54,6 +54,7 @@ async function run() {
     const parent = findButton(parentName);
     const worker = findButton(workerName);
     const search = panel.getByLabel("搜索进程");
+    await panel.getByText("更多筛选", { exact: true }).click();
     await panel.getByLabel("进程刷新周期").selectOption("1000");
 
     await search.fill("pd-");
@@ -102,14 +103,25 @@ async function run() {
     await noListRequests(1250);
     await expectResponse(() => hidden(false));
 
+    // A historical chart does not switch process management into history.
+    await click("节点概览");
     await click("历史查询");
-    await page.getByText("未保存进程历史", { exact: false }).first().waitFor();
+    await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "history");
     await noListRequests(1250);
-    await expectResponse(() => click("实时监控"));
+    await expectResponse(() => click("进程管理"));
+    await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "detail");
+    assert.equal(await page.getByRole("button", { name: "历史查询", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "实时监控", exact: true }).count(), 0);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await search.fill(parentName);
+    await parent.click();
+    const drawer = page.getByRole("dialog", { name: "进程详情", exact: true });
+    await drawer.getByText(parentName, { exact: true }).waitFor();
+    await drawer.getByRole("button", { name: "关闭详情", exact: true }).click();
+    await drawer.waitFor({ state: "hidden" });
     await parent.waitFor();
+    assert.equal(await search.inputValue(), parentName);
     await page.setViewportSize({ width: 1440, height: 960 });
     await search.fill("");
     await worker.waitFor();

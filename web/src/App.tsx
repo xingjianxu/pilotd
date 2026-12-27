@@ -9,9 +9,10 @@ import type {
   SessionResponseDto,
   WsServerMessage,
 } from "./generated";
+import { useTheme } from "./useTheme";
 import { ConsoleLayout } from "./components/ConsoleLayout";
 import { readRoute, routePath, type DetailSubTab, type Route } from "./navigation";
-import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
+import { ConfigSecurityPage, useConfigDrafts } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
 import { NodeDetailPage } from "./pages/NodeDetailPage";
@@ -39,12 +40,17 @@ declare global {
   }
 }
 
+function hasTimeRange(section: DetailSubTab) {
+  return section === "metrics" || monitors.some((monitor) => monitor.id === section);
+}
+
 export default function App() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const { theme, toggleTheme } = useTheme();
+  const configDrafts = useConfigDrafts();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [session, setSession] = useState<SessionResponseDto | null>(null);
   const [route, setRoute] = useState(readRoute);
-  const [detailHistoryMode, setDetailHistoryMode] = useState(false);
+  const [rangeHistory, setRangeHistory] = useState(false);
   const [detailCpuMode, setDetailCpuMode] = useState<"total" | "cores">("total");
   const [memoryLive, setMemoryLive] = useState(false);
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
@@ -159,6 +165,9 @@ export default function App() {
   const detailNodeId = route.page === "detail" && !pendingNode ? route.nodeId : null;
   const detailSubTab = route.page === "detail" ? route.section : "metrics";
 
+  // Only the charts with a common time range share a history selection.
+  const detailHistoryMode = rangeHistory && hasTimeRange(detailSubTab);
+
   const nodeOptions = useMemo(() => Array.from(knownNodes, ([id, online]) => ({
     id, online, cached: activeTab === "detail" && id !== detailNodeId,
   })).sort((a, b) => a.id.localeCompare(b.id)), [knownNodes, activeTab, detailNodeId]);
@@ -187,18 +196,10 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
-      if ((detailSubTab === "memory" && memoryLive)
-        || (!detailHistoryMode && monitors.some((m) => m.id === detailSubTab))) {
-        return {
-          type: "subscribe",
-          node_ids: [detailNodeId],
-          modules: ["sys"],
-          requests: [{ node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: false }],
-          view: "detail",
-        };
-      }
       const history = detailSubTab === "clients" ? clientsHistoryMode
-        : detailSubTab === "domains" ? domainsHistoryMode : detailHistoryMode;
+        : detailSubTab === "domains" ? domainsHistoryMode
+        : detailSubTab === "memory" ? !memoryLive
+        : detailHistoryMode;
       if (history) {
         return {
           type: "subscribe",
@@ -206,6 +207,15 @@ export default function App() {
           modules: [],
           requests: [],
           view: "history",
+        };
+      }
+      if (detailSubTab === "memory" || monitors.some((m) => m.id === detailSubTab)) {
+        return {
+          type: "subscribe",
+          node_ids: [detailNodeId],
+          modules: ["sys"],
+          requests: [{ node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: false }],
+          view: "detail",
         };
       }
       const baseCharts = detailSubTab === "metrics" || detailSubTab === "flows";
@@ -360,8 +370,8 @@ export default function App() {
       else window.history.pushState(null, "", path);
     }
     const changingNode = next.page !== "detail" || next.nodeId !== detailNodeId;
+    if (changingNode || !hasTimeRange(next.section)) setRangeHistory(false);
     if (changingNode) {
-      setDetailHistoryMode(false);
       setDetailCpuMode("total");
       setClientsHistoryMode(false);
       setDomainsHistoryMode(false);
@@ -405,6 +415,8 @@ export default function App() {
     }
     wsRef.current?.close();
     setSession(null);
+    const [, setDrafts] = configDrafts;
+    setDrafts(new Map());
     setOverview(initialOverviewState());
     setKnownNodes(new Map());
     setFlowsByNode({});
@@ -451,7 +463,7 @@ export default function App() {
         onNavigate={(page) => navigate({ page })}
         onSection={handleSectionChange}
         theme={theme}
-        onTheme={() => setTheme((t) => t === "light" ? "dark" : "light")}
+        onTheme={toggleTheme}
         onLogout={() => void handleLogout()}
         connection={
           <Tag data-testid="ws-state-tag" tone={wsState === "connected" ? "success" : "warning"}>{wsLabel}</Tag>
@@ -466,6 +478,7 @@ export default function App() {
       >
         {activeTab === "overview" ? (
           <OverviewPage
+            onOpenTokens={() => navigate({ page: "tokens" })}
             onTrendNode={setTrendNode}
             overview={overview}
             theme={theme}
@@ -495,7 +508,7 @@ export default function App() {
             subTab={detailSubTab}
             memoryLive={memoryLive}
             onMemoryLiveChange={setMemoryLive}
-            onHistoryModeChange={setDetailHistoryMode}
+            onHistoryModeChange={setRangeHistory}
             onCpuModeChange={setDetailCpuMode}
             onClientsHistoryModeChange={setClientsHistoryMode}
             onDomainsHistoryModeChange={setDomainsHistoryMode}
@@ -503,7 +516,7 @@ export default function App() {
             onFlowPausedChange={setFlowPaused}
           />
         ) : activeTab === "config" ? (
-          <ConfigSecurityPage csrfToken={session.csrf_token} />
+          <ConfigSecurityPage csrfToken={session.csrf_token} draftState={configDrafts} />
         ) : (
           <TokensPage csrfToken={session.csrf_token} />
         )}

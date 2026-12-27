@@ -6,7 +6,9 @@ import { MemoryChart, type Range } from "../components/charts/MemoryChart";
 import {
   available, historyMemory, liveMemory, memoryIds, swap, swapTotal, total, used, type MemoryData,
 } from "../components/charts/memoryData";
-import { formatBytes } from "../stores/overviewStore";
+import { formatBytes } from "../bytes";
+import { formatChartTime } from "../components/charts/chartDisplay";
+import "./monitor.css";
 
 const periods = [
   ["过去 24 小时", 1], ["过去 7 天", 7], ["过去 30 天", 30], ["过去 365 天", 365],
@@ -111,49 +113,54 @@ export function MemoryPanel({ nodeId, online, theme, hidden, live, onLiveChange,
   const swapBytes = val(swap);
   const swapCapacity = val(swapTotal);
   const chartProps = { theme, disabled, toggle };
-  return <section aria-label="节点内存" className="memory-panel">
-    <div className="section-header">
-      <div className="topbar-group">
-        <h3 className="section-title">内存监控</h3>
+  return <section aria-label="节点内存" className="memory-panel monitor-stack">
+    <div className="monitor-toolbar memory-toolbar">
+      <div className="topbar-group monitor-switches" role="group" aria-label="内存显示模式">
         <Button size="small" aria-pressed={!live} onClick={() => {
           setCharts(windows());
           onLiveChange(false);
         }}>历史四图</Button>
         <Button size="small" aria-pressed={live} onClick={() => onLiveChange(true)}>实时内存</Button>
       </div>
-      <div className="topbar-group tabular">
-        {latest && <span className="muted">{live ? "采样" : "日图最近均值"} · {new Date(latest.time).toLocaleString("zh-CN", { hour12: false })}</span>}
-        {capacity != null && <span>物理内存 {formatBytes(capacity)}</span>}
-        {inUse != null && capacity != null && capacity > 0 &&
-          <span>已用 {formatBytes(inUse)} ({(100 * inUse / capacity).toFixed(1)}%)</span>}
-        {avail != null && <span>可用 {formatBytes(avail)}</span>}
-        {swapCapacity === 0 ? <span>未启用 Swap</span>
+      <div className="monitor-toolbar tabular">
+        {latest && <span className="muted">
+          {live ? "采样" : "日图末桶均值"} · {formatChartTime(latest.time / 1000)}
+        </span>}
+        {inUse != null && capacity != null && capacity > 0
+          ? <strong>已用 {formatBytes(inUse)} / {formatBytes(capacity)} ({(100 * inUse / capacity).toFixed(1)}%)</strong>
+          : capacity != null && <strong>物理内存 {formatBytes(capacity)}</strong>}
+        {avail != null && <span className="muted">可用 {formatBytes(avail)}</span>}
+        {swapCapacity === 0 ? <span className="muted">未启用 Swap</span>
           : swapCapacity != null && swapBytes != null &&
-            <span>Swap {formatBytes(swapBytes)} / {formatBytes(swapCapacity)}</span>}
+            <span className="muted">Swap {formatBytes(swapBytes)} / {formatBytes(swapCapacity)}</span>}
       </div>
     </div>
-    <p className="muted">虚线为物理内存总量，红色为额外使用的 Swap。应用及其他按剩余量估算。点击指标切换显隐，拖选图表放大。</p>
     {!online && <Alert tone="info" title="节点离线，显示已有采样" />}
     {live ? <>
       {failed && <Alert tone="error" title="实时内存刷新失败，正在重试" />}
-      {!liveData ? "正在加载实时内存…" : liveData.rows.length
-        ? <MemoryChart data={liveData} {...chartProps} />
-        : "暂无实时内存采样"}
+      {!liveData ? !failed && <p className="muted" role="status">正在加载实时内存…</p> : liveData.rows.some((row) => row.samples.size)
+        ? <Card><MemoryChart data={liveData} {...chartProps} /></Card>
+        : <p className="muted">暂无实时内存采样</p>}
     </> : <div className="charts-grid">
       {charts.map(({ data, range, error, original }, i) => (
         <Card key={i}>
           <div className="section-header">
             <h4 className="section-title">{periods[i][0]}{range !== original && " · 已放大"}</h4>
-            {range !== original && !data?.rows.length &&
+            {range !== original && !data?.rows.some((row) => row.samples.size) &&
               <Button size="small" onClick={() => updateRange(i, null)}>恢复范围</Button>}
           </div>
           {error ? <div className="topbar-group">
             <span role="alert">{error}</span>
             <Button size="small" onClick={() => updateRange(i, range)}>重试</Button>
-          </div> : !data ? "正在加载…" : !data.rows.length ? "此范围暂无内存数据" :
+          </div> : !data ? <p className="muted" role="status">正在加载…</p>
+            : !data.rows.some((row) => row.samples.size) ? <p className="muted">此范围暂无内存数据</p> :
             <MemoryChart data={data} zoomed={range !== original} onZoom={(r) => updateRange(i, r)} {...chartProps} />}
         </Card>
       ))}
     </div>}
+    <details className="monitor-fold">
+      <summary>了解内存分层与图表操作</summary>
+      <p className="muted">虚线为物理内存总量，红色为额外使用的 Swap。应用及其他按剩余量估算。点击指标切换显隐，拖选图表放大。</p>
+    </details>
   </section>;
 }

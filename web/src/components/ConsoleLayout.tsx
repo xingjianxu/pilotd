@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, Select } from "@bixlab/mtone";
-import { Activity, ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
+import { ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
 import { detailLocation, groups, managementPages, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
+import "./console-layout.css";
 
 const overviewTitle = "多节点总览";
 
@@ -51,7 +52,7 @@ export function ConsoleLayout({
   }, [current, nodeId]);
 
   const navigation = (
-    <nav aria-label="主导航">
+    <nav className="console-nav" aria-label="主导航">
       <NavGroup>
         <div className="node-switcher">
           <Select
@@ -59,7 +60,7 @@ export function ConsoleLayout({
             searchable="popup"
             searchPlaceholder="搜索节点 ID"
             trigger={
-              <Button className="node-switcher-button" title={scopeTitle}>
+              <Button className="node-switcher-button" variant="outline" title={scopeTitle}>
                 <ScopeIcon size={16} />
                 <span className="node-switcher-label">{scopeTitle}</span>
                 <ChevronDown className="node-switcher-arrow" size={14} />
@@ -101,26 +102,41 @@ export function ConsoleLayout({
       )}
     </nav>
   );
-  const logo = <span className="console-brand"><Activity size={20} />pilotd</span>;
+  const logo = (
+    <span className="console-brand">
+      <img src="/logo.svg" width={28} height={28} alt="" />
+      pilotd
+    </span>
+  );
   const themeLabel = theme === "light" ? "深色" : "浅色";
   return (
     <AdminLayout fullHeight hasSider={!mobile}>
       {!mobile && (
-        <AdminLayout.Sider logo={logo} collapsedLogo={<Activity size={20} aria-label="pilotd" />}
+        <AdminLayout.Sider logo={logo} collapsedLogo={<img src="/logo.svg" width={26} height={26} alt="pilotd" />}
           width={220} collapsible breakpoint={1200} storageKey="pilotd.sidebar">
           {navigation}
         </AdminLayout.Sider>
       )}
       <AdminLayout>
         <AdminLayout.Header
+          className="console-header"
           breadcrumb={mobile ? (
-            <Drawer placement="left" size="sm" title={logo} open={open} onOpenChange={setOpen}
-              // The nested Select popup inherits pointer-events from the drawer portal.
-              styles={{ root: { pointerEvents: open ? "auto" : undefined } }}
-              trigger={<Button iconOnly aria-label="打开导航"><Menu size={18} /></Button>}>
-              {navigation}
-              <div className="drawer-storage tabular">{storage}</div>
-            </Drawer>
+            <div className="console-mobile-nav">
+              <Drawer placement="left" size="sm" title={logo} open={open} onOpenChange={setOpen}
+                // The nested Select popup inherits pointer-events from the drawer portal.
+                styles={{ root: { pointerEvents: open ? "auto" : undefined } }}
+                trigger={<Button iconOnly aria-label="打开导航"><Menu size={18} /></Button>}>
+                {navigation}
+                {storage && <div className="drawer-storage tabular">{storage}</div>}
+              </Drawer>
+              <div className="console-mobile-location">
+                <img src="/logo.svg" width={22} height={22} alt="" />
+                <div>
+                  <span>pilotd</span>
+                  {nodeId && <span className="muted" title={nodeId}>{nodeId}</span>}
+                </div>
+              </div>
+            </div>
           ) : (
             <Breadcrumb items={detail ? [
               { label: overviewTitle, onClick: () => onNavigate("overview"), "aria-label": "返回总览" },
@@ -129,7 +145,12 @@ export function ConsoleLayout({
               { label: location.title },
             ] : [{ label: title }]} />
           )}
-          status={<div className="topbar-group tabular">{connection}{!mobile && storage}</div>}
+          status={(
+            <div className="console-header-status tabular">
+              {connection}
+              {!mobile && storage && <span className="console-header-storage">{storage}</span>}
+            </div>
+          )}
           extra={<>
             <Button size="small" iconOnly aria-label={themeLabel} title={themeLabel} onClick={onTheme}>
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}

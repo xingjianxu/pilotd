@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { formatBytes } from "../../bytes";
 import uPlot from "uplot";
+import { chartAxes, chartPadding } from "./chartAxes";
 
 export type ChartHandle = {
   setData: (data: uPlot.AlignedData) => void;
@@ -14,31 +14,26 @@ type Props = {
   themeKey: string;
   syncKey: string;
   initialData: uPlot.AlignedData;
+  seriesStyles?: readonly { dash?: number[] }[];
   onCursorReadout?: (ts: number | null, v1: number | null, v2: number | null, v3?: number | null) => void;
   onZoomRange?: (startMs: number, endMs: number) => void;
 };
 
-function readTokens(el: HTMLElement) {
-  const cs = getComputedStyle(el);
-  return {
-    fg: cs.getPropertyValue("--mt-fg-secondary").trim() || "#666",
-    border: cs.getPropertyValue("--mt-border").trim() || "#e5e5e5",
-    c1: cs.getPropertyValue("--mt-accent-blue").trim() || "#2563eb",
-    c2: cs.getPropertyValue("--mt-accent-teal").trim() || "#0d9488",
-    c3: cs.getPropertyValue("--mt-accent-orange").trim() || "#b45309",
-    font: cs.getPropertyValue("--mt-ui-font").trim() || "system-ui, sans-serif",
-  };
-}
+const defaultColors = ["#2563eb", "#0d9488", "#b45309"];
 
 export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
-  { title, labels, unit, height = 180, themeKey, syncKey, initialData, onCursorReadout, onZoomRange },
+  { title, labels, unit, height = 180, themeKey, syncKey, initialData, seriesStyles, onCursorReadout, onZoomRange },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
   const dataRef = useRef<uPlot.AlignedData>(initialData);
+  const cursorCbRef = useRef(onCursorReadout);
+  cursorCbRef.current = onCursorReadout;
   const zoomCbRef = useRef(onZoomRange);
   zoomCbRef.current = onZoomRange;
+  const zoomable = Boolean(onZoomRange);
+  const dashKey = seriesStyles?.map((style) => style.dash?.join(",") ?? "").join("|") ?? "";
 
   useImperativeHandle(ref, () => ({
     setData(data: uPlot.AlignedData) {
@@ -50,8 +45,11 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const tok = readTokens(host);
-    const width = Math.max(host.clientWidth, 260);
+    const styles = getComputedStyle(host);
+    const width = Math.max(host.clientWidth, 144);
+    const colors = ["blue", "teal", "orange"].map((color, i) =>
+      styles.getPropertyValue(`--mt-accent-${color}`).trim() || defaultColors[i]);
+    const dashes = dashKey.split("|").map((style) => style ? style.split(",").map(Number) : undefined);
     const sync = uPlot.sync(syncKey);
 
     const opts: uPlot.Options = {
@@ -61,45 +59,45 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
       legend: { show: false },
       cursor: {
         sync: { key: sync.key, setSeries: false },
-        drag: { x: Boolean(onZoomRange), y: false },
+        drag: { x: zoomable, y: false, setScale: false },
       },
-      axes: [
-        {
-          stroke: tok.fg,
-          font: `11px ${tok.font}`,
-          grid: { stroke: tok.border, width: 1 },
-          ticks: { stroke: tok.border, width: 1 },
+      padding: chartPadding,
+      axes: chartAxes(host, unit),
+      scales: { x: {
+        range: (plot, min, max) => {
+          const times = plot.data?.[0];
+          if (times && times.length > 1 && times[0] < times[times.length - 1]) return [min, max];
+          // uPlot passes an expanded time range to this callback even for
+          // a single point. Anchor to the actual sample instead.
+          const time = times?.[0] ?? Date.now() / 1000;
+          return [time - 10, time + 1];
         },
-        {
-          stroke: tok.fg,
-          font: `11px ${tok.font}`,
-          size: unit === "B" || unit === "B/s" ? 92 : 56,
-          grid: { stroke: tok.border, width: 1 },
-          ticks: { stroke: tok.border, width: 1 },
-          values: (_u, vals) =>
-            vals.map((v) => (v == null ? "" : unit === "B" || unit === "B/s" ? formatBytes(v, unit === "B/s") : `${v.toFixed(v >= 10 ? 0 : 1)}${unit}`)),
-        },
-      ],
+      } },
       series: [
         {},
-        { label: labels[0], stroke: tok.c1, width: 1.6, spanGaps: false },
-        { label: labels[1], stroke: tok.c2, width: 1.6, spanGaps: false },
-        ...(labels[2] ? [{ label: labels[2], stroke: tok.c3, width: 1.6, spanGaps: false }] : []),
+        ...(labels[2] ? labels : labels.slice(0, 2)).map((label, i) => ({
+          label,
+          stroke: colors[i],
+          dash: dashes[i],
+          width: 1.6,
+          spanGaps: false,
+        })),
       ],
       hooks: {
         setCursor: [
           (u) => {
-            if (!onCursorReadout) return;
-            const idx = u.cursor.idx;
-            if (idx == null) {
-              onCursorReadout(null, null, null);
+            const readout = cursorCbRef.current;
+            if (!readout) return;
+            const { idx, left } = u.cursor;
+            if (idx == null || left == null || left < 0) {
+              readout(null, null, null);
               return;
             }
             const t = u.data[0][idx];
-            const v1 = u.data[1][idx];
-            const v2 = u.data[2][idx];
+            const v1 = u.data[1]?.[idx];
+            const v2 = u.data[2]?.[idx];
             const v3 = u.data[3]?.[idx];
-            onCursorReadout(
+            readout(
               typeof t === "number" ? t : null,
               typeof v1 === "number" ? v1 : null,
               typeof v2 === "number" ? v2 : null,
@@ -138,7 +136,7 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
       plot.destroy();
       plotRef.current = null;
     };
-  }, [title, labels[0], labels[1], labels[2], unit, height, themeKey, syncKey]);
+  }, [title, labels[0], labels[1], labels[2], unit, height, themeKey, syncKey, zoomable, dashKey]);
 
   return <div ref={hostRef} className="chart-host" />;
 });

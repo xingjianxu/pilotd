@@ -1,9 +1,9 @@
 import path from 'node:path'
-import { defineConfig } from 'vitepress'
+import { defineConfig, type MarkdownRenderer } from 'vitepress'
 
 const REPO_BLOB_BASE = 'https://github.com/xingjianxu/pilotd/blob/master/'
 
-function rewriteRepoLinks(md: Parameters<NonNullable<Parameters<typeof defineConfig>[0]['markdown']>['config'] extends ((md: infer M) => void) | undefined ? (md: M) => void : never>[0]) {
+function rewriteRepoLinks(md: MarkdownRenderer) {
   md.core.ruler.after('inline', 'pilotd-rewrite-repo-links', (state) => {
     const rawRel = typeof state.env?.relativePath === 'string' ? state.env.relativePath : ''
     const relFile = rawRel.replace(/\\/g, '/').replace(/^\/+/, '')
@@ -44,6 +44,24 @@ function rewriteRepoLinks(md: Parameters<NonNullable<Parameters<typeof defineCon
   })
 }
 
+function enableResponsiveTables(md: MarkdownRenderer) {
+  const renderOpen = md.renderer.rules.table_open
+  const renderClose = md.renderer.rules.table_close
+
+  md.renderer.rules.table_open = (tokens, idx, options, env, self) => {
+    let columns = 0
+    for (let i = idx + 1; i < tokens.length && tokens[i].type !== 'thead_close'; i++) {
+      if (tokens[i].type === 'th_open') columns++
+    }
+    const html = renderOpen?.(tokens, idx, options, env, self) ?? self.renderToken(tokens, idx, options)
+    return (columns >= 4 ? '<DocTable wide>' : '<DocTable>') + html
+  }
+  md.renderer.rules.table_close = (tokens, idx, options, env, self) => {
+    const html = renderClose?.(tokens, idx, options, env, self) ?? self.renderToken(tokens, idx, options)
+    return html + '</DocTable>\n'
+  }
+}
+
 const archSidebar = [
   {
     text: '权威设计文档',
@@ -76,6 +94,7 @@ export default defineConfig({
   markdown: {
     config(md) {
       rewriteRepoLinks(md)
+      enableResponsiveTables(md)
     },
   },
   themeConfig: {
@@ -150,6 +169,8 @@ export default defineConfig({
           modal: {
             noResultsText: '未找到相关结果',
             resetButtonTitle: '清除查询',
+            backButtonTitle: '退出搜索',
+            displayDetails: '切换搜索结果摘要',
             footer: {
               selectText: '选择',
               navigateText: '切换',
@@ -175,6 +196,9 @@ export default defineConfig({
       text: '最后更新于',
     },
     darkModeSwitchLabel: '外观',
+    lightModeSwitchTitle: '切换为浅色主题',
+    darkModeSwitchTitle: '切换为深色主题',
+    skipToContentLabel: '跳转至正文',
     sidebarMenuLabel: '菜单',
     returnToTopLabel: '返回顶部',
     footer: {

@@ -1,0 +1,62 @@
+.terminal-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.terminal-session {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.terminal-session-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px 12px;
+}
+
+.terminal-session h3 {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.terminal-session p {
+  margin: 0;
+}
+
+.terminal-session-actions,
+.terminal-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.terminal-session-actions a {
+  align-self: center;
+}
+
+.terminal-login label {
+  display: grid;
+  gap: 4px;
+}
+
+.terminal-screen {
+  min-width: 0;
+  height: clamp(320px, 60vh, 960px);
+  padding: 12px;
+  background: #101720;
+  border-radius: 6px;
+}
+
+@media (max-width: 540px) {
+  .terminal-login,
+  .terminal-login label {
+    width: 100%;
+  }
+}

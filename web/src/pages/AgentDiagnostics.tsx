@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Card, DataTable, type DataTableColumn } from "@bixlab/mtone";
-import type uPlot from "uplot";
 import { processErrorLabel, processQuery } from "../api/process";
-import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
+import type uPlot from "uplot";
+import { ChartPanel } from "../components/charts/ChartPanel";
+import { formatChartTime } from "../components/charts/chartDisplay";
+import "./monitor.css";
 import { formatBytes, formatDurationSecs, formatModuleStateLabel } from "../stores/overviewStore";
 
 type MaybeNumber = number | null;
@@ -174,7 +176,7 @@ const ms = (value: MaybeNumber | undefined) => value == null ? "—" : `${value.
 const count = (value: MaybeNumber | undefined) => value == null ? "—" : value.toLocaleString("zh-CN");
 const perSec = (value: MaybeNumber) => value == null ? "—" : `${value.toFixed(1)}/s`;
 const duration = (value: MaybeNumber | undefined) => value == null ? "—" : formatDurationSecs(value / 1000);
-const dateTime = (value: MaybeNumber) => value == null ? "—" : new Date(value).toLocaleString("zh-CN", { hour12: false });
+const dateTime = (value: MaybeNumber) => value == null ? "—" : formatChartTime(value / 1000);
 
 function addSample(previous: View | null, sample: AgentSample, node: string): View {
   let points = previous?.node === node && previous.sample.session === sample.session
@@ -209,30 +211,14 @@ type ChartProps = {
   title: string;
   unit: string;
   labels: [string, string, string?];
-  values: [number[], MaybeNumber[], MaybeNumber[], MaybeNumber[]?];
-  theme: string;
+  values: uPlot.AlignedData;
+  theme: "light" | "dark";
 };
 
 function DiagnosticChart({ title, labels, unit, values, theme }: ChartProps) {
-  const chart = useRef<ChartHandle>(null);
-  const data = values as uPlot.AlignedData;
-  useEffect(() => chart.current?.setData(data), [data]);
-
-  return (
-    <Card>
-      <UPlotBridge
-        ref={chart}
-        title={title}
-        labels={labels}
-        unit={unit}
-        initialData={data}
-        height={152}
-        themeKey={theme}
-        syncKey="agent-diagnostics"
-      />
-      <div className="muted tabular">{labels.filter(Boolean).join(" / ")}</div>
-    </Card>
-  );
+  return <ChartPanel title={title} labels={labels} unit={unit} data={values} theme={theme}
+    height={152} syncKey="agent-diagnostics" waitingLabel="等待后续采样"
+    emptyLabel={values[0].length === 1 ? "等待后续采样" : "暂无读数"} />;
 }
 
 function Metrics({ items }: { items: Array<[string, ReactNode]> }) {
@@ -388,69 +374,79 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
   const x = points.map((p) => p.at / 1000);
 
   return (
-    <section className="systemd-stack" aria-label="Agent 诊断">
-      {!visible && <Alert tone="info" title="Agent 诊断仅在在线节点的实时视图中刷新。" />}
+    <section className="monitor-stack" aria-label="Agent 诊断">
+      {!visible && <Alert tone="info" title={hidden ? "页面不可见，已暂停读取诊断。" : "连接不可用，恢复连接后继续诊断。"} />}
       {visible && error && <Alert tone="warning" title={error} />}
       {visible && !sample && !error && <p className="muted" role="status">正在读取 Agent 诊断…</p>}
       {sample && resources && transport && (
         <>
-          <Card title="Agent 自身">
+          <div className="monitor-meta muted">
+            <span>采样 {dateTime(sample.sampled_at_ms)}</span>
+            <span>每 {duration(sample.interval_ms)} · 本次查看期间最多保留近 5 分钟</span>
+          </div>
+          <Card title="Agent 资源">
             <Metrics items={[
               ["PID / 版本", `${sample.pid} / ${sample.version} (${sample.git_sha.slice(0, 8)})`],
-              ["启动时间 / 运行时长", `${dateTime(sample.started_at_ms)} / ${duration(sample.uptime_ms)}`],
-              ["配置版本 / 实时监控订阅", `${count(sample.config_version)} / ${count(transport.active_leases)}`],
-              ["采样时间 / 间隔", `${dateTime(sample.sampled_at_ms)} / ${duration(sample.interval_ms)}`],
-              ["本次诊断耗时", ms(sample.sampling_ms)],
+              ["运行时长", duration(sample.uptime_ms)],
               ["CPU · 单核口径", pct(resources.cpu_pct)],
               ["RSS / 峰值 RSS", `${bytes(resources.rss_bytes)} / ${bytes(resources.peak_rss_bytes)}`],
-              ["线程 / FD 使用量", `${count(resources.threads)} / ${slow?.fd_count_partial ? "≥" : ""}${count(slow?.fd_count)}（上限 ${count(slow?.fd_soft_limit)}）`],
             ]} />
           </Card>
           <div className="charts-grid">
             <DiagnosticChart title="CPU · 单核口径" labels={["用户态", "内核态"]} unit="%" theme={theme} values={[x, points.map((p) => p.user), points.map((p) => p.system)]} />
             <DiagnosticChart title="内存" labels={["RSS", "匿名页", "Swap"]} unit="B" theme={theme} values={[x, points.map((p) => p.rss), points.map((p) => p.anon), points.map((p) => p.swap)]} />
           </div>
-          <Card title="进程资源">
-            <Metrics items={[
-              ["累计 CPU 时间", `${resources.cpu_seconds.toFixed(2)} s`],
-              ["虚拟内存 / 匿名页", `${bytes(resources.virt_bytes)} / ${bytes(resources.anon_bytes)}`],
-              ["文件页 / 共享页 / Swap", `${bytes(resources.file_bytes)} / ${bytes(resources.shmem_bytes)} / ${bytes(resources.swap_bytes)}`],
-              ["主 / 次缺页速率", `${perSec(resources.major_faults_per_sec)} / ${perSec(resources.minor_faults_per_sec)}`],
-              ["累计主 / 次缺页", `${count(resources.major_faults)} / ${count(resources.minor_faults)}`],
-              ["主动 / 被动上下文切换速率", `${perSec(resources.voluntary_switches_per_sec)} / ${perSec(resources.involuntary_switches_per_sec)}`],
-              ["累计主动 / 被动上下文切换", `${count(resources.voluntary_switches)} / ${count(resources.involuntary_switches)}`],
-              ["存储读 / 写速率", `${rate(resources.read_bps)} / ${rate(resources.write_bps)}`],
-              ["存储累计读 / 写", `${bytes(resources.io_totals.read_bytes)} / ${bytes(resources.io_totals.write_bytes)}`],
-              ["逻辑累计读 / 写", `${bytes(resources.io_totals.rchar)} / ${bytes(resources.io_totals.wchar)}`],
-            ]} />
-          </Card>
-          <Card title="配额 · Agent 所在 cgroup">
-            {cgroup ? <Metrics items={[
-              ["内存使用 / 上限", `${bytes(cgroup.memory_bytes)} / ${cgroup.memory_unlimited ? "无限制" : bytes(cgroup.memory_max_bytes)}`],
-              ["内存高水位 / OOM / OOM 终止事件", `${count(cgroup.memory_high_events)} / ${count(cgroup.memory_oom_events)} / ${count(cgroup.memory_oom_kills)}`],
-              ["CPU 配额", cgroup.cpu_unlimited ? "无限制" : cgroup.cpu_quota_cores == null ? "—" : `${cgroup.cpu_quota_cores.toFixed(2)} 核`],
-              ["CPU 累计限流次数 / 时长", `${count(cgroup.cpu_throttled_count)} / ${ms(cgroup.cpu_throttled_us == null ? null : cgroup.cpu_throttled_us / 1000)}`],
-            ]} /> : <p className="muted">无法读取或确认 Agent 所在的 cgroup v2。</p>}
-          </Card>
-          <Card title="传输与缓冲">
-            <Metrics items={[
-              ["当前连接 / 重连次数", `${transport.connected ? duration(transport.connected_age_ms) : "已断开"} / ${count(transport.reconnects)}`],
-              ["缓冲用量 / 容量", `${bytes(transport.buffered_bytes)} / ${bytes(transport.cap_bytes)}`],
-              ["缓冲批次 / 上限", `${count(transport.buffered_batches)} / ${count(transport.cap_batches)}`],
-              ["待发送 / 在途", `${count(transport.queued_batches)} / ${count(transport.in_flight_batches)}`],
-              ["最老批次年龄", duration(transport.oldest_batch_age_ms)],
-              ["确认序号 / 上次确认距今", `${transport.acked_seq} / ${duration(transport.ack_age_ms)}`],
-              ["ACK 确认延迟 / 补传确认延迟", `${ms(transport.ack_latency_ms)} / ${ms(transport.backfill_ack_latency_ms)}`],
-              ["总发送 / 补传速率", `${rate(transport.sent_bps)} / ${rate(transport.backfill_bps)}`],
-              ["淘汰批次 / 超限样本", `${count(transport.evicted_batches)} / ${count(transport.dropped_oversize_samples)}`],
-              ["Hub 确认回退次数", count(transport.hub_regression_events)],
-            ]} />
-          </Card>
-          <div className="charts-grid">
-            <DiagnosticChart title="缓冲用量" labels={["缓冲", ""]} unit="B" theme={theme} values={[x, points.map((p) => p.queued), points.map(() => null)]} />
-            <DiagnosticChart title="批次 ACK 确认延迟 · ms" labels={["普通", "补传"]} unit="" theme={theme} values={[x, points.map((p) => p.ack), points.map((p) => p.backfillAck)]} />
-          </div>
-          <Card title="采集器">
+          <details className="monitor-fold">
+            <summary>进程资源与 cgroup 配额</summary>
+            <div className="monitor-stack">
+              <Metrics items={[
+                ["启动时间", dateTime(sample.started_at_ms)],
+                ["配置版本 / 实时监控订阅", `${count(sample.config_version)} / ${count(transport.active_leases)}`],
+                ["本次诊断耗时", ms(sample.sampling_ms)],
+                ["线程 / FD 使用量", `${count(resources.threads)} / ${slow?.fd_count_partial ? "≥" : ""}${count(slow?.fd_count)}（上限 ${count(slow?.fd_soft_limit)}）`],
+                ["累计 CPU 时间", `${resources.cpu_seconds.toFixed(2)} s`],
+                ["虚拟内存 / 匿名页", `${bytes(resources.virt_bytes)} / ${bytes(resources.anon_bytes)}`],
+                ["文件页 / 共享页 / Swap", `${bytes(resources.file_bytes)} / ${bytes(resources.shmem_bytes)} / ${bytes(resources.swap_bytes)}`],
+                ["主 / 次缺页速率", `${perSec(resources.major_faults_per_sec)} / ${perSec(resources.minor_faults_per_sec)}`],
+                ["累计主 / 次缺页", `${count(resources.major_faults)} / ${count(resources.minor_faults)}`],
+                ["主动 / 被动上下文切换速率", `${perSec(resources.voluntary_switches_per_sec)} / ${perSec(resources.involuntary_switches_per_sec)}`],
+                ["累计主动 / 被动上下文切换", `${count(resources.voluntary_switches)} / ${count(resources.involuntary_switches)}`],
+                ["存储读 / 写速率", `${rate(resources.read_bps)} / ${rate(resources.write_bps)}`],
+                ["存储累计读 / 写", `${bytes(resources.io_totals.read_bytes)} / ${bytes(resources.io_totals.write_bytes)}`],
+                ["逻辑累计读 / 写", `${bytes(resources.io_totals.rchar)} / ${bytes(resources.io_totals.wchar)}`],
+              ]} />
+              <h4 className="section-title">Agent 所在 cgroup</h4>
+              {cgroup ? <Metrics items={[
+                ["内存使用 / 上限", `${bytes(cgroup.memory_bytes)} / ${cgroup.memory_unlimited ? "无限制" : bytes(cgroup.memory_max_bytes)}`],
+                ["内存高水位 / OOM / OOM 终止事件", `${count(cgroup.memory_high_events)} / ${count(cgroup.memory_oom_events)} / ${count(cgroup.memory_oom_kills)}`],
+                ["CPU 配额", cgroup.cpu_unlimited ? "无限制" : cgroup.cpu_quota_cores == null ? "—" : `${cgroup.cpu_quota_cores.toFixed(2)} 核`],
+                ["CPU 累计限流次数 / 时长", `${count(cgroup.cpu_throttled_count)} / ${ms(cgroup.cpu_throttled_us == null ? null : cgroup.cpu_throttled_us / 1000)}`],
+              ]} /> : <p className="muted">无法读取或确认 Agent 所在的 cgroup v2。</p>}
+            </div>
+          </details>
+          <details className="monitor-fold">
+            <summary>传输与缓冲</summary>
+            <div className="monitor-stack">
+              <Metrics items={[
+                ["当前连接 / 重连次数", `${transport.connected ? duration(transport.connected_age_ms) : "已断开"} / ${count(transport.reconnects)}`],
+                ["缓冲用量 / 容量", `${bytes(transport.buffered_bytes)} / ${bytes(transport.cap_bytes)}`],
+                ["缓冲批次 / 上限", `${count(transport.buffered_batches)} / ${count(transport.cap_batches)}`],
+                ["待发送 / 在途", `${count(transport.queued_batches)} / ${count(transport.in_flight_batches)}`],
+                ["最老批次年龄", duration(transport.oldest_batch_age_ms)],
+                ["确认序号 / 上次确认距今", `${transport.acked_seq} / ${duration(transport.ack_age_ms)}`],
+                ["ACK 确认延迟 / 补传确认延迟", `${ms(transport.ack_latency_ms)} / ${ms(transport.backfill_ack_latency_ms)}`],
+                ["总发送 / 补传速率", `${rate(transport.sent_bps)} / ${rate(transport.backfill_bps)}`],
+                ["淘汰批次 / 超限样本", `${count(transport.evicted_batches)} / ${count(transport.dropped_oversize_samples)}`],
+                ["Hub 确认回退次数", count(transport.hub_regression_events)],
+              ]} />
+              <div className="charts-grid">
+                <DiagnosticChart title="缓冲用量" labels={["缓冲", ""]} unit="B" theme={theme} values={[x, points.map((p) => p.queued), points.map(() => null)]} />
+                <DiagnosticChart title="批次 ACK 确认延迟" labels={["普通", "补传"]} unit="ms" theme={theme} values={[x, points.map((p) => p.ack), points.map((p) => p.backfillAck)]} />
+              </div>
+            </div>
+          </details>
+          <details className="monitor-fold">
+            <summary>采集器 · {sample.modules.length} 个模块</summary>
             {sample.list_scan && (
               <Metrics items={[
                 ["上次进程扫描", dateTime(sample.list_scan.sampled_at_ms)],
@@ -460,7 +456,7 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
             )}
             <p className="muted">耗时包含调度及读取等待。p95 使用近 60 秒的样本，少于 20 次时留空。</p>
             <DataTable<ModuleDiag> rowKey="module_id" size="small" columns={moduleColumns} dataSource={sample.modules} pagination={false} scroll={{ x: 1160 }} />
-          </Card>
+          </details>
           <Card title="Agent 线程">
             <Button size="small" aria-pressed={threads} onClick={() => setThreads((current) => !current)}>
               {threads ? "关闭线程" : "查看线程"}
@@ -482,7 +478,6 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
               {inspection && inspection.identity === identity && <DeepInspection result={inspection.result} />}
             </Card>
           )}
-          <span className="muted">仅保留本次查看期间最近 5 分钟的曲线。</span>
         </>
       )}
     </section>

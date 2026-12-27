@@ -36,9 +36,10 @@ systemctl is-active pilotd-hub
 
 ## 2. 在 Web 控制台签发节点 Token {#token}
 
-1. 输入密码 `1` 登录。在左侧选择 **多节点总览 → 节点 Token**，也可以直接打开 Hub 的 `/tokens` 页面。此时总览为空是正常的。
-2. 输入唯一的节点 ID。默认使用 Agent 所在主机的主机名，可在该机运行 `cat /proc/sys/kernel/hostname` 查看。也可自定义 ID，例如 `router-main`。点击 **签发 Token**。每台 Agent 都需要自己的 Token，包括同机节点。
-3. 立即复制新 Token，明文只显示一次。通过安全渠道交给对应主机的管理员。
+1. 输入密码 `1` 登录。在 **多节点总览** 打开 **节点 Token**，也可以直接打开 Hub 的 `/tokens` 页面。
+2. 输入唯一的节点 ID。默认使用 Agent 所在主机的主机名，可在该机运行 `cat /proc/sys/kernel/hostname` 查看。也可自定义 ID，例如 `router-main`。
+3. 填写「有效期秒数」，或显式勾选「永不过期」，然后点击 **签发 Token**。每台 Agent 都需要自己的 Token，包括同机节点。
+4. 点击 **复制 Token**，通过安全渠道交给对应主机的管理员。隐藏明文或离开页面后无法再次查看。
 
 在 **Agent 所在主机** 首次创建凭据文件，粘贴一行 Token 后保存。已有文件时直接用 `sudoedit` 编辑，避免清空现有凭据。
 

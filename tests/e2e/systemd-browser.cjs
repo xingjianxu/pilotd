@@ -21,7 +21,17 @@ async function run() {
     await click("登录");
     await click("arch-e2e");
     await click("系统服务");
-    await page.getByLabel("搜索服务名称").fill("fixture");
+    const serviceSearch = page.getByLabel("搜索服务名称");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await serviceSearch.fill("broken");
+    const failed = page.getByRole("listitem").filter({ hasText: "broken.service" });
+    await failed.getByText("失败", { exact: true }).waitFor();
+    await failed.getByRole("button", { name: "查看日志 broken.service", exact: true }).waitFor();
+    await failed.getByRole("button", { name: "启动 broken.service", exact: true }).waitFor({ state: "hidden" });
+    await failed.getByText("详情", { exact: true }).click();
+    await failed.getByRole("button", { name: "启动 broken.service", exact: true }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await serviceSearch.fill("fixture");
     await page.getByLabel("筛选服务运行状态").selectOption("inactive");
     await click("启动 fixture.service");
     await click("确认启动");

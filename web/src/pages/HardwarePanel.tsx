@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Alert, Tag } from "@bixlab/mtone";
+import { Alert, Button, Tag } from "@bixlab/mtone";
 import { MonitorChart, type MonitorProps, type MonitorSeries } from "./SystemMonitor";
 
 const temperatureReading = "sys.temp.millicelsius";
@@ -99,6 +99,7 @@ function alarmStatus(series: MonitorSeries, live: boolean): string {
 
 export function HardwarePanel({ series, theme, live, historyKey, selectHistory }: MonitorProps) {
   const [selectedKey, setSelectedKey] = useState("");
+  const [showLimits, setShowLimits] = useState(true);
   const sensors = useMemo(() => groupSensors(series), [series]);
   const alerts = sensors.filter((sensor) => sensor.alarms.some((alarm) => alarmActive(alarm, live)));
   const selected = sensors.find((sensor) => sensor.key === (historyKey || selectedKey))
@@ -116,9 +117,20 @@ export function HardwarePanel({ series, theme, live, historyKey, selectHistory }
   const reading = latestValue(selected.reading);
   const alarmTitle = live ? "最新采样告警" : "所选传感器时段内告警";
 
-  return <section aria-label="硬件健康传感器">
+  // Reserve one reference for each direction when available. The remaining
+  // hardware limits stay visible below the chart.
+  const observedLimits = selected.limits.filter((limit) => limit.points.some((point) => point.value != null));
+  const ordered = ["min", "max", "lcrit", "crit", "emergency"]
+    .flatMap((name) => observedLimits.filter((limit) => limit.labels.limit === name));
+  const lower = ordered.find((limit) => ["min", "lcrit"].includes(limit.labels.limit));
+  const upper = ordered.find((limit) => ["max", "crit", "emergency"].includes(limit.labels.limit));
+  const referenceLimits = lower && upper ? [lower, upper] : ordered.slice(0, 2);
+  const graphedAlarms = selected.alarms.filter((alarm) =>
+    alarm.points.some((point) => point.value != null)).slice(0, 3);
+
+  return <section className="monitor-stack" aria-label="硬件健康传感器">
     {alerts.length > 0 && <Alert tone="warning" title={`${alarmTitle} · ${alerts.length} 个传感器`} />}
-    <div className="topbar-group">
+    <div className="monitor-toolbar">
       <label htmlFor="hardware-sensor">传感器</label>
       <select id="hardware-sensor" className="detail-select" value={selected.key}
         onChange={(event) => (selectHistory ?? setSelectedKey)(event.target.value)}>
@@ -128,34 +140,48 @@ export function HardwarePanel({ series, theme, live, historyKey, selectHistory }
           </option>
         )}
       </select>
-      <span className="tabular">{live ? "采样值" : "末桶均值"} {unitValue(reading)}</span>
+      <strong className="tabular">{live ? "采样值" : "末桶均值"} {unitValue(reading)}</strong>
+      {referenceLimits.length > 0 && <div className="monitor-switches">
+        <Button size="small" aria-pressed={showLimits} onClick={() => setShowLimits((value) => !value)}>
+          参考线
+        </Button>
+      </div>}
     </div>
-    <div className="topbar-group tabular">
+    <MonitorChart
+      key={selected.key}
+      title={selected.kind === "temp" ? "温度趋势" : "风扇转速"}
+      unit={unit}
+      theme={theme} live={live}
+      lines={[
+        { name: selected.kind === "temp" ? "温度" : "转速", series: selected.reading, scale },
+        ...(showLimits ? referenceLimits.map((limit) => ({
+          name: nameOfLimit(limit), series: limit, scale, reference: true,
+        })) : []),
+      ]}
+    />
+    {selected.limits.length > 0 && <div className="monitor-toolbar tabular">
+      <span className="muted">设备阈值</span>
       {selected.limits.map((limit) =>
         <Tag key={limit.labels.limit}>{nameOfLimit(limit)} {unitValue(latestValue(limit))}</Tag>
       )}
-      {selected.alarms.length === 0 && <span className="muted">无驱动告警数据</span>}
+    </div>}
+    <div className="monitor-toolbar tabular">
+      <span className="muted">{selected.alarms.length === 0 ? "无驱动告警数据" : "驱动告警"}</span>
       {selected.alarms.map((alarm) =>
         <Tag key={alarm.labels.limit} tone={alarmActive(alarm, live) ? "warning" : undefined}>
           {nameOfLimit(alarm)} {alarmStatus(alarm, live)}
         </Tag>
       )}
     </div>
-    <MonitorChart
-      title={selected.kind === "temp" ? "温度和阈值" : "风扇转速和阈值"}
-      unit={unit}
-      theme={theme}
-      lines={[
-        { name: selected.kind === "temp" ? "温度" : "转速", series: selected.reading, scale },
-        ...selected.limits.map((limit) => ({ name: nameOfLimit(limit), series: limit, scale })),
-      ]}
-    />
-    {selected.alarms.length > 0 && <MonitorChart
-      title="驱动告警"
-      unit="状态"
-      theme={theme}
-      lines={selected.alarms.map((alarm) => ({ name: nameOfLimit(alarm), series: alarm }))}
-    />}
-    <p className="muted">历史查询按所选传感器读取。告警位由驱动提供，1 表示触发，0 表示观测时未触发。历史告警显示桶内最大值。</p>
+    {graphedAlarms.length > 0 && <details className="monitor-fold">
+      <summary>查看驱动告警时间线</summary>
+      <p className="muted">1 表示触发，0 表示观测时未触发。{!live && "历史告警显示桶内最大值。"}</p>
+      <MonitorChart
+        title="驱动告警"
+        unit=""
+        theme={theme} live={live}
+        lines={graphedAlarms.map((alarm) => ({ name: nameOfLimit(alarm), series: alarm }))}
+      />
+    </details>}
   </section>;
 }

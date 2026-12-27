@@ -1,10 +1,11 @@
-import { formatSpeed } from "../bytes";
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { Alert, Button, Card } from "@bixlab/mtone";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { Alert, Button } from "@bixlab/mtone";
 import type uPlot from "uplot";
+import { formatChartTime, formatChartValue } from "../components/charts/chartDisplay";
 import { fetchNodeHistory, requestJson } from "../api/client";
-import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
+import { ChartPanel } from "../components/charts/ChartPanel";
 import type { HistoryQueryResponseDto, MonitorWindowDto } from "../generated";
+import "./monitor.css";
 
 type Point = { time: number; value: number | null };
 export type MonitorSeries = { metricId: string; labels: Record<string, string>; points: Point[] };
@@ -42,7 +43,7 @@ function realtime(data: MonitorWindowDto): Data {
     return { metricId: row.metric_id, labels: JSON.parse(row.labels_json), points };
   });
   const note = [
-    last && `采样 ${new Date(last).toLocaleString("zh-CN", { hour12: false })}`,
+    last != null && `采样 ${formatChartTime(last / 1000)}`,
     stale && "数据已过期", data.truncated && "序列已截断", data.provisional && "包含待提交样本",
   ].filter(Boolean).join(" · ");
   return { series, note };
@@ -87,6 +88,7 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
   const [retry, setRetry] = useState(0);
   const [selection, selectHistory] = useState("");
   const [historyKey, setHistoryKey] = useState("");
+  const [loadingSelection, setLoadingSelection] = useState(false);
   const live = !spanMs && !range;
   useEffect(() => {
     if (hidden) return;
@@ -104,7 +106,10 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
       const entries = realtime(catalog).series;
       const keys = entries.map(monitor.historyKey);
       const key = keys.includes(selection) ? selection : keys[0];
-      const rows = entries.filter((_, i) => keys[i] !== key);
+      // Keep catalog entries even when an individual history query has no
+      // usable points. The selection remains available and faithfully empty.
+      const seriesKey = (s: MonitorSeries) => JSON.stringify([s.metricId, s.labels]);
+      const rows = new Map(entries.map((entry) => [seriesKey(entry), entry]));
       const requests = new Map<string, string[]>();
       catalog.series.forEach((s, i) => {
         if (keys[i] !== key) return;
@@ -117,11 +122,13 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
       for (const [labels, ids] of requests) {
         const result = historical(await query(ids, labels));
         for (const item of result.note.split(" · ")) notes.add(item);
-        rows.push(...result.series);
+        for (const series of result.series) {
+          rows.set(seriesKey(series), series);
+        }
       }
       if (notes.size) note = [...notes].join(" · ");
       if (!signal.aborted) setHistoryKey(key ?? "");
-      return { series: rows, note: catalog.truncated ? note + " · 序列已截断" : note };
+      return { series: [...rows.values()], note: catalog.truncated ? note + " · 序列已截断" : note };
     }
     async function load() {
       const endMs = Date.now();
@@ -131,9 +138,13 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
           : await history(range ?? { startMs: endMs - spanMs, endMs });
         if (signal.aborted) return;
         setData(result);
+        setLoadingSelection(false);
         setError(undefined);
       } catch (err) {
-        if (!signal.aborted) setError(err instanceof Error ? err.message : "请求失败");
+        if (!signal.aborted) {
+          setError(err instanceof Error ? err.message : "请求失败");
+          setLoadingSelection(false);
+        }
       } finally {
         if (live && online && !signal.aborted) timer = window.setTimeout(load, 1000);
       }
@@ -145,28 +156,41 @@ export function SystemMonitor({ monitor, nodeId, theme, hidden, online, spanMs, 
     };
   }, [nodeId, hidden, live, online, monitor, spanMs, range, retry, selection]);
 
-  return <section aria-label={monitor.title}>
-    <div className="section-header">
-      <h3 className="section-title">{monitor.title}</h3>
-      <span className="muted tabular">{data?.note}</span>
-    </div>
-    {!online && <Alert tone="info" title="节点离线，显示已有采样" />}
-    {live && reason && <p className="muted">sys · {reason}</p>}
+  return <section className="monitor-stack" aria-label={monitor.title}>
+    {(data?.note || (live && reason)) && <div className="monitor-meta muted tabular">
+      {data?.note && <span>{data.note}</span>}
+      {live && reason && <span>sys · {reason}</span>}
+    </div>}
+    {!online && <Alert tone="info" title={data ? "节点离线，显示已有采样" : "节点离线"} />}
     {error && <div className="topbar-group">
-      <Alert tone="error" title={`查询失败 · ${error}`} />
+      <Alert tone="error" title={data ? `刷新失败，保留已有采样 · ${error}` : `查询失败 · ${error}`} />
       <Button size="small" onClick={() => setRetry((r) => r + 1)}>重试</Button>
     </div>}
-    {!data ? !error && "正在加载…" : <>
-      {!data.series.some((s) => s.points.some((p) => p.value != null)) &&
+    {loadingSelection && <p className="muted" role="status">正在查询所选对象，暂时保留原先的图表。</p>}
+    {!data ? !error && <p className="muted" role="status">正在加载采样…</p> : <>
+      {!data.series.some((s) => s.points.some((p) => p.value != null)) && monitor.id !== "hardware" &&
         <Alert tone="info" title="暂无数据，请检查时间范围、Agent 版本与 sys 采集状态" />}
       <monitor.Panel series={data.series} theme={theme} live={live}
-        historyKey={historyKey} selectHistory={live ? undefined : selectHistory} />
+        historyKey={historyKey} selectHistory={live ? undefined : (key) => {
+          setLoadingSelection(true);
+          if (key === selection) setRetry((r) => r + 1);
+          else selectHistory(key);
+        }} />
     </>}
   </section>;
 }
 
-type Line = { name: string; series?: MonitorSeries; scale?: number };
-type ChartProps = { title: string; unit: string; theme: MonitorProps["theme"]; lines: Line[] };
+type Line = { name: string; series?: MonitorSeries; scale?: number; reference?: boolean };
+type ChartProps = {
+  title: string;
+  unit: string;
+  theme: MonitorProps["theme"];
+  lines: Line[];
+  syncKey?: string;
+  waitForTrend?: boolean;
+  live?: boolean;
+  height?: number;
+};
 
 function align(lines: Line[]): uPlot.AlignedData {
   const times = new Set<number>();
@@ -184,33 +208,14 @@ function align(lines: Line[]): uPlot.AlignedData {
   return [xs.map((t) => t / 1000), ...maps.map((m) => xs.map((t) => m.get(t) ?? null))];
 }
 
-const colors = ["var(--mt-accent-blue)", "var(--mt-accent-teal)", "var(--mt-accent-orange)"];
-
-export function MonitorChart({ lines, ...props }: ChartProps) {
-  // Some drivers expose more limits than the bridge's three traces.
-  return <>{Array.from({ length: Math.ceil(lines.length / 3) }, (_, i) =>
-    <TraceGroup key={i} {...props} lines={lines.slice(i * 3, i * 3 + 3)} />)}</>;
-}
-
-function TraceGroup({ title, unit, theme, lines }: ChartProps) {
-  const ref = useRef<ChartHandle>(null);
-  const [cursor, setCursor] = useState<number | null>(null);
-  const aligned = useMemo(() => align(lines), [lines]);
-  useEffect(() => ref.current?.setData(aligned), [aligned]);
-  return <div style={{ minWidth: 0 }}>
-    <Card>
-      <div className="cursor-bar tabular">
-        <strong>{title} {unit && unit !== "B/s" && `(${unit})`}</strong>
-        {cursor != null && <span>{new Date(cursor).toLocaleString("zh-CN", { hour12: false })}</span>}
-        {lines.map(({ name, series, scale = 1 }, i) => {
-          const p = cursor == null ? series?.points.at(-1) : series?.points.find((v) => v.time === cursor);
-          return <span key={name}><span style={{ color: colors[i] }}>━ </span>{name} {p?.value == null ? "—"
-            : unit === "B/s" ? formatSpeed(p.value * scale) : (p.value * scale).toLocaleString("zh-CN", { maximumFractionDigits: 3 })}</span>;
-        })}
-      </div>
-      <UPlotBridge ref={ref} title="" unit={unit === "B/s" ? unit : ""} themeKey={theme} syncKey="system-monitor"
-        labels={[lines[0]?.name ?? "", lines[1]?.name ?? "", lines[2]?.name]}
-        initialData={aligned} onCursorReadout={(ts) => setCursor(ts == null ? null : Math.round(ts * 1000))} />
-    </Card>
-  </div>;
+export function MonitorChart({
+  title, unit, theme, lines, syncKey = "system-monitor", waitForTrend = false, live = true, height,
+}: ChartProps) {
+  const data = useMemo(() => align(lines), [lines]);
+  return <ChartPanel title={title} unit={unit} theme={theme} syncKey={syncKey} data={data}
+    labels={[lines[0]?.name ?? "", lines[1]?.name ?? "", lines[2]?.name]}
+    seriesStyles={lines.map((line, i) => ({ dash: line.reference ? (i === 1 ? [4, 3] : [7, 4]) : undefined }))}
+    timeMode={live ? "latest" : "range"} height={height} waitForTrend={waitForTrend}
+    waitingLabel="等待后续采样"
+    formatValue={(value, unit) => unit === "%" && value != null ? `${value.toFixed(2)}%` : formatChartValue(value, unit)} />;
 }

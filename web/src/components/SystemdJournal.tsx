@@ -3,6 +3,7 @@ import { Alert, Button, Drawer, Input, Tag } from "@bixlab/mtone";
 import { fetchSystemdLogs, fetchSystemLogs, systemdErrorLabel, type SystemLogFilter } from "../api/client";
 import type { FollowJournal, WsConnectionState } from "../api/ws";
 import type { JournalEntryDto } from "../generated";
+import "./systemd-journal.css";
 
 const MAX_ENTRIES = 2000;
 const LEVELS = ["紧急", "警报", "严重", "错误", "警告", "通知", "信息", "调试"];
@@ -14,7 +15,7 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
   second: "2-digit",
   fractionalSecondDigits: 3,
-  hour12: false,
+  hourCycle: "h23",
 });
 
 type JournalPage = {
@@ -123,6 +124,7 @@ function JournalView({ nodeId, unit, online, pageHidden, wsState, followJournal,
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [followState, setFollowState] = useState<"off" | "following" | "paused">("off");
   const logRequest = useRef<AbortController | null>(null);
   const unsubscribe = useRef<(() => void) | null>(null);
@@ -193,12 +195,28 @@ function JournalView({ nodeId, unit, online, pageHidden, wsState, followJournal,
     if (!online || pageHidden || wsState !== "connected") pause();
   }, [online, pageHidden, wsState, pause]);
 
+  function updateScrollPosition() {
+    const box = scrollBox.current;
+    if (box) setAwayFromBottom(box.scrollHeight - box.scrollTop - box.clientHeight >= 24);
+  }
+
   useLayoutEffect(() => {
-    if (nextScroll.current && scrollBox.current) {
-      scrollBox.current.scrollTop = nextScroll.current === "top" ? 0 : scrollBox.current.scrollHeight;
+    const box = scrollBox.current;
+    if (!box) return;
+    if (nextScroll.current) {
+      box.scrollTop = nextScroll.current === "top" ? 0 : box.scrollHeight;
       nextScroll.current = null;
     }
-  }, [page.entries]);
+    updateScrollPosition();
+  }, [page.entries, search]);
+
+  useEffect(() => {
+    const box = scrollBox.current;
+    if (!box) return;
+    const observer = new ResizeObserver(updateScrollPosition);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
 
   function startFollowing() {
     if (unsubscribe.current || !page.containsNewest || !online || document.hidden) return;
@@ -248,49 +266,46 @@ function JournalView({ nodeId, unit, online, pageHidden, wsState, followJournal,
 
   return (
     <div className="journal-view">
-      <div className="form-row">
-        <Button
-          size="small"
-          disabled={!canRead || !page.hasOlder || !oldest}
-          onClick={() => void load(oldest)}
-        >
-          加载更早日志
-        </Button>
-        <Button size="small" disabled={!canRead} onClick={() => void load()}>
-          查看最新
-        </Button>
-        {followState === "following" ? (
-          <Button size="small" onClick={pause}>暂停跟随</Button>
-        ) : (
-          <Button
-            size="small"
-            disabled={!canRead || !loaded || !page.containsNewest || wsState !== "connected"}
-            onClick={startFollowing}
-          >
-            {followState === "paused" ? "恢复跟随" : "实时跟随"}
+      <div className="journal-toolbar">
+        <div className="form-row" aria-label="翻阅日志" role="group">
+          <Button size="small" variant="outline" disabled={!canRead || !page.hasOlder || !oldest}
+            onClick={() => void load(oldest)}>
+            加载更早日志
           </Button>
-        )}
-        <Button
-          size="small"
-          disabled={!page.entries.length}
-          onClick={() => {
-            if (scrollBox.current) scrollBox.current.scrollTop = scrollBox.current.scrollHeight;
-          }}
-        >
-          滚动到底部
-        </Button>
+          <Button size="small" variant="outline" disabled={!canRead} onClick={() => void load()}>
+            查看最新
+          </Button>
+          <Button size="small" tone={awayFromBottom ? "accent" : undefined}
+            disabled={!awayFromBottom || !visible.length}
+            onClick={() => {
+              if (scrollBox.current) scrollBox.current.scrollTop = scrollBox.current.scrollHeight;
+            }}>
+            滚动到底部
+          </Button>
+        </div>
+        <div className="form-row" role="group" aria-label="实时跟随">
+          {followState === "following" && <Tag tone="success">正在实时跟随</Tag>}
+          {followState === "paused" && <Tag tone="warning">跟随已暂停</Tag>}
+          {followState === "following" ? (
+            <Button size="small" onClick={pause}>暂停跟随</Button>
+          ) : (
+            <Button size="small" tone="accent"
+              disabled={!canRead || !loaded || !page.containsNewest || wsState !== "connected"}
+              onClick={startFollowing}>
+              {followState === "paused" ? "恢复跟随" : "实时跟随"}
+            </Button>
+          )}
+        </div>
       </div>
       <div className="topbar-group muted tabular" role="status">
         <span>{loading ? "读取日志中…" : `当前 ${page.entries.length} 条`}</span>
-        {keyword && <span>匹配 {visible.length} 条</span>}
-        {followState === "following" && <span>正在实时跟随</span>}
-        {followState === "paused" && <span>跟随已暂停</span>}
-        {!page.containsNewest && <span>正在查看较早的日志</span>}
+        {keyword && <span>已加载的日志中匹配 {visible.length} 条</span>}
+        {(!page.containsNewest || awayFromBottom) && <span>正在查看较早的日志</span>}
         {!online && <span>节点离线</span>}
         {online && wsState !== "connected" && <span>实时连接未就绪</span>}
       </div>
       {error && <Alert tone="warning" title={error} />}
-      <div ref={scrollBox} className="journal-entries" role="region" aria-label={filter ? "系统日志记录" : "服务日志记录"} tabIndex={0}>
+      <div ref={scrollBox} className="journal-entries" onScroll={updateScrollPosition} role="region" aria-label={filter ? "系统日志记录" : "服务日志记录"} tabIndex={0}>
         {loaded && !loading && !visible.length && (
           <p className="journal-empty muted">
             {keyword ? "已加载的日志中没有匹配项。" : filter
@@ -301,11 +316,11 @@ function JournalView({ nodeId, unit, online, pageHidden, wsState, followJournal,
         {visible.map((entry) => (
           <div className="journal-entry" key={entry.cursor}>
             <div className="journal-entry-meta muted tabular">
-              <span>{formatTimestamp(entry.timestamp_ms)}</span>
-              {filter && <span className="systemd-wrap">{CATEGORIES[entry.category]} · {entry.source}</span>}
               <Tag tone={entry.priority <= 3 ? "error" : entry.priority === 4 ? "warning" : undefined}>
-                {LEVELS[entry.priority] ?? "未知级别"}
+                {LEVELS[entry.priority] ?? "未知"}
               </Tag>
+              <span>{formatTimestamp(entry.timestamp_ms)}</span>
+              {filter && <span className="journal-source systemd-wrap">{CATEGORIES[entry.category]} · {entry.source}</span>}
             </div>
             <div className="journal-message">{entry.message}</div>
           </div>

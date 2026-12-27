@@ -107,6 +107,8 @@ done
 bash -n scripts/build-docs.sh scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
 ./scripts/build-docs.sh --help >/dev/null
 ./scripts/build-pacman.sh --help >/dev/null
+./scripts/release-pacman.sh --help >/dev/null
+./tests/packaging/release-pacman.sh
 bash -n scripts/deploy-dev-agents.sh
 ./scripts/deploy-dev-agents.sh --help >/dev/null
 

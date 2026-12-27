@@ -54,6 +54,7 @@ for page in \
   test -f "$PILOTD_DOCS_DIST/$page"
 done
 
+cmp "$PILOTD_REPO_ROOT/scripts/install.sh" "$PILOTD_DOCS_DIST/install.sh"
 test -d "$PILOTD_DOCS_DIST/assets"
 ls "$PILOTD_DOCS_DIST/assets" >/dev/null
 

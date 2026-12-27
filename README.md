@@ -11,7 +11,7 @@
 在装有 `curl` 的 Arch Linux 主机上运行以下命令，默认从 [最新 GitHub Release](https://github.com/xingjianxu/pilotd/releases/latest) 下载并安装或更新 Hub 和 Agent。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/install.sh | bash -s --
+curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 ```
 
 只安装或更新一个组件时，在命令末尾加 `agent`（采集端）或 `hub`（中心端），例如将末尾改为 `bash -s -- agent`。省略参数或加 `all` 会同时处理两者。

@@ -5,11 +5,13 @@ on:
     branches: [master]
     paths:
       - 'docs/**'
+      - 'scripts/install.sh'
       - '.github/workflows/docs.yml'
   pull_request:
     branches: [master]
     paths:
       - 'docs/**'
+      - 'scripts/install.sh'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -46,6 +48,8 @@ jobs:
         run: pnpm --dir docs install --frozen-lockfile
       - name: Build with VitePress
         run: pnpm --dir docs run build
+      - name: Verify published installer
+        run: cmp scripts/install.sh docs/.vitepress/dist/install.sh
       - name: Upload artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

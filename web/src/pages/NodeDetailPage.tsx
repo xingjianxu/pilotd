@@ -1922,7 +1922,9 @@ export function NodeDetailPage({
           </div>
         ) : subTab === "clients" ? (
           <div className="page-stack">
-          <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0} theme={theme} hidden={pageHidden} />
+          <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0}
+            tcReason={node?.online ? node.modules.find(m => m.module_id === "ebpf_net")?.reason : undefined}
+            theme={theme} hidden={pageHidden} />
           <details open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
             <summary>设备身份与策略明细</summary>
           {showPolicies && (clientsHistoryMode ? (

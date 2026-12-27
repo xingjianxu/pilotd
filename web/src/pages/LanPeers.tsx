@@ -7,7 +7,7 @@ import { DeviceAddress } from "../components/DeviceAddress";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
 import type uPlot from "uplot";
 
-type Props = { nodeId: string; days: number; hidden: boolean; theme: string };
+type Props = { nodeId: string; days: number; hidden: boolean; theme: string; tcReason?: string };
 
 const keyOf = (r: Row) => JSON.stringify([r.scope, r.ip, r.mac, r.peer]);
 
@@ -89,6 +89,7 @@ export function LanPeers(props: Props) {
     ["upload", "发送量"], ["download", "接收量"], ["total", "总流量"],
   ] as const;
   const device = data?.device ?? client;
+  const missingInterfaces = !days && props.tcReason?.includes("tc_interfaces_unresolved");
   function choosePath(next: string | null) {
     setVia(next);
     setOffset(0);
@@ -126,11 +127,13 @@ export function LanPeers(props: Props) {
         onChange={event => { setSearch(event.target.value); setOffset(0); setPeer(""); }} />}
       <span className="muted">{client ? "选择对端查看收发曲线" : "选择设备查看通信明细"} · {days ? "有效观测时段均速" : "约每秒刷新"}</span>
     </div>
+    {missingInterfaces && <Alert tone="warning"
+      title="未确定内网观测接口。请检查网络是否就绪。软路由可在 agent.toml 的 [ebpf] 中指定 tc_lan_ifaces 和 tc_wan_ifaces，然后重启 Agent。" />}
     {result?.error && <Alert tone="error" title={result.error} />}
     {trend?.error && <Alert tone="error" title={trend.error} />}
     {peer && trend?.data && <Trend key={peer} data={trend.data} peer={peer} theme={theme} />}
     {!result && <span className="muted">正在读取通信数据…</span>}
-    {data && !data.total && <span className="muted">{search ? "没有匹配的对端" :
+    {data && !data.total && !missingInterfaces && <span className="muted">{search ? "没有匹配的对端" :
       data.last_ms ? "所选区间没有观测到通信" : "暂无通信数据，请检查 Agent 版本、LAN 观测点和采集授权。"}</span>}
     {data && data.total > 0 && <div className="traffic-table tabular" role="table" aria-label={client ? "对端通信" : "设备通信"}>
       <div className="traffic-row traffic-head" role="row">

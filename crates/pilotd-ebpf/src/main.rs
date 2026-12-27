@@ -61,15 +61,18 @@ fn bump_meta(field: u8) {
 }
 
 #[inline(always)]
-fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
-    let mut off = ETH_HLEN;
-    let eth_proto_bytes: [u8; 2] = ctx.load(12).map_err(|_| {
-        bump_meta(2);
-    })?;
-    let mut eth_proto = u16::from_be_bytes(eth_proto_bytes);
+fn account(ctx: &TcContext, hook_id: u8, ppp: bool) -> Result<(), ()> {
+    // The PPP netdevice exposes the IP packet before encapsulation / after
+    // decapsulation. Never guess its framing from bytes in an Ethernet address.
+    let mut off = if ppp { 0 } else { ETH_HLEN };
+    let mut eth_proto = if ppp {
+        u16::from_be(unsafe { (*ctx.skb.skb).protocol } as u16)
+    } else {
+        u16::from_be(ctx.load::<u16>(12).map_err(|_| bump_meta(2))?)
+    };
     let mut vlan_tagged = 0u8;
 
-    if eth_proto == ETH_P_8021Q || eth_proto == ETH_P_8021AD {
+    if !ppp && (eth_proto == ETH_P_8021Q || eth_proto == ETH_P_8021AD) {
         let inner: [u8; 2] = ctx.load(off + 2).map_err(|_| {
             bump_meta(2);
         })?;
@@ -162,6 +165,7 @@ struct Pending {
     at: u64,
     key: FlowKey,
     len: u32,
+    ip_len: u32,
     signature: u64,
 }
 
@@ -204,6 +208,7 @@ fn remember(ctx: &TcContext, off: usize, key: FlowKey) {
     unsafe {
         (*p).key = key;
         (*p).len = ctx.len();
+        (*p).ip_len = ctx.len().saturating_sub(off as u32);
         (*p).signature = sig;
         (*p).at = aya_ebpf::helpers::bpf_ktime_get_ns();
     }
@@ -214,10 +219,10 @@ fn correlate(ctx: &TcContext, off: usize, key: &FlowKey, input: u32) {
     let Some(p) = PENDING.get_ptr_mut(0) else {
         return;
     };
-    let (at, mut original, len, sig) = unsafe {
+    let (at, mut original, len, ip_len, sig) = unsafe {
         let at = (*p).at;
         (*p).at = 0;
-        (at, (*p).key, (*p).len, (*p).signature)
+        (at, (*p).key, (*p).len, (*p).ip_len, (*p).signature)
     };
     if at == 0
         || unsafe { aya_ebpf::helpers::bpf_ktime_get_ns() }.wrapping_sub(at) > 1_000_000
@@ -225,7 +230,8 @@ fn correlate(ctx: &TcContext, off: usize, key: &FlowKey, input: u32) {
         || original.ip_version != key.ip_version
         || original.proto != key.proto
         || original.dst_ip != key.dst_ip
-        || len != ctx.len()
+        // Match IP lengths across Ethernet/PPP, but count the original LAN bytes.
+        || ip_len != ctx.len().saturating_sub(off as u32)
         || (key.ip_version == 6 && original.src_ip != key.src_ip)
         || signature(ctx, off, key) != Some(sig)
     {
@@ -336,25 +342,37 @@ fn observe(ctx: &TcContext, ip: usize, key: &mut FlowKey) -> Result<(), i64> {
 
 #[classifier]
 pub fn pilotd_tc_lan_ingress(ctx: TcContext) -> i32 {
-    let _ = account(&ctx, HOOK_LAN_INGRESS);
+    let _ = account(&ctx, HOOK_LAN_INGRESS, false);
     TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_lan_egress(ctx: TcContext) -> i32 {
-    let _ = account(&ctx, HOOK_LAN_EGRESS);
+    let _ = account(&ctx, HOOK_LAN_EGRESS, false);
     TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_wan_ingress(ctx: TcContext) -> i32 {
-    let _ = account(&ctx, HOOK_WAN_INGRESS);
+    let _ = account(&ctx, HOOK_WAN_INGRESS, false);
     TC_ACT_UNSPEC
 }
 
 #[classifier]
 pub fn pilotd_tc_wan_egress(ctx: TcContext) -> i32 {
-    let _ = account(&ctx, HOOK_WAN_EGRESS);
+    let _ = account(&ctx, HOOK_WAN_EGRESS, false);
+    TC_ACT_UNSPEC
+}
+
+#[classifier]
+pub fn pilotd_tc_ppp_ingress(ctx: TcContext) -> i32 {
+    let _ = account(&ctx, HOOK_WAN_INGRESS, true);
+    TC_ACT_UNSPEC
+}
+
+#[classifier]
+pub fn pilotd_tc_ppp_egress(ctx: TcContext) -> i32 {
+    let _ = account(&ctx, HOOK_WAN_EGRESS, true);
     TC_ACT_UNSPEC
 }
 

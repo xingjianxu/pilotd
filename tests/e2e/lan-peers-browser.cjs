@@ -13,6 +13,15 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await page.getByPlaceholder("输入访问密码").fill("1");
     await click("登录");
     await click("dev-local");
+    if (process.env.PILOTD_TEST_PPPOE === "ambiguous") {
+      await click("内网设备");
+      await page.getByText(/未确定内网观测接口.*tc_lan_ifaces.*tc_wan_ifaces/).waitFor({timeout: 20000});
+      await click("历史查询");
+      await click("1天");
+      await page.getByText(/未确定内网观测接口/).waitFor({state: "hidden"});
+      assert.deepEqual(errors, []);
+      return;
+    }
     // Use the observed MAC in the simulated lease. Traffic comes from the actual Agent.
     const endpoint = "/api/v1/nodes/dev-local/lan_clients/peers";
     const mac = await page.evaluate(async url => (await (await fetch(url)).json()).rows.find(r => r.ip === "192.0.2.2").mac, endpoint);
@@ -33,7 +42,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await device.hover();
     await page.locator(".device-facts").filter({hasText:mac}).first().waitFor();
     await device.click();
-    await page.locator("button.traffic-path").filter({hasText:"wan0"}).click();
+    await page.locator("button.traffic-path").filter({hasText:process.env.PILOTD_TEST_PPPOE === "1" ? "ppp0" : "wan0"}).click();
     await page.getByText("对端记录 1 条").waitFor();
     const peer = page.locator(".device-link").filter({hasText:"upstream.example"});
     await peer.focus();

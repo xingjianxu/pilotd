@@ -17,6 +17,7 @@ pub(crate) mod process_actions;
 pub(crate) mod process_detail;
 pub mod procfs;
 pub mod psi;
+pub(crate) mod tc_discovery;
 pub(crate) mod users;
 pub mod wireguard;
 

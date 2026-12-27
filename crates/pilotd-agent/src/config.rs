@@ -135,63 +135,7 @@ impl EbpfConfig {
         if !self.tc_lan_ifaces.is_empty() || !self.tc_wan_ifaces.is_empty() {
             return false;
         }
-        let links = crate::source::NetlinkNetSource::new()
-            .read_via_netlink()
-            .unwrap_or_default();
-        let mut devices: Vec<_> = links
-            .iter()
-            .filter(|d| {
-                d.name != "lo"
-                    && d.mac.len() == 6
-                    && !Path::new("/sys/class/net")
-                        .join(&d.name)
-                        .join("master")
-                        .exists()
-                    && matches!(d.operstate.as_str(), "up" | "unknown")
-            })
-            .map(|d| d.name.clone())
-            .collect();
-        devices.sort();
-        let names = links.into_iter().map(|d| (d.ifindex, d.name)).collect();
-        let routes = crate::source::query_rtnetlink_routes(&names).unwrap_or_default();
-        let default = routes
-            .iter()
-            .filter(|r| r.prefix_len == 0 && r.table_id == 254 && !r.out_iface.is_empty())
-            .min_by_key(|r| r.metric)
-            .map(|r| r.out_iface.as_str());
-        let forwarding =
-            fs::read_to_string("/proc/sys/net/ipv4/ip_forward").is_ok_and(|v| v.trim() == "1");
-        self.choose_interfaces(&devices, default, forwarding)
-    }
-
-    fn choose_interfaces(
-        &mut self,
-        devices: &[String],
-        default: Option<&str>,
-        forwarding: bool,
-    ) -> bool {
-        // Avoid counting both ends of a bridge or combining arbitrary virtual devices.
-        let uplink = devices.iter().find(|d| Some(d.as_str()) == default);
-        let candidates = devices.iter().filter(|d| Some(d.as_str()) != default);
-        let lan = candidates
-            .clone()
-            .find(|d| d.starts_with("br-lan") || d.starts_with("lan"))
-            .or_else(|| {
-                if forwarding && default.is_some() && candidates.clone().count() == 1 {
-                    candidates.clone().next()
-                } else {
-                    None
-                }
-            });
-        if let Some(lan) = lan {
-            self.tc_lan_ifaces.push(lan.clone());
-            self.tc_wan_ifaces.extend(uplink.cloned());
-            false
-        } else {
-            self.tc_lan_ifaces
-                .extend(uplink.or_else(|| devices.first()).cloned());
-            true
-        }
+        crate::source::tc_discovery::detect(self)
     }
 }
 
@@ -1026,15 +970,15 @@ uds_path = "/run/pilotd/hub.sock"
     }
 
     #[test]
-    fn discovery_distinguishes_router_and_host_and_respects_manual_configuration() {
-        let mut router = EbpfConfig::default();
-        assert!(!router.choose_interfaces(&["wan0".into(), "lan0".into()], Some("wan0"), true));
-        assert_eq!(router.tc_lan_ifaces, ["lan0"]);
-        assert_eq!(router.tc_wan_ifaces, ["wan0"]);
-        let mut client = EbpfConfig::default();
-        assert!(client.choose_interfaces(&["lan0".into()], Some("lan0"), false));
-        assert_eq!(client.tc_lan_ifaces, ["lan0"]);
-        assert!(client.tc_wan_ifaces.is_empty());
+    fn discovery_respects_manual_configuration() {
+        let mut explicit: EbpfConfig = toml::from_str(
+            r#"auto_detect = true
+            tc_lan_ifaces = ["lan-a", "lan-b"]"#,
+        )
+        .unwrap();
+        assert!(!explicit.resolve_sources());
+        assert_eq!(explicit.tc_lan_ifaces, ["lan-a", "lan-b"]);
+        assert!(explicit.tc_wan_ifaces.is_empty());
         let mut manual: EbpfConfig = toml::from_str("tc_lan_ifaces = []").unwrap();
         assert!(!manual.resolve_sources());
         assert!(manual.tc_lan_ifaces.is_empty() && manual.cgroup_paths.is_empty());

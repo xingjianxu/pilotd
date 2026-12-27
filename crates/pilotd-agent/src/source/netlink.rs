@@ -9,6 +9,8 @@ use crate::source::{NetIfSource, SourceError};
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetIfCounterReading {
     pub ifindex: u32,
+    pub hardware_type: u16,
+    pub master_ifindex: u32,
     pub name: String,
     pub operstate: String,
     pub mac: Vec<u8>,
@@ -122,6 +124,8 @@ impl NetIfSource for SysfsNetSource {
 
             out.push(NetIfCounterReading {
                 ifindex,
+                hardware_type: read_u64_file(&dir.join("type")).unwrap_or(0) as u16,
+                master_ifindex: read_u64_file(&dir.join("master/ifindex")).unwrap_or(0) as u32,
                 name,
                 operstate,
                 mac,
@@ -221,6 +225,7 @@ const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
 const IFLA_LINK: u16 = 5;
 const IFLA_STATS: u16 = 7;
+const IFLA_MASTER: u16 = 10;
 const IFLA_OPERSTATE: u16 = 16;
 const IFLA_LINKINFO: u16 = 18;
 const IFLA_STATS64: u16 = 23;
@@ -478,6 +483,7 @@ fn parse_rtm_newlink(payload: &[u8]) -> Option<NetIfCounterReading> {
     let mut mtu = 0u32;
     let mut kind = String::new();
     let mut parent_ifindex = 0u32;
+    let mut master_ifindex = 0u32;
     let mut vlan_id = 0u32;
     let mut stats64: Option<[u64; 8]> = None;
     let mut stats32: Option<[u64; 8]> = None;
@@ -510,6 +516,9 @@ fn parse_rtm_newlink(payload: &[u8]) -> Option<NetIfCounterReading> {
             }
             IFLA_LINK if val.len() >= 4 => {
                 parent_ifindex = u32::from_ne_bytes([val[0], val[1], val[2], val[3]]);
+            }
+            IFLA_MASTER if val.len() >= 4 => {
+                master_ifindex = u32::from_ne_bytes(val[..4].try_into().unwrap());
             }
             IFLA_LINKINFO => {
                 let (k, vid) = parse_linkinfo(val);
@@ -548,6 +557,8 @@ fn parse_rtm_newlink(payload: &[u8]) -> Option<NetIfCounterReading> {
     // [4] rx_errors, [5] tx_errors, [6] rx_dropped, [7] tx_dropped
     Some(NetIfCounterReading {
         ifindex: ifi.ifi_index.max(0) as u32,
+        hardware_type: ifi.ifi_type,
+        master_ifindex,
         name,
         operstate,
         mac,

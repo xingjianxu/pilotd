@@ -37,6 +37,14 @@ api() {
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
 api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$url/tokens" |
   jq -er .token >"$root/etc/agent.token"
+lan=lan0
+wan=wan0
+pppoe="${PILOTD_TEST_PPPOE:-0}"
+if [[ $pppoe == 1 || $pppoe == ambiguous ]]; then
+  # Also requires /dev/ppp and the Linux PPPoE module.
+  lan=eno3
+  wan=ppp0
+fi
 cat >>"$root/etc/agent.toml" <<CONF
 
 # Exercise multiple regular windows before the isolated network shuts down.
@@ -44,17 +52,23 @@ cat >>"$root/etc/agent.toml" <<CONF
 default_interval_ms = 5000
 
 [ebpf]
-tc_lan_ifaces = ["lan0"]
-tc_wan_ifaces = ["wan0", "wan1"]
 obj_path = "$obj"
 CONF
+if [[ $wan == ppp0 ]]; then
+  echo 'auto_detect = true' >>"$root/etc/agent.toml"
+else
+  cat >>"$root/etc/agent.toml" <<CONF
+tc_lan_ifaces = ["lan0"]
+tc_wan_ifaces = ["wan0", "wan1"]
+CONF
+fi
 
 # Private client, router and upstream networks. Only the router Agent uses the Hub UDS.
-sudo -n unshare -n -- bash -eu -s -- "$root" "$(id -u)" "$(id -g)" "$(command -v python3)" <<'NET' &
-root="$1"
+sudo -n unshare -n -- bash -eu -s -- "$root" "$(id -u)" "$(id -g)" "$(command -v python3)" "$lan" "$wan" "$pppoe" <<'NET' &
+root="$1" lan="$5" wan="$6"
 unshare -n -- sleep 120 & client=$!
 unshare -n -- sleep 120 & upstream=$!
-trap 'kill "$client" "$upstream" ${agent:+"$agent"} ${server:+"$server"} ${local_server:+"$local_server"} 2>/dev/null || true; wait || true' EXIT
+trap 'kill "$client" "$upstream" ${dialer:+"$dialer"} ${isp:+"$isp"} ${agent:+"$agent"} ${server:+"$server"} ${local_server:+"$local_server"} 2>/dev/null || true; wait || true' EXIT
 # A background PID exists before unshare(2) has moved the process. Wait
 # before creating veth peers so neither one lands in the router namespace.
 for child in "$client" "$upstream"; do
@@ -67,31 +81,72 @@ done
 in_client() { nsenter -t "$client" -n -- "$@"; }
 in_server() { nsenter -t "$upstream" -n -- "$@"; }
 ip link set lo up
-ip link add lan0 type veth peer name lan netns "$client"
-ip link add wan0 type veth peer name wan netns "$upstream"
-ip link add wan1 type veth peer name backup netns "$upstream"
+if [[ $wan == ppp0 ]]; then
+  # Numbered modem port plus a Netkit proxy which sorts before the real LAN.
+  ip link add wan1 address 02:00:00:00:00:01 type bridge
+  ip link add port1 type veth peer name backup netns "$upstream"
+  ip link set port1 master wan1
+  ip link set port1 up
+  in_server ip link set backup address 02:00:00:00:00:02
+  ip link add dae0 type netkit mode l2 peer name proxy
+  ip addr add 192.0.10.1/24 dev dae0
+  ip link set proxy up
+  ip link set dae0 up
+  ip link add "$lan" type bridge
+  ip link add port0 type veth peer name lan netns "$client"
+  ip link set port0 master "$lan"
+  ip link set port0 up
+else
+  ip link add lan0 type veth peer name lan netns "$client"
+  ip link add wan0 type veth peer name wan netns "$upstream"
+  ip link add wan1 type veth peer name backup netns "$upstream"
+fi
 ip addr add 203.0.113.1/24 dev wan1
 ip link set wan1 up
 in_server ip addr add 203.0.113.2/24 dev backup
 in_server ip link set backup up
-ip addr add 192.0.2.1/24 dev lan0
-ip addr add 198.51.100.1/24 dev wan0
-ip -6 addr add 2001:db8::1/64 dev lan0 nodad
-ip link set lan0 up
-ip link set wan0 up
+if [[ $wan == ppp0 ]]; then
+  "$4" tests/e2e/pppoe.py wan1 020000000002 & dialer=$!
+  in_server "$4" tests/e2e/pppoe.py backup 020000000001 & isp=$!
+  for _ in {1..80}; do
+    if ip link show ppp0 &>/dev/null && in_server ip link show ppp0 &>/dev/null; then break; fi
+    sleep .05
+  done
+  remote=ppp0
+else
+  remote=wan
+fi
+ip addr add 192.0.2.1/24 dev "$lan"
+ip addr add 198.51.100.1/24 dev "$wan"
+ip -6 addr add 2001:db8::1/64 dev "$lan" nodad
+ip link set "$lan" up
+ip link set "$wan" up
 in_client ip addr add 192.0.2.2/24 dev lan
 in_client ip addr add 192.0.2.3/24 dev lan
 in_client ip -6 addr add 2001:db8::2/64 dev lan nodad
 in_client ip link set lan up
-ip -6 neigh replace 2001:db8::2 lladdr "$(in_client ip -o link show lan | awk '{for(i=1;i<=NF;i++)if($i=="link/ether")print $(i+1)}')" nud permanent dev lan0
-in_client ip -6 neigh replace 2001:db8::1 lladdr "$(ip -o link show lan0 | awk '{for(i=1;i<=NF;i++)if($i=="link/ether")print $(i+1)}')" nud permanent dev lan
+ip -6 neigh replace 2001:db8::2 lladdr "$(in_client ip -o link show lan | awk '{for(i=1;i<=NF;i++)if($i=="link/ether")print $(i+1)}')" nud permanent dev "$lan"
+in_client ip -6 neigh replace 2001:db8::1 lladdr "$(ip -o link show "$lan" | awk '{for(i=1;i<=NF;i++)if($i=="link/ether")print $(i+1)}')" nud permanent dev lan
 in_client ip route add default via 192.0.2.1
-in_server ip addr add 198.51.100.2/24 dev wan
-in_server ip link set wan up
+in_server ip addr add 198.51.100.2/24 dev "$remote"
+in_server ip link set "$remote" up
+if [[ $wan == ppp0 ]]; then
+  ip route add default dev ppp0
+  if [[ $7 == ambiguous ]]; then
+    ip link add link "$lan" name guest0 type vlan id 10
+    ip addr add 192.0.11.1/24 dev guest0
+    ip link set guest0 up
+  fi
+fi
+ip -6 addr add 2001:db8:1::1/64 dev "$wan" nodad
+in_server ip -6 addr add 2001:db8:1::2/64 dev "$remote" nodad
+in_server ip -6 route add 2001:db8::/64 via 2001:db8:1::1 dev "$remote"
+in_client ip -6 route add default via 2001:db8::1
+echo 1 >/proc/sys/net/ipv6/conf/all/forwarding
 echo 1 >/proc/sys/net/ipv4/ip_forward
 nft 'add table ip test'
 nft 'add chain ip test out { type nat hook postrouting priority srcnat; }'
-nft 'add rule ip test out oifname "wan0" masquerade'
+nft "add rule ip test out oifname \"$wan\" masquerade"
 nft 'add rule ip test out oifname "wan1" masquerade'
 caps="+net_admin,+net_raw,+bpf,+perfmon"
 setpriv --reuid "$2" --regid "$3" --clear-groups --inh-caps "$caps" --ambient-caps "$caps" \
@@ -101,6 +156,10 @@ for _ in {1..80}; do
   if [[ -s "$root/run/agent-status.json" ]] && grep -Eq '"module_id":"ebpf_net"[^}]*"samples_emitted":[1-9]' "$root/run/agent-status.json"; then break; fi
   sleep .2
 done
+if [[ $7 == ambiguous ]]; then
+  for _ in {1..200}; do [[ ! -f "$root/stop" ]] || exit 0; sleep .2; done
+  exit 1
+fi
 in_server "$4" - <<'PY' &
 import socket
 s=socket.socket(type=socket.SOCK_DGRAM)
@@ -109,6 +168,9 @@ s.settimeout(8)
 backup=socket.socket(type=socket.SOCK_DGRAM)
 backup.bind(("203.0.113.2",18080))
 backup.settimeout(8)
+v6=socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+v6.bind(("2001:db8:1::2",18080))
+v6.settimeout(8)
 for _ in range(12):
     data,addr=s.recvfrom(512)
     assert addr[0]=="198.51.100.1" and len(data)==100
@@ -116,6 +178,9 @@ for _ in range(12):
 data,addr=backup.recvfrom(512)
 assert addr[0]=="203.0.113.1"
 backup.sendto(data,addr)
+data,addr=v6.recvfrom(512)
+assert addr[0]=="2001:db8::2"
+v6.sendto(data,addr)
 PY
 server=$!
 "$4" - <<'PY' &
@@ -134,7 +199,11 @@ local_server=$!
 sleep .4
 in_client "$4" - <<'PY'
 import socket
-for ip,peer,count in [("192.0.2.2","198.51.100.2",10),("192.0.2.3","198.51.100.2",2),("192.0.2.2","203.0.113.2",1),("192.0.2.2","192.0.2.1",1),("2001:db8::2","2001:db8::1",1)]:
+for ip,peer,count in [
+    ("192.0.2.2","198.51.100.2",10), ("192.0.2.3","198.51.100.2",2),
+    ("192.0.2.2","203.0.113.2",1), ("192.0.2.2","192.0.2.1",1),
+    ("2001:db8::2","2001:db8::1",1), ("2001:db8::2","2001:db8:1::2",1),
+]:
     print(ip,peer,count,flush=True)
     for _ in range(count):
         with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
@@ -150,9 +219,22 @@ for _ in {1..450}; do [[ ! -f "$root/stop" ]] || break; sleep .2; done
 NET
 worker=$!
 endpoint="$url/nodes/dev-local/lan_clients/peers"
+if [[ $pppoe == ambiguous ]]; then
+  for _ in {1..120}; do
+    if grep -q 'tc_interfaces_unresolved' "$root/run/agent-status.json" 2>/dev/null; then break; fi
+    sleep .2
+  done
+  grep -q 'tc_interfaces_unresolved' "$root/run/agent-status.json"
+  api "$endpoint" | jq -e '.total==0 and .offline==false'
+  if [[ -n ${PILOTD_PLAYWRIGHT_CORE:-} && -n ${PILOTD_CHROMIUM:-} ]]; then
+    node tests/e2e/lan-peers-browser.cjs "${url%/api/v1}"
+  fi
+  echo 'PASS ambiguous LAN detection'
+  exit 0
+fi
 for _ in {1..140}; do
   api "$endpoint" >"$root/result"
-  if jq -e 'any(.rows[];.ip=="192.0.2.2" and .upload>=1704)' "$root/result" >/dev/null; then break; fi
+  if jq -e 'any(.rows[];.ip=="192.0.2.2" and .upload>=1704) and any(.rows[];.ip=="2001:db8::2" and .download>=324)' "$root/result" >/dev/null; then break; fi
   sleep .3
 done
 jq . "$root/result"
@@ -162,20 +244,24 @@ awk '{print "Agent clock ticks (user, system)", $14, $15}' "/proc/$pid/stat"
 du -b "$root"/data/hub/pilotd.db*
 mac="$(jq -er '.rows[] | select(.ip=="192.0.2.2") | .mac' "$root/result")"
 for mode in "" /history; do
-  api "$endpoint$mode" | jq -e '
+  api "$endpoint$mode" | jq -e --arg lan "$lan" '
+    all(.rows[];.scope==$lan and .ip!="198.51.100.1" and .ip!="203.0.113.1" and .ip!="2001:db8:1::1") and
     any(.rows[];.ip=="192.0.2.2" and .upload==1704 and .download==2904) and
     any(.rows[];.ip=="192.0.2.3" and .upload==284 and .download==524) and
-    any(.rows[];.ip=="2001:db8::2" and .upload==162 and .download==162)'
-  query="$endpoint$mode?scope=lan0&ip=192.0.2.2&mac=$mac"
+    any(.rows[];.ip=="2001:db8::2" and .upload==324 and .download==324)'
+  query="$endpoint$mode?scope=$lan&ip=192.0.2.2&mac=$mac"
   api "$query" | jq -e '.total==3 and any(.rows[];.peer=="198.51.100.2" and .upload==1420 and .download==2620)
       and any(.rows[];.peer=="192.0.2.1" and .upload==142 and .download==142)'
   if [[ -z "$mode" ]]; then
     api "$query" | tee "$root/paths" | jq '.interfaces'
-    jq -e '.device.upload==1704 and .device.download==2904 and
-      any(.interfaces[];.via=="wan0" and .upload==1420 and .download==2620) and
-      any(.interfaces[];.via=="wan1" and .upload==142 and .download==142) and
+    jq -e --arg wan "$wan" '.device.upload==1704 and .device.download==2904 and
+      any(.interfaces[];.via==$wan and .upload==1420 and .download==2620) and
+      ($wan=="ppp0" or any(.interfaces[];.via=="wan1" and .upload==142 and .download==142)) and
       any(.interfaces[];.via==":local" and .upload==142 and .download==142)' "$root/paths"
-    api "$query&via=wan0" | jq -e '.total==1 and .rows[0].peer=="198.51.100.2"'
+    mac6="$(jq -er '.rows[] | select(.ip=="2001:db8::2") | .mac' "$root/result")"
+    api "$endpoint?scope=$lan&ip=2001:db8::2&mac=$mac6&via=$wan" |
+      jq -e '.total==1 and .rows[0].peer=="2001:db8:1::2" and .rows[0].upload==162 and .rows[0].download==162'
+    api "$query&via=$wan" | jq -e '.total==1 and .rows[0].peer=="198.51.100.2"'
   fi
   api "$query&peer=198.51.100.2" | jq -e 'any(.points[];.up_bps>0 and .down_bps>.up_bps)'
 done

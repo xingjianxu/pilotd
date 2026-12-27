@@ -2,6 +2,8 @@
 
 `pilotd` 面向 Arch Linux 提供 `makepkg` 拆分包（`pkgbase=pilotd`），以及声明式的 `sysusers.d`、`tmpfiles.d` 与 `systemd` 单元文件。
 
+首次使用请从[安装与更新](./installation.md)开始。已安装软件包的用户可以直接[启动 Hub 并接入 Agent](./quick-start.md)。
+
 ## Arch Linux `pacman` 拆分包
 
 | 子包 | 安装内容 | 适用节点 |
@@ -102,7 +104,7 @@ state_dir = "/var/lib/pilotd/agent"
 [hub]
 transport = "tls"
 url = "https://hub.example.internal:8443"
-ca_cert = "/etc/pilotd/certs/ca.pem"
+ca_cert = "/etc/pilotd/hub-ca.pem"
 server_name = "hub.example.internal"
 token_file = "/etc/pilotd/agent.token"
 http2_keepalive_secs = 20
@@ -110,7 +112,7 @@ http2_keepalive_timeout_secs = 45
 ```
 
 - `url` 必须以 `https://` 开头，拒绝明文 `http://`。
-- 如需自定义信任根，设置 `ca_cert` 并在 `server_name` 中匹配证书 SAN/CN。
+- 如需自定义信任根，设置 `ca_cert` 并在 `server_name` 中匹配证书 SAN。
 - 无需在远端 Agent 上放行任何入站端口，仅需允许出站访问 Hub 端口。
 
 ## 反向代理与管理面隔离

@@ -7,14 +7,14 @@ hero:
   tagline: 面向 Arch Linux 软路由与多节点 Linux 主机，极低资源占用、零外部进程派生、单二进制内嵌 Web 控制台。
   actions:
     - theme: brand
-      text: 快速开始
+      text: 安装与更新
+      link: /guide/installation
+    - theme: alt
+      text: 首次配置与启动
       link: /guide/quick-start
     - theme: alt
-      text: 架构设计
-      link: /ARCHITECTURE
-    - theme: alt
-      text: 生产部署
-      link: /guide/deployment
+      text: 服务管理与排错
+      link: /guide/troubleshooting
     - theme: alt
       text: GitHub
       link: https://github.com/xingjianxu/pilotd

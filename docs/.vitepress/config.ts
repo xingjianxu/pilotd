@@ -92,7 +92,10 @@ export default defineConfig({
           text: '入门',
           items: [
             { text: '项目概览', link: '/guide/overview' },
-            { text: '快速开始', link: '/guide/quick-start' },
+            { text: '安装与更新', link: '/guide/installation' },
+            { text: '首次配置与启动', link: '/guide/quick-start' },
+            { text: '为内网生成证书', link: '/guide/certificates' },
+            { text: '服务管理与排错', link: '/guide/troubleshooting' },
           ],
         },
         {

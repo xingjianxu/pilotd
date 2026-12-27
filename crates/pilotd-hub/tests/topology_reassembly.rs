@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -13,11 +12,7 @@ use pilotd_proto::v1::{
     CoverageState, InterfaceInfo, MetricBatch, MetricBatchFrame, NeighborEntry, RouteEntry,
     TelemetryFrame, TopologySnapshot, WireGuardPeer,
 };
-use rcgen::generate_simple_self_signed;
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
@@ -28,35 +23,15 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn tls_client(ca_pem: &[u8]) -> ClientConfig {
-    let mut roots = RootCertStore::empty();
-    for c in rustls_pemfile::certs(&mut &ca_pem[..]).map(|r| r.unwrap()) {
-        roots.add(c).unwrap();
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
-async fn https_req(
+async fn http_req(
     addr: std::net::SocketAddr,
-    ca_pem: &[u8],
     method: &str,
     path: &str,
     cookie: Option<&str>,
     body: Option<&str>,
 ) -> (u16, Option<String>, String) {
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
-    let tls = connector
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap();
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
         .await
         .unwrap();
     tokio::spawn(async move {
@@ -94,20 +69,12 @@ async fn https_req(
 #[tokio::test]
 async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     let dir = temp_dir("reassembly");
-    let cert = generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let cert_path = dir.join("server.pem");
-    let key_path = dir.join("server.key");
-    std::fs::write(&cert_path, cert.cert.pem()).unwrap();
-    std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
-    let ca_pem = cert.cert.pem().into_bytes();
 
     let cfg = HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: Some(dir.join("hub.sock")),
             uds_mode: "0660".into(),
-            tls_cert: cert_path,
-            tls_key: key_path,
             http2_keepalive_secs: 30,
             http2_keepalive_timeout_secs: 10,
         },
@@ -126,9 +93,8 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     let addr = srv.listen_addr;
 
     // Login & WS subscribe to node detail view.
-    let (login_status, cookie, _) = https_req(
+    let (login_status, cookie, _) = http_req(
         addr,
-        &ca_pem,
         "POST",
         "/api/v1/auth/login",
         None,
@@ -139,9 +105,8 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     let cookie = cookie.unwrap();
 
     // Before any topology arrives, endpoint returns 200 no_data (no console 404).
-    let (st0, _, body0) = https_req(
+    let (st0, _, body0) = http_req(
         addr,
-        &ca_pem,
         "GET",
         "/api/v1/nodes/node-topo/topology",
         Some(&cookie),
@@ -153,21 +118,15 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     assert_eq!(empty_json["coverage"], "no_data");
 
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let tls = TlsConnector::from(Arc::new(tls_client(&ca_pem)))
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap();
-    let mut req = format!("wss://127.0.0.1:{}/api/v1/ws", addr.port())
+    let mut req = format!("ws://127.0.0.1:{}/api/v1/ws", addr.port())
         .into_client_request()
         .unwrap();
     req.headers_mut().insert("cookie", cookie.parse().unwrap());
     req.headers_mut().insert(
         "origin",
-        format!("https://127.0.0.1:{}", addr.port())
-            .parse()
-            .unwrap(),
+        format!("http://127.0.0.1:{}", addr.port()).parse().unwrap(),
     );
-    let (mut ws, _) = tokio_tungstenite::client_async(req, tls).await.unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(req, tcp).await.unwrap();
     ws.send(WsMsg::Text(
         serde_json::json!({
             "type": "subscribe",
@@ -302,9 +261,8 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     }
 
     // Verify REST returns reassembled snapshot with zero private/preshared key substrings.
-    let (st1, _, body1) = https_req(
+    let (st1, _, body1) = http_req(
         addr,
-        &ca_pem,
         "GET",
         "/api/v1/nodes/node-topo/topology",
         Some(&cookie),

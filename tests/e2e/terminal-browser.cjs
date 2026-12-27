@@ -40,7 +40,7 @@ async function run() {
       const info = await (await fetch("/api/v1/auth/session")).json();
       const csrf_token = mode === "denied" ? "invalid" : info.csrf_token;
       return new Promise((resolve) => {
-        const ws = new WebSocket("wss://" + location.host + "/api/v1/nodes/dev-local/terminal/ws");
+        const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/nodes/dev-local/terminal/ws");
         const timer = setTimeout(() => { ws.close(); resolve("timeout"); }, 16000);
         ws.onopen = () => ws.send(JSON.stringify({ csrf_token, password, cols: 80, rows: 24 }));
         ws.onmessage = ({ data }) => {

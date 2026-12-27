@@ -1,7 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -12,103 +11,30 @@ use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use pilotd_agent::transport::AgentGrpcClient;
 use pilotd_hub::config::{AuthConfig, HubConfig, RuntimeConfig, ServerConfig, StorageConfig};
-use pilotd_hub::{load_tls_config, start_server};
+use pilotd_hub::start_server;
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::{AgentControl, FlowSnapshot, HelloReq, TelemetryFrame};
 use pilotd_proto::PROTOCOL_VERSION;
-use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyPair, SanType};
 use rusqlite::Connection;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ProtocolVersion, RootCertStore};
 use serde_json::{json, Value};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::mpsc;
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Uri};
+use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Code;
 use tower::service_fn;
 
-fn generate_test_certs(
-    dir: &Path,
-) -> (
-    std::path::PathBuf,
-    std::path::PathBuf,
-    std::path::PathBuf,
-    std::path::PathBuf,
-) {
-    fs::create_dir_all(dir).unwrap();
-    let mut ca_params = CertificateParams::default();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let mut ca_dn = DistinguishedName::new();
-    ca_dn.push(rcgen::DnType::CommonName, "pilotd-test-ca");
-    ca_params.distinguished_name = ca_dn;
-    let ca_key = KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-
-    let mut srv_params =
-        CertificateParams::new(vec!["localhost".into(), "hub.pilotd.test".into()]).unwrap();
-    srv_params
-        .subject_alt_names
-        .push(SanType::IpAddress("127.0.0.1".parse().unwrap()));
-    let mut srv_dn = DistinguishedName::new();
-    srv_dn.push(rcgen::DnType::CommonName, "hub.pilotd.test");
-    srv_params.distinguished_name = srv_dn;
-    let srv_key = KeyPair::generate().unwrap();
-    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
-
-    let mut bad_ca_params = CertificateParams::default();
-    bad_ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let bad_ca_key = KeyPair::generate().unwrap();
-    let bad_ca_cert = bad_ca_params.self_signed(&bad_ca_key).unwrap();
-
-    let ca_pem = dir.join("ca.pem");
-    let srv_pem = dir.join("server.pem");
-    let srv_key_pem = dir.join("server.key");
-    let bad_ca_pem = dir.join("bad-ca.pem");
-    fs::write(&ca_pem, ca_cert.pem()).unwrap();
-    fs::write(&srv_pem, srv_cert.pem()).unwrap();
-    fs::write(&srv_key_pem, srv_key.serialize_pem()).unwrap();
-    fs::write(&bad_ca_pem, bad_ca_cert.pem()).unwrap();
-    (ca_pem, srv_pem, srv_key_pem, bad_ca_pem)
-}
-
-fn tls_client_config(ca_pem: &Path, alpn: Vec<Vec<u8>>) -> Arc<ClientConfig> {
-    let bytes = fs::read(ca_pem).unwrap();
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut bytes.as_slice())
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let mut roots = RootCertStore::empty();
-    for c in certs {
-        roots.add(c).unwrap();
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    cfg.alpn_protocols = alpn;
-    Arc::new(cfg)
-}
-
-async fn https_h1_request(
+async fn http_h1_request(
     port: u16,
-    ca_pem: &Path,
     method: &str,
     path: &str,
     headers: Vec<(&str, String)>,
     body: Option<Value>,
-) -> (StatusCode, http::HeaderMap, String, Option<ProtocolVersion>) {
+) -> (StatusCode, http::HeaderMap, String) {
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let connector = TlsConnector::from(tls_client_config(ca_pem, vec![b"http/1.1".to_vec()]));
-    let sni = ServerName::try_from("localhost").unwrap();
-    let tls = connector.connect(sni, tcp).await.unwrap();
-    let tls_ver = tls.get_ref().1.protocol_version();
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
         .await
         .unwrap();
     tokio::spawn(async move {
@@ -137,22 +63,13 @@ async fn https_h1_request(
         status,
         resp_headers,
         String::from_utf8_lossy(&resp_body).into_owned(),
-        tls_ver,
     )
 }
 
-async fn https_h2_get(
-    port: u16,
-    ca_pem: &Path,
-    path: &str,
-) -> (StatusCode, String, Version, Option<ProtocolVersion>) {
+async fn http_h2_get(port: u16, path: &str) -> (StatusCode, String, Version) {
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let connector = TlsConnector::from(tls_client_config(ca_pem, vec![b"h2".to_vec()]));
-    let sni = ServerName::try_from("localhost").unwrap();
-    let tls = connector.connect(sni, tcp).await.unwrap();
-    let tls_ver = tls.get_ref().1.protocol_version();
     let (mut sender, conn) =
-        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp))
             .await
             .unwrap();
     tokio::spawn(async move {
@@ -160,19 +77,14 @@ async fn https_h2_get(
     });
     let req = Request::builder()
         .method("GET")
-        .uri(format!("https://127.0.0.1:{port}{path}"))
+        .uri(format!("http://127.0.0.1:{port}{path}"))
         .body(Full::new(Bytes::new()))
         .unwrap();
     let resp = sender.send_request(req).await.unwrap();
     let ver = resp.version();
     let status = resp.status();
     let body = resp.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        String::from_utf8_lossy(&body).into_owned(),
-        ver,
-        tls_ver,
-    )
+    (status, String::from_utf8_lossy(&body).into_owned(), ver)
 }
 
 async fn connect_uds_channel(uds: &Path) -> Channel {
@@ -190,21 +102,12 @@ async fn connect_uds_channel(uds: &Path) -> Channel {
         .unwrap()
 }
 
-async fn connect_tls_channel(
-    port: u16,
-    ca_pem: &Path,
-    domain: &str,
-) -> Result<Channel, tonic::transport::Error> {
-    let pem = fs::read(ca_pem).unwrap();
-    let tls = ClientTlsConfig::new()
-        .ca_certificate(Certificate::from_pem(pem))
-        .domain_name(domain.to_string());
-    Endpoint::from_shared(format!("https://127.0.0.1:{port}"))
-        .unwrap()
-        .tls_config(tls)
-        .unwrap()
-        .connect()
+async fn connect_h2c_channel(port: u16) -> Channel {
+    let cfg: pilotd_agent::config::HubLinkConfig =
+        toml::from_str(&format!("transport='http'\nurl='http://127.0.0.1:{port}'")).unwrap();
+    pilotd_agent::transport::connect_hub_channel(&cfg)
         .await
+        .unwrap()
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -214,35 +117,19 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     p
 }
 
-#[test]
-fn missing_or_corrupt_tls_cert_fails_without_plaintext_fallback() {
-    let dir = temp_dir("bad-tls");
-    assert!(load_tls_config(&dir.join("missing.pem"), &dir.join("missing.key")).is_err());
-    let bad_cert = dir.join("bad.pem");
-    let bad_key = dir.join("bad.key");
-    fs::write(&bad_cert, b"not a pem").unwrap();
-    fs::write(&bad_key, b"not a key").unwrap();
-    assert!(load_tls_config(&bad_cert, &bad_key).is_err());
-    let _ = fs::remove_dir_all(&dir);
-}
-
 #[tokio::test]
-async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
+async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     let dir = temp_dir("full");
-    let certs = dir.join("certs");
     let data = dir.join("data");
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
     let uds = run.join("hub.sock");
-    let (ca_pem, srv_pem, srv_key, bad_ca_pem) = generate_test_certs(&certs);
 
     let cfg = HubConfig {
         server: ServerConfig {
             listen: "0.0.0.0:0".into(),
             uds_path: Some(uds.clone()),
             uds_mode: "0660".into(),
-            tls_cert: srv_pem,
-            tls_key: srv_key,
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
@@ -258,6 +145,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 3,
+            public_https: false,
             trusted_origins: vec!["https://trusted.pilotd.test".into()],
         },
         ws: Default::default(),
@@ -271,28 +159,24 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         0o660
     );
 
-    // 1. Single-port TLS 1.3 serves HTTP/1.1 & HTTP/2 & rejects unauthenticated session API.
-    let (st1, _, body1, tls1) =
-        https_h1_request(port, &ca_pem, "GET", "/healthz", vec![], None).await;
+    // 1. Single port serves HTTP/1.1 & HTTP/2 & rejects unauthenticated session API.
+    let (st1, _, body1) = http_h1_request(port, "GET", "/healthz", vec![], None).await;
     assert_eq!(st1, StatusCode::OK);
-    assert_eq!(tls1, Some(ProtocolVersion::TLSv1_3));
     assert!(body1.contains("HTTP/1.1"));
 
-    let (st2, body2, ver2, tls2) = https_h2_get(port, &ca_pem, "/healthz").await;
+    let (st2, body2, ver2) = http_h2_get(port, "/healthz").await;
     assert_eq!(st2, StatusCode::OK);
     assert_eq!(ver2, Version::HTTP_2);
-    assert_eq!(tls2, Some(ProtocolVersion::TLSv1_3));
     assert!(body2.contains("HTTP/2"));
 
-    let (st_unauth, _, _, _) =
-        https_h1_request(port, &ca_pem, "GET", "/api/v1/auth/session", vec![], None).await;
+    let (st_unauth, _, _) =
+        http_h1_request(port, "GET", "/api/v1/auth/session", vec![], None).await;
     assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
 
     // 2. Wrong password hits 401 and rate limiter returns 429 + Retry-After after 3 failures.
     for _ in 0..3 {
-        let (st, _, _, _) = https_h1_request(
+        let (st, _, _) = http_h1_request(
             port,
-            &ca_pem,
             "POST",
             "/api/v1/auth/login",
             vec![],
@@ -301,9 +185,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
     }
-    let (st_429, hdrs_429, _, _) = https_h1_request(
+    let (st_429, hdrs_429, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/auth/login",
         vec![],
@@ -322,8 +205,6 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             listen: "0.0.0.0:0".into(),
             uds_path: Some(uds.clone()),
             uds_mode: "0660".into(),
-            tls_cert: certs.join("server.pem"),
-            tls_key: certs.join("server.key"),
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
@@ -339,6 +220,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 10,
+            public_https: false,
             trusted_origins: vec![],
         },
         ws: Default::default(),
@@ -348,12 +230,11 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let port = handles.listen_addr.port();
 
     // 3. Login with fixed password "1", verify cookie flags and no password-change reminder.
-    let (st_ok, hdrs, login_body, _) = https_h1_request(
+    let (st_ok, hdrs, login_body) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/auth/login",
-        vec![],
+        vec![("x-forwarded-proto", "https".into())],
         Some(json!({ "password": "1" })),
     )
     .await;
@@ -361,7 +242,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let set_cookie = hdrs.get(SET_COOKIE).unwrap().to_str().unwrap().to_string();
     assert!(set_cookie.contains("pilotd_session="));
     assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("Secure"));
+    assert!(!set_cookie.contains("Secure"));
     assert!(set_cookie.contains("SameSite=Strict"));
     assert!(set_cookie.contains("Path=/"));
     assert!(!login_body.to_lowercase().contains("change_password"));
@@ -371,9 +252,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let csrf = login_json["csrf_token"].as_str().unwrap().to_string();
 
     // 4. CSRF enforced on write ops.
-    let (st_no_csrf, _, _, _) = https_h1_request(
+    let (st_no_csrf, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/tokens",
         vec![(COOKIE.as_str(), cookie_pair.clone())],
@@ -382,9 +262,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     .await;
     assert_eq!(st_no_csrf, StatusCode::FORBIDDEN);
 
-    let (st_bad_csrf, _, _, _) = https_h1_request(
+    let (st_bad_csrf, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/tokens",
         vec![
@@ -397,9 +276,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(st_bad_csrf, StatusCode::FORBIDDEN);
 
     // 5. Issue tokens for node-a and node-b; inspect DB proving zero plaintext stored.
-    let (st_tok_a, _, tok_a_body, _) = https_h1_request(
+    let (st_tok_a, _, tok_a_body) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/tokens",
         vec![
@@ -415,9 +293,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     let tok_a_plain = tok_a_json["token"].as_str().unwrap().to_string();
     assert!(tok_a_plain.starts_with("plt_"));
 
-    let (st_tok_b, _, tok_b_body, _) = https_h1_request(
+    let (st_tok_b, _, tok_b_body) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/tokens",
         vec![
@@ -433,9 +310,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .unwrap()
         .to_string();
 
-    let (st_list, _, list_body, _) = https_h1_request(
+    let (st_list, _, list_body) = http_h1_request(
         port,
-        &ca_pem,
         "GET",
         "/api/v1/tokens",
         vec![(COOKIE.as_str(), cookie_pair.clone())],
@@ -468,21 +344,17 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         assert_ne!(b, tok_a_plain.as_bytes());
     }
 
-    // 6. Multi-node gRPC over TLS 1.3 and UDS; wrong CA / wrong SNI / cross-node token rejected.
-    assert!(connect_tls_channel(port, &bad_ca_pem, "localhost")
+    // 6. Multi-node gRPC over h2c and UDS; HTTPS clients cannot downgrade.
+    let tls: pilotd_agent::config::HubLinkConfig =
+        toml::from_str(&format!("transport='tls'\nurl='https://127.0.0.1:{port}'")).unwrap();
+    assert!(pilotd_agent::transport::connect_hub_channel(&tls)
         .await
         .is_err());
-    assert!(connect_tls_channel(port, &ca_pem, "wrong.example")
-        .await
-        .is_err());
-
-    let tls_ch = connect_tls_channel(port, &ca_pem, "hub.pilotd.test")
-        .await
-        .unwrap();
+    let h2c_ch = connect_h2c_channel(port).await;
     let uds_ch = connect_uds_channel(&uds).await;
 
-    // Cross-node token rejected on TLS
-    let mut bad_client = AgentGrpcClient::new(tls_ch.clone(), "node-b", Some(tok_a_plain.clone()));
+    // Cross-node token rejected on h2c
+    let mut bad_client = AgentGrpcClient::new(h2c_ch.clone(), "node-b", Some(tok_a_plain.clone()));
     let (_tx, rx) = mpsc::channel(2);
     assert_eq!(
         bad_client.open_control_stream(rx).await.unwrap_err().code(),
@@ -529,8 +401,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         Some(HubCtrlBody::HelloAck(_))
     ));
 
-    // node-a establishes ControlStream + TelemetryStream + FlowStream over TLS 1.3
-    let mut client_a = AgentGrpcClient::new(tls_ch.clone(), "node-a", Some(tok_a_plain.clone()));
+    // node-a establishes ControlStream + TelemetryStream + FlowStream over h2c
+    let mut client_a = AgentGrpcClient::new(h2c_ch.clone(), "node-a", Some(tok_a_plain.clone()));
     let (a_ctrl_tx, a_ctrl_rx) = mpsc::channel(4);
     a_ctrl_tx
         .send(AgentControl {
@@ -615,9 +487,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         ]
     };
     let list = || Some(serde_json::json!({"scope":"list"}));
-    let (status, ..) = https_h1_request(
+    let (status, ..) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/nodes/node-b/processes",
         authorized(),
@@ -625,7 +496,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    let (status, ..) = https_h1_request(port, &ca_pem, "POST", process, cookie(), list()).await;
+    let (status, ..) = http_h1_request(port, "POST", process, cookie(), list()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_other_tx, other_rx) = mpsc::channel(1);
     assert_eq!(
@@ -657,8 +528,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .await
             .unwrap();
     };
-    let read = https_h1_request(port, &ca_pem, "POST", process, authorized(), list());
-    let ((), (status, headers, body, _)) = tokio::join!(respond, read);
+    let read = http_h1_request(port, "POST", process, authorized(), list());
+    let ((), (status, headers, body)) = tokio::join!(respond, read);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
@@ -674,10 +545,10 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             StatusCode::BAD_REQUEST,
         ),
     ] {
-        let (status, ..) = https_h1_request(port, &ca_pem, "GET", url, cookie(), None).await;
+        let (status, ..) = http_h1_request(port, "GET", url, cookie(), None).await;
         assert_eq!(status, expected);
     }
-    let (status, ..) = https_h1_request(port, &ca_pem, "GET", users, vec![], None).await;
+    let (status, ..) = http_h1_request(port, "GET", users, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_tx, rx) = mpsc::channel(1);
     assert_eq!(
@@ -714,7 +585,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .await
             .unwrap();
         };
-        let read = https_h1_request(port, &ca_pem, "GET", users, cookie(), None);
+        let read = http_h1_request(port, "GET", users, cookie(), None);
         let ((), (status, headers, ..)) = tokio::join!(respond, read);
         assert_eq!(status, expected);
         assert_eq!(headers["cache-control"], "no-store");
@@ -722,15 +593,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
 
     // Legacy peers keep other streams, but cannot open or answer disk queries.
     let disks = "/api/v1/nodes/node-a/disks";
-    let (status, ..) = https_h1_request(
-        port,
-        &ca_pem,
-        "GET",
-        "/api/v1/nodes/node-b/disks",
-        cookie(),
-        None,
-    )
-    .await;
+    let (status, ..) =
+        http_h1_request(port, "GET", "/api/v1/nodes/node-b/disks", cookie(), None).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     let (_other_tx, other_rx) = mpsc::channel(1);
     assert_eq!(
@@ -746,11 +610,11 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .open_disk_stream(&conn_id_a, disk_rx)
         .await
         .unwrap();
-    let (status, ..) = https_h1_request(port, &ca_pem, "GET", disks, vec![], None).await;
+    let (status, ..) = http_h1_request(port, "GET", disks, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, ..) = https_h1_request(port, &ca_pem, "POST", disks, cookie(), None).await;
+    let (status, ..) = http_h1_request(port, "POST", disks, cookie(), None).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let query = https_h1_request(port, &ca_pem, "GET", disks, cookie(), None);
+    let query = http_h1_request(port, "GET", disks, cookie(), None);
     let respond = async {
         use pilotd_proto::v1::{DiskFilesystem, DiskResponse, DiskSubvolume};
         let id = tokio::time::timeout(Duration::from_secs(3), disk_in.message())
@@ -759,7 +623,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .unwrap()
             .unwrap()
             .request_id;
-        let (status, ..) = https_h1_request(port, &ca_pem, "GET", disks, cookie(), None).await;
+        let (status, ..) = http_h1_request(port, "GET", disks, cookie(), None).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         disk_tx
             .send(DiskResponse {
@@ -795,7 +659,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .await
             .unwrap();
     };
-    let ((), (status, headers, body, _)) = tokio::join!(respond, query);
+    let ((), (status, headers, body)) = tokio::join!(respond, query);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let result: Value = serde_json::from_str(&body).unwrap();
@@ -819,18 +683,18 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .open_dhcp_stream(&conn_id_a, dhcp_rx)
         .await
         .unwrap();
-    let (status, ..) = https_h1_request(port, &ca_pem, "GET", dhcp, vec![], None).await;
+    let (status, ..) = http_h1_request(port, "GET", dhcp, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, ..) = https_h1_request(port, &ca_pem, "POST", dhcp, cookie(), None).await;
+    let (status, ..) = http_h1_request(port, "POST", dhcp, cookie(), None).await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-    let query = https_h1_request(port, &ca_pem, "GET", dhcp, cookie(), None);
+    let query = http_h1_request(port, "GET", dhcp, cookie(), None);
     let serve = async {
         let req = tokio::time::timeout(Duration::from_secs(3), dhcp_in.message())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        let (status, ..) = https_h1_request(port, &ca_pem, "GET", dhcp, cookie(), None).await;
+        let (status, ..) = http_h1_request(port, "GET", dhcp, cookie(), None).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         dhcp_tx
             .send(pilotd_proto::v1::DhcpResponse {
@@ -848,7 +712,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .await
             .unwrap();
     };
-    let ((), (status, headers, body, _)) = tokio::join!(serve, query);
+    let ((), (status, headers, body)) = tokio::join!(serve, query);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let result: Value = serde_json::from_str(&body).unwrap();
@@ -856,19 +720,11 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(result["leases"][0]["mac"], "02:00:00:00:00:ff");
     assert_eq!(result["leases"][0]["expires_at_secs"], 0);
 
-    let (status, ..) = https_h1_request(
-        port,
-        &ca_pem,
-        "GET",
-        &format!("{path}/services"),
-        vec![],
-        None,
-    )
-    .await;
+    let (status, ..) =
+        http_h1_request(port, "GET", &format!("{path}/services"), vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, ..) = https_h1_request(
+    let (status, ..) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("{path}/actions"),
         cookie(),
@@ -876,9 +732,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, ..) = https_h1_request(
+    let (status, ..) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("{path}/actions"),
         vec![
@@ -912,8 +767,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         services_tx.send(response).await.unwrap();
     };
     let log_url = format!("{path}/logs?unit=test.service&cursor=first");
-    let read = https_h1_request(port, &ca_pem, "GET", &log_url, cookie(), None);
-    let ((), (status, headers, body, _)) = tokio::join!(agent, read);
+    let read = http_h1_request(port, "GET", &log_url, cookie(), None);
+    let ((), (status, headers, body)) = tokio::join!(agent, read);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let page: Value = serde_json::from_str(&body).unwrap();
@@ -922,9 +777,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
 
     let system_url = format!("{path}/system-logs");
     for suffix in ["?category=unknown", "?max_priority=8", "?unit=test.service"] {
-        let (status, ..) = https_h1_request(
+        let (status, ..) = http_h1_request(
             port,
-            &ca_pem,
             "GET",
             &format!("{system_url}{suffix}"),
             cookie(),
@@ -933,7 +787,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
-    let (status, ..) = https_h1_request(port, &ca_pem, "GET", &system_url, vec![], None).await;
+    let (status, ..) = http_h1_request(port, "GET", &system_url, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let filtered = format!("{system_url}?category=login&max_priority=6&cursor=boundary");
     let agent = async {
@@ -958,8 +812,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
             .await
             .unwrap();
     };
-    let read = https_h1_request(port, &ca_pem, "GET", &filtered, cookie(), None);
-    let ((), (status, headers, body, _)) = tokio::join!(agent, read);
+    let read = http_h1_request(port, "GET", &filtered, cookie(), None);
+    let ((), (status, headers, body)) = tokio::join!(agent, read);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     let page: Value = serde_json::from_str(&body).unwrap();
@@ -968,9 +822,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(page["entries"], json!([]));
 
     // 7. Rotate node-a token: both old and new tokens authenticate during grace window.
-    let (st_rot, _, rot_body, _) = https_h1_request(
+    let (st_rot, _, rot_body) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("/api/v1/tokens/{tok_a_id}/rotate"),
         vec![
@@ -995,9 +848,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .is_some());
 
     // 8. Revoke old node-a token -> closes active Control/Telemetry/Flow streams immediately & rejects new RPC.
-    let (st_rev, _, rev_body, _) = https_h1_request(
+    let (st_rev, _, rev_body) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("/api/v1/tokens/{tok_a_id}/revoke"),
         vec![
@@ -1054,9 +906,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     drop(a_ctrl_tx);
 
     // 9. WebSocket Origin enforcement + logout immediately closes WS.
-    let (st_bad_origin, _, _, _) = https_h1_request(
+    let (st_bad_origin, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "GET",
         "/api/v1/ws",
         vec![
@@ -1069,11 +920,7 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(st_bad_origin, StatusCode::FORBIDDEN);
 
     let ws_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let ws_tls = TlsConnector::from(tls_client_config(&ca_pem, vec![b"http/1.1".to_vec()]))
-        .connect(ServerName::try_from("localhost").unwrap(), ws_tcp)
-        .await
-        .unwrap();
-    let mut ws_req = format!("wss://127.0.0.1:{port}/api/v1/ws")
+    let mut ws_req = format!("ws://127.0.0.1:{port}/api/v1/ws")
         .into_client_request()
         .unwrap();
     ws_req
@@ -1081,8 +928,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
         .insert(COOKIE, cookie_pair.parse().unwrap());
     ws_req
         .headers_mut()
-        .insert(ORIGIN, format!("https://127.0.0.1:{port}").parse().unwrap());
-    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tls)
+        .insert(ORIGIN, format!("http://127.0.0.1:{port}").parse().unwrap());
+    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tcp)
         .await
         .unwrap();
     ws_stream.send(WsMsg::Text("ping:42".into())).await.unwrap();
@@ -1090,9 +937,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(reply.into_text().unwrap(), "pong:42");
 
     // Missing/wrong CSRF rejected on rotate, revoke, and logout
-    let (st_rot_nocsrf, _, _, _) = https_h1_request(
+    let (st_rot_nocsrf, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("/api/v1/tokens/{tok_a_id}/rotate"),
         vec![(COOKIE.as_str(), cookie_pair.clone())],
@@ -1100,9 +946,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     )
     .await;
     assert_eq!(st_rot_nocsrf, StatusCode::FORBIDDEN);
-    let (st_rev_nocsrf, _, _, _) = https_h1_request(
+    let (st_rev_nocsrf, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         &format!("/api/v1/tokens/{tok_a_id}/revoke"),
         vec![(COOKIE.as_str(), cookie_pair.clone())],
@@ -1110,9 +955,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     )
     .await;
     assert_eq!(st_rev_nocsrf, StatusCode::FORBIDDEN);
-    let (st_out_nocsrf, _, _, _) = https_h1_request(
+    let (st_out_nocsrf, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/auth/logout",
         vec![(COOKIE.as_str(), cookie_pair.clone())],
@@ -1121,9 +965,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     .await;
     assert_eq!(st_out_nocsrf, StatusCode::FORBIDDEN);
 
-    let (st_out, _, _, _) = https_h1_request(
+    let (st_out, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/auth/logout",
         vec![
@@ -1145,9 +988,8 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
     ));
 
     // Session cookie now invalid
-    let (st_gone, _, _, _) = https_h1_request(
+    let (st_gone, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "GET",
         "/api/v1/auth/session",
         vec![(COOKIE.as_str(), cookie_pair)],
@@ -1164,16 +1006,12 @@ async fn single_port_tls13_auth_sessions_ws_and_token_lifecycle() {
 #[tokio::test]
 async fn pre_hello_revocation_and_expired_token_rotation_rules() {
     let dir = temp_dir("prehello-expiry");
-    let certs = dir.join("certs");
     let data = dir.join("data");
-    let (ca_pem, srv_pem, srv_key, _) = generate_test_certs(&certs);
     let cfg = HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: None,
             uds_mode: "0660".into(),
-            tls_cert: srv_pem,
-            tls_key: srv_key,
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
@@ -1189,6 +1027,7 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
             shell_nodes: Some(vec![]),
             session_ttl_secs: 3600,
             login_rate_limit_per_min: 10,
+            public_https: false,
             trusted_origins: vec![],
         },
         ws: Default::default(),
@@ -1199,9 +1038,7 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
 
     // 1. Pre-HelloReq revocation immediately closes pending ControlStream and rejects delayed HelloReq.
     let pre = handles.tokens.issue("node-pre", "prehello", None).unwrap();
-    let ch = connect_tls_channel(port, &ca_pem, "localhost")
-        .await
-        .unwrap();
+    let ch = connect_h2c_channel(port).await;
     let mut client = AgentGrpcClient::new(ch.clone(), "node-pre", Some(pre.token.clone()));
     let (ctrl_tx, ctrl_rx) = mpsc::channel(4);
     let mut ctrl_in = client.open_control_stream(ctrl_rx).await.unwrap();
@@ -1260,18 +1097,14 @@ async fn pre_hello_revocation_and_expired_token_rotation_rules() {
 }
 
 #[tokio::test]
-async fn session_expiry_closes_active_websocket() {
+async fn proxied_session_expiry_closes_active_websocket() {
     let dir = temp_dir("expiry");
-    let certs = dir.join("certs");
     let data = dir.join("data");
-    let (ca_pem, srv_pem, srv_key, _) = generate_test_certs(&certs);
     let cfg = HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: None,
             uds_mode: "0660".into(),
-            tls_cert: srv_pem,
-            tls_key: srv_key,
             http2_keepalive_secs: 20,
             http2_keepalive_timeout_secs: 45,
         },
@@ -1287,6 +1120,7 @@ async fn session_expiry_closes_active_websocket() {
             shell_nodes: Some(vec![]),
             session_ttl_secs: 1,
             login_rate_limit_per_min: 10,
+            public_https: true,
             trusted_origins: vec![],
         },
         ws: Default::default(),
@@ -1295,15 +1129,15 @@ async fn session_expiry_closes_active_websocket() {
     let (handles, server_task) = start_server(cfg).await.unwrap();
     let port = handles.listen_addr.port();
 
-    let (_, hdrs, _, _) = https_h1_request(
+    let (_, hdrs, _) = http_h1_request(
         port,
-        &ca_pem,
         "POST",
         "/api/v1/auth/login",
         vec![],
         Some(json!({ "password": "1" })),
     )
     .await;
+    assert!(hdrs[SET_COOKIE].to_str().unwrap().contains("; Secure;"));
     let cookie_pair = hdrs
         .get(SET_COOKIE)
         .unwrap()
@@ -1315,11 +1149,7 @@ async fn session_expiry_closes_active_websocket() {
         .to_string();
 
     let ws_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let ws_tls = TlsConnector::from(tls_client_config(&ca_pem, vec![b"http/1.1".to_vec()]))
-        .connect(ServerName::try_from("localhost").unwrap(), ws_tcp)
-        .await
-        .unwrap();
-    let mut ws_req = format!("wss://127.0.0.1:{port}/api/v1/ws")
+    let mut ws_req = format!("ws://127.0.0.1:{port}/api/v1/ws")
         .into_client_request()
         .unwrap();
     ws_req
@@ -1328,7 +1158,7 @@ async fn session_expiry_closes_active_websocket() {
     ws_req
         .headers_mut()
         .insert(ORIGIN, format!("https://127.0.0.1:{port}").parse().unwrap());
-    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tls)
+    let (mut ws_stream, _) = tokio_tungstenite::client_async(ws_req, ws_tcp)
         .await
         .unwrap();
 
@@ -1340,9 +1170,8 @@ async fn session_expiry_closes_active_websocket() {
         None | Some(Ok(WsMsg::Close(_))) | Some(Err(_))
     ));
 
-    let (st, _, _, _) = https_h1_request(
+    let (st, _, _) = http_h1_request(
         port,
-        &ca_pem,
         "GET",
         "/api/v1/auth/session",
         vec![(COOKIE.as_str(), cookie_pair)],

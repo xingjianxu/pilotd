@@ -18,15 +18,12 @@ ring.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 rust-embed.workspace = true
 russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
-rustls.workspace = true
-rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
 tempfile = "3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-rustls.workspace = true
 tokio-stream.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
@@ -45,5 +42,4 @@ time = { workspace = true, features = ["formatting"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 pilotd-agent = { path = "../pilotd-agent" }
-rcgen.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }

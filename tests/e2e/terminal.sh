@@ -27,9 +27,9 @@ touch "$root/etc/agent-vms.ssh-config" "$root/events"
 fixture=$!
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 ./scripts/deploy-dev.sh --runtime-dir "$root" --prebuilt-bin-dir "$bin" --hub-listen "127.0.0.1:$port"
-url="https://127.0.0.1:$port"
+url="http://127.0.0.1:$port"
 api() {
-  curl -sS --max-time 12 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -sS --max-time 12 --noproxy '*' \
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 login() {
@@ -63,9 +63,9 @@ CONFIG
   login
   test "$(api -o /dev/null -w '%{http_code}' "$terminal")" = 503
   if [[ "$key" = pin ]]; then
-    # Exercise remote TLS as well as the UDS used by the rejection scenarios.
-    sed -i 's/transport = "uds"/transport = "tls"/' "$root/etc/agent.toml"
-    sed -i "/^\[hub\]/a url = \"$url\"\nserver_name = \"localhost\"\nca_cert = \"$root/etc/certs/ca.pem\"" "$root/etc/agent.toml"
+    # Exercise remote h2c as well as the UDS used by the rejection scenarios.
+    sed -i 's/transport = "uds"/transport = "http"/' "$root/etc/agent.toml"
+    sed -i "/^\[hub\]/a url = \"$url\"" "$root/etc/agent.toml"
   fi
   if [[ "$key" = other && -n "${PILOTD_TEST_OLD_AGENT:-}" ]]; then
     "$PILOTD_TEST_OLD_AGENT" --config "$root/etc/old.toml" >>"$root/logs/agent.log" 2>&1 &

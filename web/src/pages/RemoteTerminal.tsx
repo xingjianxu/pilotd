@@ -109,7 +109,7 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
     if (!online || !host.current || session.current) return;
     setPhase("connecting");
     setNotice("");
-    const socket = new WebSocket(`wss://${location.host}${path}/ws`);
+    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}/ws`);
     socket.binaryType = "arraybuffer";
     const terminal = new Terminal({
       fontSize: 14, fontFamily: fallbackFont, scrollback: 1500, cursorBlink: true,

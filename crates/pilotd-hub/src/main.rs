@@ -71,16 +71,6 @@ fn main() -> ExitCode {
     };
 
     if check_config {
-        if let Err(e) = cfg.validate(syntax_only) {
-            eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-        if !syntax_only {
-            if let Err(e) = pilotd_hub::load_tls_config(&cfg.server.tls_cert, &cfg.server.tls_key) {
-                eprintln!("error: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
         println!("config ok: {}", cfg_path.display());
         return ExitCode::SUCCESS;
     }

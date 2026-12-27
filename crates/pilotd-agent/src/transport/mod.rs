@@ -80,35 +80,22 @@ pub async fn connect_hub_channel(cfg: &HubLinkConfig) -> Result<Channel, Transpo
                 .await?;
             Ok(channel)
         }
-        "tls" => {
-            let url = cfg
-                .url
-                .clone()
-                .ok_or_else(|| TransportError::Config("hub.url missing".into()))?;
-            if !url.starts_with("https://") {
-                return Err(TransportError::Config(
-                    "hub.url must use https:// (plaintext fallback forbidden)".into(),
-                ));
+        "http" | "tls" => {
+            let uri = cfg.remote_uri().map_err(TransportError::Config)?;
+            let mut endpoint = Endpoint::from(uri);
+            if cfg.transport == "tls" {
+                let mut tls = ClientTlsConfig::new();
+                if let Some(domain) = &cfg.server_name {
+                    tls = tls.domain_name(domain.clone());
+                }
+                if let Some(ca_path) = cfg.ca_cert.as_deref() {
+                    tls = tls.ca_certificate(Certificate::from_pem(fs::read(ca_path)?));
+                } else {
+                    tls = tls.with_enabled_roots();
+                }
+                endpoint = endpoint.tls_config(tls)?;
             }
-            let uri: Uri = url
-                .parse()
-                .map_err(|e| TransportError::Config(format!("invalid hub.url: {e}")))?;
-            let domain = cfg
-                .server_name
-                .clone()
-                .or_else(|| uri.host().map(str::to_string))
-                .ok_or_else(|| TransportError::Config("missing TLS server_name/host".into()))?;
-
-            let mut tls = ClientTlsConfig::new().domain_name(domain);
-            if let Some(ca_path) = cfg.ca_cert.as_deref() {
-                let pem = fs::read(ca_path)?;
-                tls = tls.ca_certificate(Certificate::from_pem(pem));
-            } else {
-                tls = tls.with_enabled_roots();
-            }
-
-            let endpoint = Endpoint::from_shared(url)?
-                .tls_config(tls)?
+            let endpoint = endpoint
                 .connect_timeout(Duration::from_secs(5))
                 .http2_keep_alive_interval(ka)
                 .keep_alive_timeout(ka_to)

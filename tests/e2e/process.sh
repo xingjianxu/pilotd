@@ -35,10 +35,10 @@ mkdir -p "$root/etc"
 touch "$root/etc/agent-vms.ssh-config"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 ./scripts/deploy-dev.sh --runtime-dir "$root" --prebuilt-bin-dir "$bin" --hub-listen "127.0.0.1:$port"
-origin="https://127.0.0.1:$port"
+origin="http://127.0.0.1:$port"
 url="$origin/api/v1"
 http() {
-  curl -sS --max-time 12 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -sS --max-time 12 --noproxy '*' \
     -H 'Content-Type: application/json' "$@"
 }
 api() {

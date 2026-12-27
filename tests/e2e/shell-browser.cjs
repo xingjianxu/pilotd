@@ -29,7 +29,7 @@ async function run() {
     const probe = (mode) => page.evaluate(async (mode) => {
       const { csrf_token } = await (await fetch("/api/v1/auth/session")).json();
       return new Promise((resolve) => {
-        const ws = new WebSocket("wss://" + location.host + "/api/v1/nodes/dev-local/shell/ws");
+        const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/v1/nodes/dev-local/shell/ws");
         ws.onopen = () => ws.send(JSON.stringify({ csrf_token: mode === "csrf" ? "" : csrf_token,
           cols: 80, rows: 24, ...(mode === "override" ? { user: "root" } : {}) }));
         ws.onmessage = ({ data }) => { ws.close(); resolve(data); };

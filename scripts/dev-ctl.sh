@@ -168,27 +168,12 @@ for_each_target() {
 
 hub_health() {
   local sf="$RUN_DIR/hub-status.json"
-  local ca="$ETC_DIR/certs/ca.pem"
   [[ -f "$sf" ]] || { echo "error: hub status file missing: $sf" >&2; return 1; }
   local listen
   listen="$(jq -r '.listen' "$sf")"
   local host_listen="${listen/0.0.0.0/127.0.0.1}"
   host_listen="${host_listen/\[::\]/[::1]}"
-  local url="https://${host_listen}/healthz"
-  if [[ -f "$ETC_DIR/hub-health-name" ]]; then
-    local name
-    read -r name < "$ETC_DIR/hub-health-name"
-    if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
-      echo "error: invalid Hub TLS name in $ETC_DIR/hub-health-name" >&2
-      return 1
-    fi
-    curl -fsS --max-time 5 --noproxy '*' \
-      --resolve "$name:${host_listen##*:}:${host_listen%:*}" "https://$name:${host_listen##*:}/healthz"
-  elif [[ -f "$ca" ]]; then
-    curl -fsS --max-time 5 --cacert "$ca" "$url"
-  else
-    curl -fsS --max-time 5 "$url"
-  fi
+  curl -fsS --max-time 5 --noproxy '*' "http://${host_listen}/healthz"
   echo
 }
 

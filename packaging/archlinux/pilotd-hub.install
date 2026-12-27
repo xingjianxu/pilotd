@@ -1,11 +1,9 @@
 post_install() {
   cat <<'EOF'
 ==> pilotd-hub installed.
-    1. Edit /etc/pilotd/hub.toml and provide TLS cert/key at:
-         /etc/pilotd/certs/server.pem
-         /etc/pilotd/certs/server.key
-       (pilotd-hub refuses to start without valid TLS cert/key.)
-    2. Security note: server.listen defaults to 0.0.0.0:8443 and Web password
+    1. Edit /etc/pilotd/hub.toml. Hub serves plain HTTP only.
+       For HTTPS use a reverse proxy and set auth.public_https = true.
+    2. Security note: server.listen defaults to 0.0.0.0:8080 and Web password
        is fixed to "1". Restrict access with firewall/ACL or a reverse proxy.
        See /usr/share/doc/pilotd-hub/SECURITY.md for details.
     3. Validate config and start the service:
@@ -15,5 +13,6 @@ EOF
 }
 
 post_upgrade() {
+  echo "==> HTTP only. Remove tls_cert/tls_key, restrict direct access and migrate remote Agents before restarting."
   echo "==> pilotd-hub upgraded. Restart to apply: systemctl try-restart pilotd-hub.service"
 }

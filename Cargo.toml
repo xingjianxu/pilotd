@@ -34,19 +34,15 @@ pilotd-proto = { path = "crates/pilotd-proto" }
 prost = "0.13"
 prost-types = "0.13"
 rand = "0.9"
-rcgen = "0.13"
 ring = "0.17"
 rusqlite = { version = "0.33", features = ["bundled"] }
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 thiserror = "2"
 time = "0.3"
 tokio = { version = "1" }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tokio-util = { version = "0.7" }
 toml = "0.8"

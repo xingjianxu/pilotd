@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2 + TLS 1.3（或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -169,7 +169,7 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 
 握手时必须同时通过：
 1. 有效 `pilotd_session` Cookie；否则返回 `401`。
-2. `Origin` 请求头须匹配 `https://<Host>` 或 `auth.trusted_origins`；缺失或不匹配返回 `403`。
+2. `Origin` 请求头须匹配 `http://<Host>`（`auth.public_https = true` 时为 `https://<Host>`） 或 `auth.trusted_origins`；缺失或不匹配返回 `403`。
 
 ### 客户端消息（`WsClientMessage`）
 

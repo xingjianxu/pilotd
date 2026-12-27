@@ -283,6 +283,37 @@ pub struct HubLinkConfig {
     pub http2_keepalive_timeout_secs: u64,
 }
 
+impl HubLinkConfig {
+    pub(crate) fn remote_uri(&self) -> Result<tonic::transport::Uri, String> {
+        let scheme = match self.transport.as_str() {
+            "http" => {
+                if self.ca_cert.is_some() || self.server_name.is_some() {
+                    return Err("hub.ca_cert and hub.server_name require transport = 'tls'".into());
+                }
+                "http"
+            }
+            "tls" => "https",
+            _ => return Err("expected a remote Hub transport".into()),
+        };
+        self.url
+            .as_deref()
+            .and_then(|url| url.parse::<tonic::transport::Uri>().ok())
+            .filter(|uri| {
+                uri.scheme_str() == Some(scheme)
+                    && uri.host().is_some_and(|host| !host.is_empty())
+                    && uri.authority().is_some_and(|a| !a.as_str().contains('@'))
+                    && uri.path() == "/"
+                    && uri.query().is_none()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "hub.url must be a {scheme}://host[:port] endpoint for transport = '{}'",
+                    self.transport
+                )
+            })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
@@ -739,20 +770,8 @@ impl AgentConfig {
                     ));
                 }
             }
-            "tls" => {
-                let url = self
-                    .hub
-                    .url
-                    .as_deref()
-                    .filter(|s| s.starts_with("https://"))
-                    .ok_or_else(|| {
-                        ConfigError::Invalid(
-                            "hub.url must start with https:// when transport = 'tls'".into(),
-                        )
-                    })?;
-                if url.len() <= "https://".len() {
-                    return Err(ConfigError::Invalid("hub.url host is missing".into()));
-                }
+            "http" | "tls" => {
+                self.hub.remote_uri().map_err(ConfigError::Invalid)?;
                 if !syntax_only {
                     if let Some(ca) = self.hub.ca_cert.as_deref() {
                         if !ca.is_file() {
@@ -766,7 +785,7 @@ impl AgentConfig {
             }
             other => {
                 return Err(ConfigError::Invalid(format!(
-                    "hub.transport must be 'uds' or 'tls', got '{other}'"
+                    "hub.transport must be 'uds', 'http' or 'tls', got '{other}'"
                 )));
             }
         }
@@ -1002,15 +1021,22 @@ uds_path = "/run/pilotd/hub.sock"
     }
 
     #[test]
-    fn rejects_plaintext_http_url_for_tls_transport() {
-        let raw = r#"
-[node]
-node_id = "node-remote-1"
-[hub]
-transport = "tls"
-url = "http://127.0.0.1:8443"
-"#;
-        let cfg: AgentConfig = toml::from_str(raw).unwrap();
-        assert!(cfg.validate(true).is_err());
+    fn remote_transport_must_match_url_and_tls_options() {
+        for (transport, url, valid) in [
+            ("http", "http://127.0.0.1:8080", true),
+            ("http", "https://proxy", false),
+            ("http", "http://", false),
+            ("http", "http://user@hub", false),
+            ("http", "http://hub/path", false),
+            ("tls", "http://hub", false),
+            ("tls", "https://proxy", true),
+        ] {
+            let raw =
+                format!("[node]\nnode_id='test'\n[hub]\ntransport='{transport}'\nurl='{url}'");
+            let mut cfg: AgentConfig = toml::from_str(&raw).unwrap();
+            assert_eq!(cfg.validate(true).is_ok(), valid, "{url}");
+            cfg.hub.server_name = Some("proxy".into());
+            assert_eq!(cfg.validate(true).is_ok(), valid && transport == "tls");
+        }
     }
 }

@@ -48,9 +48,9 @@ mkdir -p "$root/etc"
 touch "$root/etc/agent-vms.ssh-config"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 ./scripts/deploy-dev.sh --runtime-dir "$root" --prebuilt-bin-dir "$bin" --hub-listen "127.0.0.1:$port"
-url="https://127.0.0.1:$port/api/v1"
+url="http://127.0.0.1:$port/api/v1"
 api() {
-  curl -fsS --max-time 12 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -fsS --max-time 12 --noproxy '*' \
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
@@ -105,7 +105,7 @@ api "$snapshot" | jq -e --arg ip "$ip" --arg mac "$mac" --arg name "$name" \
   .truncated == false and .malformed_lines == 0 and .collected_at_secs > 0 and
   .leases == [{ip:$ip, mac:$mac, hostname:$name, client_id:$client, expires_at_secs:$expiry}]' >/dev/null
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
-  node tests/e2e/dhcp-browser.cjs "https://127.0.0.1:$port" "$ip" "$mac" "$name" "$client"
+  node tests/e2e/dhcp-browser.cjs "http://127.0.0.1:$port" "$ip" "$mac" "$name" "$client"
 fi
 cmp "$root/original" "$root/leases"
 if [[ $EUID != 0 ]]; then

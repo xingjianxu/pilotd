@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -22,11 +21,7 @@ use pilotd_proto::v1::{
     CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, RateValue, RatioValue,
     StateValue,
 };
-use rcgen::generate_simple_self_signed;
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-use tokio_rustls::TlsConnector;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pilotd-i18-{name}-{}", std::process::id()));
@@ -35,35 +30,15 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn tls_client(ca_pem: &[u8]) -> ClientConfig {
-    let mut roots = RootCertStore::empty();
-    for c in rustls_pemfile::certs(&mut &ca_pem[..]).map(|r| r.unwrap()) {
-        roots.add(c).unwrap();
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
-async fn https_get(
+async fn http_get(
     addr: std::net::SocketAddr,
-    ca_pem: &[u8],
     method: &str,
     path: &str,
     cookie: Option<&str>,
     body: Option<&str>,
 ) -> (u16, Option<String>, serde_json::Value) {
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
-    let tls = connector
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap();
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
         .await
         .unwrap();
     tokio::spawn(async move {
@@ -500,21 +475,12 @@ fn shorter_retention_keeps_complete_rollup_sources_across_batches() {
 #[tokio::test]
 async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_leases() {
     let dir = temp_dir("api");
-    let cert = generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
-    let cert_path = dir.join("server.pem");
-    let key_path = dir.join("server.key");
-    std::fs::write(&cert_path, &cert_pem).unwrap();
-    std::fs::write(&key_path, &key_pem).unwrap();
 
     let (hub, hub_task) = start_server(HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: None,
             uds_mode: "0660".into(),
-            tls_cert: cert_path,
-            tls_key: key_path,
             ..ServerConfig::default()
         },
         storage: StorageConfig {
@@ -553,9 +519,8 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     hub.db.commit_ingest_batch(&b, &[], &[]).unwrap();
     hub.ingest.rollup_now().await.unwrap();
 
-    let (st_login, cookie, _) = https_get(
+    let (st_login, cookie, _) = http_get(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "POST",
         "/api/v1/auth/login",
         None,
@@ -566,9 +531,8 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     let cookie = cookie.unwrap();
 
     // Validation errors -> 400.
-    let (st_bad_span, _, _) = https_get(
+    let (st_bad_span, _, _) = http_get(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "GET",
         &format!(
             "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}",
@@ -581,9 +545,8 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     .await;
     assert_eq!(st_bad_span, 400);
 
-    let (st_bad_pts, _, _) = https_get(
+    let (st_bad_pts, _, _) = http_get(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "GET",
         &format!(
             "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=5000",
@@ -597,9 +560,8 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     assert_eq!(st_bad_pts, 400);
 
     // Valid 1h query -> 10s tier, returns 42.0, zero boost leases acquired!
-    let (st_ok, _, body) = https_get(
+    let (st_ok, _, body) = http_get(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "GET",
         &format!(
             "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=400",
@@ -617,9 +579,8 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     assert_eq!(hub.leases.all_active_count(), 0);
 
     // Valid 30d query -> 1h tier when max_points=300.
-    let (st_30d, _, body30) = https_get(
+    let (st_30d, _, body30) = http_get(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "GET",
         &format!(
             "/api/v1/nodes/node-h/history?metric_ids=sys.cpu.utilization&start_ms={}&end_ms={}&max_points=300",

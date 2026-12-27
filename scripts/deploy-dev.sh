@@ -9,7 +9,7 @@ SOURCE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 RUNTIME_DIR="/data/pilotd/dev/runtime"
 ALLOW_REPLACE=0
 INJECT_FAIL_AFTER_INSTALL=0
-HUB_LISTEN="127.0.0.1:18443"
+HUB_LISTEN="127.0.0.1:18080"
 SKIP_BUILD=0
 PREBUILT_BIN_DIR=""
 
@@ -63,7 +63,7 @@ if [[ -f "$ETC_DIR/agent-vms.ssh-config" ]]; then
   SERVICE_TARGET=hub
 fi
 
-mkdir -p "$BIN_DIR" "$ETC_DIR/certs" "$DATA_DIR/hub" "$DATA_DIR/agent" "$RUN_DIR" "$LOG_DIR"
+mkdir -p "$BIN_DIR" "$ETC_DIR" "$DATA_DIR/hub" "$DATA_DIR/agent" "$RUN_DIR" "$LOG_DIR"
 chmod 0750 "$DATA_DIR/hub" "$DATA_DIR/agent" "$RUN_DIR"
 
 exec 9>"$RUN_DIR/deploy.lock"
@@ -90,32 +90,6 @@ if [[ -f "$MANIFEST" && "$ALLOW_REPLACE" -eq 0 ]]; then
 fi
 
 bootstrap_etc() {
-  local ca_pem="$ETC_DIR/certs/ca.pem"
-  local ca_key="$ETC_DIR/certs/ca.key"
-  local srv_pem="$ETC_DIR/certs/server.pem"
-  local srv_key="$ETC_DIR/certs/server.key"
-  local srv_csr="$ETC_DIR/certs/server.csr"
-  local ext_cfg="$ETC_DIR/certs/ext.cnf"
-
-  if [[ ! -f "$srv_pem" || ! -f "$srv_key" ]]; then
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-      -keyout "$ca_key" -out "$ca_pem" -days 365 -subj "/CN=pilotd-dev-ca" >/dev/null 2>&1
-    chmod 0600 "$ca_key"
-    cat >"$ext_cfg" <<EOF
-basicConstraints=CA:FALSE
-keyUsage=digitalSignature,keyEncipherment
-extendedKeyUsage=serverAuth
-subjectAltName=DNS:localhost,IP:127.0.0.1
-EOF
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-      -keyout "$srv_key" -out "$srv_csr" -subj "/CN=localhost" >/dev/null 2>&1
-    openssl x509 -req -in "$srv_csr" -CA "$ca_pem" -CAkey "$ca_key" -CAcreateserial \
-      -out "$srv_pem" -days 365 -extfile "$ext_cfg" >/dev/null 2>&1
-    chmod 0600 "$srv_key"
-    chmod 0644 "$ca_pem" "$srv_pem"
-    rm -f "$srv_csr" "$ext_cfg" "$ETC_DIR/certs/ca.srl"
-  fi
-
   if [[ ! -f "$ETC_DIR/agent.token" ]]; then
     openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' >"$ETC_DIR/agent.token"
     chmod 0600 "$ETC_DIR/agent.token"
@@ -127,8 +101,6 @@ EOF
 listen = "$HUB_LISTEN"
 uds_path = "$RUN_DIR/hub.sock"
 uds_mode = "0660"
-tls_cert = "$srv_pem"
-tls_key = "$srv_key"
 http2_keepalive_secs = 20
 http2_keepalive_timeout_secs = 45
 

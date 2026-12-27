@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
@@ -15,11 +14,7 @@ use pilotd_agent::transport::TransportRunner;
 use pilotd_agent::{build_default_collectors, config::EffectiveConfigSnapshot};
 use pilotd_hub::config::{AuthConfig, HubConfig, ServerConfig, StorageConfig};
 use pilotd_hub::start_server;
-use rcgen::generate_simple_self_signed;
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -29,26 +24,8 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn tls_client(ca_pem: &[u8]) -> ClientConfig {
-    let mut roots = RootCertStore::empty();
-    let certs: Vec<_> = rustls_pemfile::certs(&mut &ca_pem[..])
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    for c in certs {
-        roots.add(c).unwrap();
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
-async fn https_json(
+async fn http_json(
     addr: std::net::SocketAddr,
-    ca_pem: &[u8],
     method: &str,
     path: &str,
     cookie: Option<&str>,
@@ -56,10 +33,7 @@ async fn https_json(
     body: Option<&str>,
 ) -> (u16, Option<String>, serde_json::Value) {
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
-    let domain = ServerName::try_from("localhost").unwrap();
-    let tls = connector.connect(domain, tcp).await.unwrap();
-    let io = TokioIo::new(tls);
+    let io = TokioIo::new(tcp);
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
     tokio::spawn(async move {
         let _ = conn.await;
@@ -93,24 +67,15 @@ async fn https_json(
 #[tokio::test]
 async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     let dir = temp_dir("e2e");
-    let cert = generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
-    let cert_path = dir.join("server.pem");
-    let key_path = dir.join("server.key");
     let uds_path = dir.join("hub.sock");
     let tok_path = dir.join("agent.token");
     let agent_state = dir.join("agent-state");
-    std::fs::write(&cert_path, &cert_pem).unwrap();
-    std::fs::write(&key_path, &key_pem).unwrap();
 
     let (hub, hub_task) = start_server(HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: Some(uds_path.clone()),
             uds_mode: "0660".into(),
-            tls_cert: cert_path,
-            tls_key: key_path,
             ..ServerConfig::default()
         },
         storage: StorageConfig {
@@ -205,9 +170,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     assert!(runner.status().connected);
 
     // Login to Hub Web API.
-    let (st, cookie, login_json) = https_json(
+    let (st, cookie, login_json) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "POST",
         "/api/v1/auth/login",
         None,
@@ -220,9 +184,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     let csrf = login_json["csrf_token"].as_str().unwrap().to_string();
 
     // Unauthenticated PUT rejected with 401.
-    let (st_unauth, _, _) = https_json(
+    let (st_unauth, _, _) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "PUT",
         "/api/v1/nodes/node-cfg/config",
         None,
@@ -233,9 +196,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     assert_eq!(st_unauth, 401);
 
     // Missing CSRF rejected with 403.
-    let (st_nocsrf, _, _) = https_json(
+    let (st_nocsrf, _, _) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "PUT",
         "/api/v1/nodes/node-cfg/config",
         Some(&cookie),
@@ -246,9 +208,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     assert_eq!(st_nocsrf, 403);
 
     // Push v1 requesting sys 1000ms (clamped to local floor 4000ms).
-    let (st1, _, j1) = https_json(
+    let (st1, _, j1) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "PUT",
         "/api/v1/nodes/node-cfg/config",
         Some(&cookie),
@@ -269,9 +230,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     );
 
     // Push v2 attempting to enable unauthorized ebpf_net -> rejected_policy, effective stays v1!
-    let (st2, _, j2) = https_json(
+    let (st2, _, j2) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "PUT",
         "/api/v1/nodes/node-cfg/config",
         Some(&cookie),
@@ -286,9 +246,8 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     assert!(!j2["last_ack_reason"].as_str().unwrap().is_empty());
 
     // GET /api/v1/nodes/configs lists node-cfg + storage summary.
-    let (st_list, _, jlist) = https_json(
+    let (st_list, _, jlist) = http_json(
         hub.listen_addr,
-        cert_pem.as_bytes(),
         "GET",
         "/api/v1/nodes/configs",
         Some(&cookie),

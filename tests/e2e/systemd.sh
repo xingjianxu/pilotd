@@ -78,9 +78,9 @@ default_interval_ms = 1000
 status_file = "/pilotd/agent/status.json"
 pid_file = "/pilotd/agent/agent.pid"
 TOML
-url="https://127.0.0.1:$port/api/v1"
+url="http://127.0.0.1:$port/api/v1"
 api() {
-  curl -fsS --max-time 25 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -fsS --max-time 25 --noproxy '*' \
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
@@ -172,7 +172,7 @@ expect_error cursor_expired "$system_logs?cursor=$system_cursor"
 action fixture stop
 api "$base/services" | jq -e '.services | any(.name=="fixture.service" and .active_state=="inactive")' >/dev/null
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
-  node tests/e2e/systemd-browser.cjs "https://127.0.0.1:$port"
+  node tests/e2e/systemd-browser.cjs "http://127.0.0.1:$port"
 fi
 # A unit installed after Agent initialization must join periodic monitoring.
 podman exec "$guest" bash -ec 'cp /etc/systemd/system/hidden-one.service /etc/systemd/system/new-unit.service; systemctl daemon-reload'

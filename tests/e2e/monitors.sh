@@ -29,9 +29,9 @@ mkdir -p "$root/etc"
 touch "$root/etc/agent-vms.ssh-config"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 ./scripts/deploy-dev.sh --runtime-dir "$root" --prebuilt-bin-dir "$bin" --hub-listen "127.0.0.1:$port"
-url="https://127.0.0.1:$port/api/v1"
+url="http://127.0.0.1:$port/api/v1"
 api() {
-  curl -fsS --max-time 12 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -fsS --max-time 12 --noproxy '*' \
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
@@ -73,7 +73,7 @@ CONF
 "$root/bin/pilotd-agent" --config "$root/etc/agent.toml" >>"$root/logs/agent.log" 2>&1 &
 agent=$!
 node="$url/nodes/dev-local"
-test "$(curl --noproxy '*' --cacert "$root/etc/certs/ca.pem" -s -o /dev/null -w '%{http_code}' "$node/monitors/disk-io")" = 401
+test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$node/monitors/disk-io")" = 401
 wait_for_result() {
   local endpoint="$1" predicate="$2"
   for _ in {1..80}; do
@@ -97,7 +97,7 @@ wait_for_result monitors/hardware 'any(.series[]; .metric_id == "sys.hwmon.fan_r
   and any(.series[]; .metric_id == "sys.temp.millicelsius" and .values[-1] == 42500)'
 wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1 and .covered_duration_ms == 0)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
-  node tests/e2e/monitors-browser.cjs "https://127.0.0.1:$port"
+  node tests/e2e/monitors-browser.cjs "http://127.0.0.1:$port"
   # Exercise node switching with independent credentials and local state.
   second_id="second.router+with-a-long-node-id-for-layout-checks"
   api -H "X-CSRF-Token: $csrf" -d "$(jq -nc --arg id "$second_id" '{node_id:$id,label:"isolated"}')" "$url/tokens" |
@@ -107,6 +107,6 @@ if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
       -e 's|/agent\.pid|/second.pid|' "$root/etc/agent.toml" >"$root/etc/second.toml"
   "$root/bin/pilotd-agent" --config "$root/etc/second.toml" >>"$root/logs/second.log" 2>&1 &
   second=$!
-  node tests/e2e/layout-browser.cjs "https://127.0.0.1:$port" "$second_id"
+  node tests/e2e/layout-browser.cjs "http://127.0.0.1:$port" "$second_id"
 fi
 echo "System monitors E2E passed"

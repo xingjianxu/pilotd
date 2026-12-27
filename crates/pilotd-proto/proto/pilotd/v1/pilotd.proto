@@ -373,6 +373,15 @@ message LanPeerDelta {
   string peer = 4;
   uint64 upload = 5;
   uint64 download = 6;
+  // Subsets of the LAN totals. Omitted or unmatched bytes have no proven path.
+  repeated LanPathDelta paths = 7;
+}
+
+message LanPathDelta {
+  // Linux interface name, or ":local" for an address of the Agent itself.
+  string iface = 1;
+  uint64 upload = 2;
+  uint64 download = 3;
 }
 
 message Label {

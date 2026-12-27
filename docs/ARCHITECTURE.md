@@ -308,7 +308,7 @@ max_flow_entries = 2000
 
 Per-CPU Map 使用单调累计值，由用户态读取后计算差值。显式限制条目数和内存，按可能的 CPU 数量核算开销。发生 Map 重建、键淘汰、计数回退或 Agent 重启时重建基线并上报缺口。不得以分开的读取和清零操作实现增量统计。异常退出后只清理本实例拥有的资源，保留其他程序的挂载。
 
-**终端与对端**。Agent 通过本地策略 `allow_lan_peers` 控制对端统计，要求 `ebpf_net` 的 TC 与 `lan_clients` 均启用。每次 TC 读取使用单调时钟计算覆盖时长。按 LAN 观测点、终端 IP、当时的 MAC 和对端 IP 合并不同协议、端口与标记的增量，随 `MetricBatch.peer_windows` 上报。空闲窗口也上报，分片共享同一个时间区间。该独立字段不生成普通指标序列，不叠加到终端或域名总量。详见[对端统计口径](guide/ebpf-and-routing.md#终端与对端通信)。
+**终端与对端**。Agent 通过本地策略 `allow_lan_peers` 控制对端统计，要求 `ebpf_net` 的 TC 与 `lan_clients` 均启用。每次 TC 读取使用单调时钟计算覆盖时长。按 LAN 观测点、终端 IP、当时的 MAC 和对端 IP 合并不同协议、端口与标记的增量，随 `MetricBatch.peer_windows` 上报。空闲窗口也上报，分片共享同一个时间区间。可选的 `LanPeerDelta.paths` 记录 LAN 增量中可归属到转发接口或本机地址的部分，实时查询按方向取差得到未归属量。接口维度不写入历史表。该独立字段不生成普通指标序列，不叠加到终端或域名总量。详见[对端统计口径](guide/ebpf-and-routing.md#终端与对端通信)。
 
 ### 6.3 常规监控与实时监控
 

@@ -7,8 +7,9 @@ use aya_ebpf::maps::{Array, LruPerCpuHashMap, PerCpuArray, PerCpuHashMap, RingBu
 use aya_ebpf::programs::{SkBuffContext, TcContext};
 use pilotd_ebpf_common::{
     CgroupFlowKey, CgroupMetaStats, DomainEvent, FlowKey, FlowStats, TcMetaStats, ENCRYPTED_DNS,
-    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS,
-    HOOK_WAN_INGRESS, MAX_CGROUP_KEYS, MAX_EVIDENCE_BYTES, MAX_FLOW_KEYS, QUIC,
+    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_FORWARD_UPLOAD, HOOK_LAN_EGRESS,
+    HOOK_LAN_INGRESS, HOOK_WAN_EGRESS, HOOK_WAN_INGRESS, MAX_CGROUP_KEYS, MAX_EVIDENCE_BYTES,
+    MAX_FLOW_KEYS, QUIC,
 };
 
 #[map]
@@ -33,6 +34,9 @@ static CGROUP_META: PerCpuArray<CgroupMetaStats> = PerCpuArray::with_max_entries
 
 #[no_mangle]
 static PILOTD_CGROUP_ID: u64 = 0;
+
+#[no_mangle]
+static PILOTD_PATHS: u32 = 0;
 
 const ETH_HLEN: usize = 14;
 const ETH_P_IP: u16 = 0x0800;
@@ -90,6 +94,7 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
         // Records packet skb->mark (fwmark) only; independent from conntrack mark (ctmark).
         ifindex: unsafe { (*ctx.skb.skb).ifindex },
         transport: 0,
+        path_ifindex: 0,
         mark: unsafe { (*ctx.skb.skb).mark },
         src_ip: [0u8; 16],
         dst_ip: [0u8; 16],
@@ -131,6 +136,108 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
         let _ = observe(ctx, off, &mut key);
     }
     let pkt_len = ctx.len() as u64;
+    if unsafe { core::ptr::read_volatile(&PILOTD_PATHS) } != 0 {
+        let input = unsafe { (*ctx.skb.skb).ingress_ifindex };
+        if hook_id == HOOK_LAN_EGRESS && input != key.ifindex {
+            key.path_ifindex = input;
+        }
+        if hook_id == HOOK_LAN_INGRESS {
+            remember(ctx, off, key);
+        } else if matches!(hook_id, HOOK_WAN_EGRESS | HOOK_LAN_EGRESS)
+            && input != 0
+            && input != key.ifindex
+        {
+            correlate(ctx, off, &key, input);
+        }
+    }
+    count(key, pkt_len);
+    Ok(())
+}
+
+// Routing normally runs synchronously on the receiving CPU. Keep only the
+// most recent LAN packet, without changing skb fields or retaining payload.
+// An intervening packet, CPU migration or changed fingerprint loses evidence.
+#[repr(C)]
+struct Pending {
+    at: u64,
+    key: FlowKey,
+    len: u32,
+    signature: u64,
+}
+
+#[map]
+static PENDING: PerCpuArray<Pending> = PerCpuArray::with_max_entries(1, 0);
+
+// Source address, source port, TTL and checksums can change during SNAT.
+#[inline(always)]
+fn signature(ctx: &TcContext, off: usize, key: &FlowKey) -> Option<u64> {
+    let (l4, id) = if key.ip_version == 4 {
+        let ihl = (ctx.load::<u8>(off).ok()? & 15) as usize * 4;
+        if ihl < 20 || u16::from_be(ctx.load::<u16>(off + 6).ok()?) & 0x3fff != 0 {
+            return None;
+        }
+        (off + ihl, ctx.load::<u16>(off + 4).ok()?)
+    } else {
+        (off + 40, ctx.load::<u16>(off + 2).ok()?)
+    };
+    let discriminator = match key.proto {
+        6 => ctx.load::<u32>(l4 + 4).ok()?,
+        17 => ctx.load::<u16>(l4 + 4).ok()? as u32,
+        _ => return None,
+    };
+    Some(
+        ((id as u64) << 48) | ((ctx.load::<u16>(l4 + 2).ok()? as u64) << 32) | discriminator as u64,
+    )
+}
+
+#[inline(always)]
+fn remember(ctx: &TcContext, off: usize, key: FlowKey) {
+    let Some(p) = PENDING.get_ptr_mut(0) else {
+        return;
+    };
+    unsafe {
+        (*p).at = 0;
+    }
+    let Some(sig) = signature(ctx, off, &key) else {
+        return;
+    };
+    unsafe {
+        (*p).key = key;
+        (*p).len = ctx.len();
+        (*p).signature = sig;
+        (*p).at = aya_ebpf::helpers::bpf_ktime_get_ns();
+    }
+}
+
+#[inline(always)]
+fn correlate(ctx: &TcContext, off: usize, key: &FlowKey, input: u32) {
+    let Some(p) = PENDING.get_ptr_mut(0) else {
+        return;
+    };
+    let (at, mut original, len, sig) = unsafe {
+        let at = (*p).at;
+        (*p).at = 0;
+        (at, (*p).key, (*p).len, (*p).signature)
+    };
+    if at == 0
+        || unsafe { aya_ebpf::helpers::bpf_ktime_get_ns() }.wrapping_sub(at) > 1_000_000
+        || original.ifindex != input
+        || original.ip_version != key.ip_version
+        || original.proto != key.proto
+        || original.dst_ip != key.dst_ip
+        || len != ctx.len()
+        || (key.ip_version == 6 && original.src_ip != key.src_ip)
+        || signature(ctx, off, key) != Some(sig)
+    {
+        return;
+    }
+    original.hook_id = HOOK_FORWARD_UPLOAD;
+    original.path_ifindex = key.ifindex;
+    count(original, len as u64);
+}
+
+#[inline(always)]
+fn count(key: FlowKey, pkt_len: u64) {
     if let Some(stats) = FLOW_MAP.get_ptr_mut(&key) {
         unsafe {
             (*stats).packets += 1;
@@ -149,7 +256,6 @@ fn account(ctx: &TcContext, hook_id: u8) -> Result<(), ()> {
     {
         bump_meta(0);
     }
-    Ok(())
 }
 
 // Copy only a DNS response or the first TLS ClientHello record. Never steer traffic.

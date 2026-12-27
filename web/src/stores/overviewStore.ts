@@ -1,3 +1,5 @@
+import { formatSpeed } from "../bytes";
+export { formatBytes } from "../bytes";
 import type uPlot from "uplot";
 import type {
   MetricDatumDto,
@@ -174,22 +176,11 @@ export function formatPercentDatum(datum: MetricDatumDto): string {
   return `${datum.value.toFixed(1)}%`;
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes.toFixed(0)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
-
 export function formatRateDatum(datum: MetricDatumDto): string {
   if (datum.quality !== "ok" || datum.value === null) {
     return formatQualityLabel(datum.quality);
   }
-  const v = datum.value;
-  if (v === 0) return "0 B/s";
-  if (v < 1024) return `${v.toFixed(0)} B/s`;
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KiB/s`;
-  return `${(v / (1024 * 1024)).toFixed(2)} MiB/s`;
+  return formatSpeed(datum.value);
 }
 
 export function formatDataAge(lastSampleAtMs: number | null, estimatedServerNowMs: number): string {

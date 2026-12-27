@@ -54,7 +54,7 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
       height: history ? 230 : 330,
       legend: { show: false },
       scales: { y: { range: (_u, _min, max) => [0, Math.max(1, max * 1.05)] } },
-      axes: [axis, { ...axis, size: 83, values: (_u, ticks) => ticks.map(formatBytes) }],
+      axes: [axis, { ...axis, size: 83, values: (_u, ticks) => ticks.map(v => formatBytes(v)) }],
       cursor: { drag: { x: true, y: false, setScale: false }, points: { show: false } },
       series: [
         {}, transparent,

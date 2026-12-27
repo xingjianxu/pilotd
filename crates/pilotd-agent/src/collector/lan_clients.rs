@@ -196,6 +196,11 @@ impl Collector for LanClientsCollector {
             .enumerate()
             .map(|(i, w)| ((w.collected_at_ms, w.scope.clone()), i))
             .collect();
+        let local = if self.allow_peers && !bound.is_empty() {
+            crate::source::lan_clients::local_addresses()
+        } else {
+            Default::default()
+        };
         let mut pairs = HashMap::new();
         for rec in bound {
             let mut duration = ctx.expected_interval_ms;
@@ -216,6 +221,20 @@ impl Collector for LanClientsCollector {
                             w.rows.len() - 1
                         });
                     let row = &mut w.rows[index];
+                    let mut paths = rec.paths;
+                    if paths.is_empty() && local.contains(&rec.peer) {
+                        let mut path = pilotd_proto::v1::LanPathDelta {
+                            iface: ":local".into(),
+                            ..Default::default()
+                        };
+                        if rec.direction == "upload" {
+                            path.upload = rec.bytes_delta
+                        } else {
+                            path.download = rec.bytes_delta
+                        }
+                        paths.push(path);
+                    }
+                    crate::source::lan_clients::merge_paths(row, paths);
                     if rec.direction == "upload" {
                         row.upload = row.upload.saturating_add(rec.bytes_delta);
                     } else {

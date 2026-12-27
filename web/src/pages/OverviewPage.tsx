@@ -1,7 +1,8 @@
+import { formatSpeed } from "../bytes";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, DataList, PageLayout, Tag } from "@bixlab/mtone";
 import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
-import { buildAlignedPair, formatPercentDatum, type OverviewState } from "../stores/overviewStore";
+import { buildAlignedPair, formatRateDatum, formatPercentDatum, type OverviewState } from "../stores/overviewStore";
 
 const SYNC_KEY = "pilotd-overview-sync";
 
@@ -49,7 +50,7 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail, onTrendNode }:
 
   const netChartData = useMemo(() => {
     if (!selectedSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedSeries.net_rx, selectedSeries.net_tx, 1 / 1024);
+    return buildAlignedPair(selectedSeries.net_rx, selectedSeries.net_tx, 1);
   }, [selectedSeries]);
 
   useEffect(() => {
@@ -78,7 +79,7 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail, onTrendNode }:
     }
     const label = new Date(ts * 1000).toLocaleTimeString();
     setNetReadout(
-      `${label} · RX ${v1 !== null ? `${v1.toFixed(1)} KiB/s` : "无数据"} · TX ${v2 !== null ? `${v2.toFixed(1)} KiB/s` : "无数据"}`,
+      `${label} · RX ${v1 !== null ? formatSpeed(v1) : "无数据"} · TX ${v2 !== null ? formatSpeed(v2) : "无数据"}`,
     );
   }, []);
 
@@ -109,6 +110,7 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail, onTrendNode }:
                 </div>
                 <div className="overview-metrics tabular">
                   <span><span className="muted">CPU 使用率</span> {formatPercentDatum(node.cpu_utilization)}</span>
+                  {node.primary_net_if && <span><span className="muted">{node.primary_net_if.iface}</span> ↓ {formatRateDatum(node.primary_net_if.rx_bytes_per_sec)} · ↑ {formatRateDatum(node.primary_net_if.tx_bytes_per_sec)}</span>}
                   <span><span className="muted">MEM 占用率</span> {formatPercentDatum(node.mem_used_pct)}</span>
                 </div>
               </div>
@@ -152,9 +154,9 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail, onTrendNode }:
             </div>
             <UPlotBridge
               ref={netChartRef}
-              title="主网卡实时吞吐 (KiB/s)"
+              title="主网卡实时吞吐"
               labels={["RX", "TX"]}
-              unit=" KiB/s"
+              unit="B/s"
               themeKey={theme}
               syncKey={SYNC_KEY}
               initialData={netChartData}

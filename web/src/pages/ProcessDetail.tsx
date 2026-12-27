@@ -210,12 +210,12 @@ function Trends({
     ];
     const rateSeries = (key: "read_bps" | "write_bps") => batch.map((frame) => {
       const value = frame.values[0]?.data[key];
-      return value == null ? null : value / 1024;
+      return value ?? null;
     });
     ioRef.current?.setData([times, rateSeries("read_bps"), rateSeries("write_bps")]);
     cpuRef.current?.setData(series((sample) => sample.cpu_pct));
     rssRef.current?.setData(series((sample) =>
-      sample.rss_bytes == null ? null : sample.rss_bytes / 1024 ** 2,
+      sample.rss_bytes,
     ));
   }, [batch, largestBatch, themeKey]);
   const empty: uPlot.AlignedData = largestBatch === 3 ? [[], [], [], []] : [[], [], []];
@@ -227,11 +227,11 @@ function Trends({
         themeKey={themeKey} syncKey="process-inspector" initialData={empty}
       />
       <UPlotBridge
-        ref={rssRef} title="常驻内存" labels={labels} unit=" MiB" height={130}
+        ref={rssRef} title="常驻内存" labels={labels} unit="B" height={130}
         themeKey={themeKey} syncKey="process-inspector" initialData={empty}
       />
       {names.length === 1 && <UPlotBridge
-        ref={ioRef} title="存储 I/O" labels={["读取", "写入"]} unit=" KiB/s" height={130}
+        ref={ioRef} title="存储 I/O" labels={["读取", "写入"]} unit="B/s" height={130}
         themeKey={themeKey} syncKey="process-inspector" initialData={empty}
       />}
     </div>

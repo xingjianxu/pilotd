@@ -222,7 +222,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         cfg.policy.allow_ebpf_tc,
         tc_plan,
         ebpf.software_offload_active,
-        default_tc_backend(host, feed.clone()),
+        default_tc_backend(host, cfg.policy.allow_lan_peers, feed.clone()),
     )
     .with_cgroup(
         cfg.policy.allow_ebpf_cgroup,

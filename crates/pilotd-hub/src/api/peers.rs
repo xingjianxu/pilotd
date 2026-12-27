@@ -19,6 +19,7 @@ pub(super) struct Filter {
     ip: String,
     mac: String,
     peer: String,
+    via: Option<String>,
     search: String,
     days: u32,
     offset: usize,
@@ -52,6 +53,7 @@ async fn respond(state: WebState, headers: HeaderMap, node: String, q: Filter) -
         return resp;
     }
     if !matches!(q.days, 0 | 1 | 7 | 30)
+        || (q.via.is_some() && (q.days != 0 || q.ip.is_empty()))
         || (q.ip.is_empty() && (!q.peer.is_empty() || !q.scope.is_empty() || !q.mac.is_empty()))
         || (!q.ip.is_empty()
             && (q.scope.is_empty()
@@ -81,7 +83,13 @@ struct Entry {
     row: LanPeerRowDto,
     current: (u64, u64),
 }
-type Key = (String, String, String, String);
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Device,
+    Interface(String),
+    Peer(String),
+}
+type Key = (String, String, String, Group);
 #[derive(Default)]
 struct Report {
     clocks: BTreeMap<String, BTreeMap<i64, Tick>>,
@@ -110,11 +118,15 @@ impl Report {
             return;
         }
         if q.ip.is_empty() {
-            r.peer.clear()
-        } else if !r.peer.contains(&q.search) {
-            return;
+            r.peer.clear();
+            self.record(Group::Device, r);
+        } else if r.peer.contains(&q.search) {
+            self.record(Group::Peer(r.peer.clone()), r);
         }
-        let key = (r.scope.clone(), r.ip.clone(), r.mac.clone(), r.peer.clone());
+    }
+
+    fn record(&mut self, group: Group, r: LanPeerRowDto) {
+        let key = (r.scope.clone(), r.ip.clone(), r.mac.clone(), group);
         let e = self.rows.entry(key).or_default();
         if r.last_ms > e.row.last_ms {
             e.current = (0, 0);
@@ -180,7 +192,7 @@ impl Report {
                 clocks.insert(scope, (ts, t, sum));
             }
         }
-        for mut e in self.rows.into_values() {
+        for ((_, _, _, group), mut e) in self.rows {
             let row = &mut e.row;
             if let Some(&(ts, t, total)) = clocks.get(&row.scope) {
                 if step > 0 && total > 0 {
@@ -200,7 +212,14 @@ impl Report {
                     res.partial = true
                 }
             }
-            res.rows.push(e.row);
+            match group {
+                Group::Device if !q.ip.is_empty() => res.device = Some(e.row),
+                Group::Interface(name) => {
+                    e.row.via = name;
+                    res.interfaces.push(e.row);
+                }
+                _ => res.rows.push(e.row),
+            }
         }
         let order = |r: &LanPeerRowDto| match q.sort.as_str() {
             "upload" => r.upload as f64,
@@ -256,20 +275,62 @@ fn query(
                 if !q.ip.is_empty() && (q.ip != r.ip || q.mac != r.mac) {
                     continue;
                 }
-                report.add(
-                    q,
-                    LanPeerRowDto {
-                        scope: w.scope.clone(),
-                        ip: r.ip.clone(),
-                        mac: r.mac.clone(),
-                        hostname: r.hostname.clone(),
-                        peer: r.peer.clone(),
-                        upload: r.upload,
-                        download: r.download,
-                        last_ms: w.collected_at_ms,
-                        ..Default::default()
-                    },
-                );
+                let mut row = LanPeerRowDto {
+                    scope: w.scope.clone(),
+                    ip: r.ip.clone(),
+                    mac: r.mac.clone(),
+                    hostname: r.hostname.clone(),
+                    peer: r.peer.clone(),
+                    upload: r.upload,
+                    download: r.download,
+                    last_ms: w.collected_at_ms,
+                    ..Default::default()
+                };
+                if !q.ip.is_empty() {
+                    if q.peer.is_empty() {
+                        let mut device = row.clone();
+                        device.peer.clear();
+                        report.record(Group::Device, device);
+                    }
+                    let mut remaining = (r.upload, r.download);
+                    let mut selected = (0, 0);
+                    for path in &r.paths {
+                        remaining.0 = remaining.0.saturating_sub(path.upload);
+                        remaining.1 = remaining.1.saturating_sub(path.download);
+                    }
+                    for (iface, up, down) in r
+                        .paths
+                        .iter()
+                        .map(|p| (p.iface.as_str(), p.upload, p.download))
+                        .chain(std::iter::once(("", remaining.0, remaining.1)))
+                    {
+                        if up == 0 && down == 0 {
+                            continue;
+                        }
+                        if q.peer.is_empty() {
+                            report.record(
+                                Group::Interface(iface.to_owned()),
+                                LanPeerRowDto {
+                                    peer: String::new(),
+                                    upload: up,
+                                    download: down,
+                                    ..row.clone()
+                                },
+                            );
+                        }
+                        if q.via.as_deref() == Some(iface) {
+                            selected.0 += up;
+                            selected.1 += down;
+                        }
+                    }
+                    if q.via.is_some() {
+                        if selected == (0, 0) {
+                            continue;
+                        }
+                        (row.upload, row.download) = selected;
+                    }
+                }
+                report.add(q, row);
             }
         }
         return Ok(report.finish(q, now, offline, 0));
@@ -387,8 +448,49 @@ mod tests {
             peer: peer.into(),
             upload: up,
             download: down,
+            paths: vec![],
         }
     }
+    #[test]
+    fn interface_filter_preserves_totals_unknown_and_direction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HubDb::open(&dir.path().join("paths.db"), "NORMAL").unwrap();
+        let mut row = pair("192.0.2.1", 100, 200);
+        row.paths.push(pilotd_proto::v1::LanPathDelta {
+            iface: "wan0".into(),
+            upload: 75,
+            download: 0,
+        });
+        row.paths.push(pilotd_proto::v1::LanPathDelta {
+            iface: "wan1".into(),
+            upload: 0,
+            download: 200,
+        });
+        let mut filter = Filter {
+            scope: "lan".into(),
+            ip: row.ip.clone(),
+            mac: row.mac.clone(),
+            via: Some("wan0".into()),
+            ..Default::default()
+        };
+        let now = BOUNDARY;
+        let w = scan(now, 0, 1, vec![row.clone(), pair("192.0.2.2", 10, 0)]);
+        assert!(crate::storage::peers::valid(&w.1));
+        db.peers.lock().unwrap().publish(&[w], now);
+        let report = query(&db, "router", &filter, now, false).unwrap();
+        assert_eq!(report.device.unwrap().up_bps, Some(22.));
+        assert_eq!(report.interfaces.len(), 3);
+        assert_eq!(report.total, 1);
+        assert_eq!(report.rows[0].up_bps, Some(15.));
+        assert_eq!(report.rows[0].down_bps, Some(0.));
+        filter.peer = row.peer.clone();
+        filter.via = Some(String::new());
+        let report = query(&db, "router", &filter, now, false).unwrap();
+        assert_eq!(report.points[0].up_bps, Some(5.));
+        row.paths[0].upload = 101;
+        assert!(!crate::storage::peers::valid(&scan(now, 0, 1, vec![row]).1));
+    }
+
     #[test]
     fn multipart_conservation_idle_gaps_and_cleanup() {
         let dir = tempfile::tempdir().unwrap();

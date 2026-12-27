@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { formatBytes } from "../../bytes";
 import uPlot from "uplot";
 
 export type ChartHandle = {
@@ -72,11 +73,11 @@ export const UPlotBridge = forwardRef<ChartHandle, Props>(function UPlotBridge(
         {
           stroke: tok.fg,
           font: `11px ${tok.font}`,
-          size: 56,
+          size: unit === "B" || unit === "B/s" ? 92 : 56,
           grid: { stroke: tok.border, width: 1 },
           ticks: { stroke: tok.border, width: 1 },
           values: (_u, vals) =>
-            vals.map((v) => (v == null ? "" : `${v.toFixed(v >= 10 ? 0 : 1)}${unit}`)),
+            vals.map((v) => (v == null ? "" : unit === "B" || unit === "B/s" ? formatBytes(v, unit === "B/s") : `${v.toFixed(v >= 10 ? 0 : 1)}${unit}`)),
         },
       ],
       series: [

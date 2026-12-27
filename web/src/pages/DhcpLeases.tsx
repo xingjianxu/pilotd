@@ -1,3 +1,4 @@
+import { DeviceAddress } from "../components/DeviceAddress";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
 import { ApiError, fetchDhcpLeases } from "../api/client";
@@ -107,22 +108,16 @@ export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
 
   const columns: DataTableColumn<DhcpLeaseDto>[] = [
     {
-      title: "IPv4 地址",
+      title: "设备 / IPv4 地址",
       dataIndex: "ip",
-      width: 130,
-      render: (ip: string) => <code className="mono-code">{ip}</code>,
+      width: 200,
+      render: (_, lease) => <DeviceAddress {...lease} detail={<><span>租约到期</span><b>{lease.expires_at_secs ? formatLeaseTime(lease.expires_at_secs) : "永久"}</b></>} />,
     },
     {
       title: "MAC 地址",
       dataIndex: "mac",
       width: 160,
       render: (mac: string) => <code className="mono-code">{mac}</code>,
-    },
-    {
-      title: "主机名",
-      dataIndex: "hostname",
-      width: 170,
-      render: (hostname: string) => <span className="dhcp-wrap">{hostname || "—"}</span>,
     },
     {
       title: "客户端 ID",

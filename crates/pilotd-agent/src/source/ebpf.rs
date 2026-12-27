@@ -99,6 +99,7 @@ pub struct FlowMapKey {
     pub mark: u32,
     pub ifindex: u32,
     pub transport: u32,
+    pub path_ifindex: u32,
     pub src_ip: [u8; 16],
     pub dst_ip: [u8; 16],
 }
@@ -113,6 +114,7 @@ impl From<FlowKey> for FlowMapKey {
             mark: k.mark,
             ifindex: k.ifindex,
             transport: k.transport,
+            path_ifindex: k.path_ifindex,
             src_ip: k.src_ip,
             dst_ip: k.dst_ip,
         }
@@ -432,11 +434,14 @@ impl TcAttachmentBackend for UnavailableTcBackend {
 
 pub(crate) fn default_tc_backend(
     _host: bool,
+    _peers: bool,
     _domains: crate::source::domain_live::SharedFeed,
 ) -> Box<dyn TcAttachmentBackend> {
     #[cfg(feature = "ebpf")]
     {
-        Box::new(aya_backend::AyaTcBackend::with_domains(_host, _domains))
+        Box::new(aya_backend::AyaTcBackend::with_domains(
+            _host, _peers, _domains,
+        ))
     }
     #[cfg(not(feature = "ebpf"))]
     {
@@ -479,6 +484,7 @@ pub mod aya_backend {
 
     pub struct AyaTcBackend {
         host: bool,
+        paths: bool,
         domains: Option<crate::source::domain_live::SharedFeed>,
         bpf: Option<Ebpf>,
         links: Vec<SchedClassifierLink>,
@@ -498,6 +504,7 @@ pub mod aya_backend {
         pub fn new() -> Self {
             Self {
                 host: false,
+                paths: false,
                 domains: None,
                 bpf: None,
                 links: Vec::new(),
@@ -510,10 +517,12 @@ pub mod aya_backend {
 
         pub(super) fn with_domains(
             host: bool,
+            peers: bool,
             domains: crate::source::domain_live::SharedFeed,
         ) -> Self {
             let mut backend = Self::new();
             backend.host = host;
+            backend.paths = peers && !host;
             backend.domains = Some(domains);
             backend
         }
@@ -559,7 +568,9 @@ pub mod aya_backend {
                 ));
             }
 
+            let paths = u32::from(self.paths);
             let mut bpf = EbpfLoader::new()
+                .set_global("PILOTD_PATHS", &paths, true)
                 .set_max_entries("FLOW_MAP", budget.max_entries)
                 .load(&obj_bytes)
                 .map_err(|e| Self::map_aya_err("failed to load eBPF ELF", e))?;
@@ -744,6 +755,7 @@ mod tests {
             mark,
             ifindex: 0,
             transport: 0,
+            path_ifindex: 0,
             src_ip,
             dst_ip,
         }

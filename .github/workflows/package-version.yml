@@ -1,0 +1,16 @@
+name: Arch package version
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check version against the PR base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/check-package-version.sh --base "$BASE"

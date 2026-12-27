@@ -26,6 +26,7 @@ FORCE_CONTAINER=0
 CONTAINER_ENGINE=""
 CONTAINER_IMAGE=""
 KEEP_OLD=0
+PUBLISH=0
 CARGO_VOLUME="pilotd-arch-cargo"
 PNPM_VOLUME="pilotd-arch-pnpm"
 
@@ -73,6 +74,9 @@ while [[ $# -gt 0 ]]; do
       CONTAINER_IMAGE="${1:?--image requires a container image ref}"
       FORCE_CONTAINER=1
       ;;
+    --publish)
+      PUBLISH=1
+      ;;
     --keep-old)
       KEEP_OLD=1
       ;;
@@ -93,6 +97,7 @@ Options:
   --container            Force building inside an archlinux container
   --engine <name>        Container engine (podman or docker; implies --container)
   --image <ref>          Container image ref (implies --container)
+  --publish              Publish the verified development VM build as GitHub Latest
   --keep-old             Do not remove superseded pilotd-{hub,agent}-*.pkg.tar.* from --out-dir
 EOF
       exit 0
@@ -106,6 +111,18 @@ EOF
 done
 
 COMMIT_SHA="$(git -C "$PILOTD_REPO_ROOT" rev-parse --verify "${REF}^{commit}")"
+if (( PUBLISH )); then
+  if (( SOURCE_ONLY || NO_CHECK )) || [[ -n "$PKGVER$PKGREL" || "$(realpath -m "$OUT_DIR")" != "$(realpath -m "$DEFAULT_OUT_DIR")" ||
+      ! -r "$PILOTD_RUNTIME_DIR/etc/agent-vms.ssh-config" ]]; then
+    echo "error: --publish requires the standard checked build, recipe version and development VMs" >&2
+    exit 2
+  fi
+  remote_head="$(gh api --hostname github.com repos/xingjianxu/pilotd/commits/HEAD --jq .sha)"
+  if [[ "$COMMIT_SHA" != "$remote_head" ]]; then
+    echo "error: --publish requires the GitHub default branch tip ($remote_head)" >&2
+    exit 1
+  fi
+fi
 if [[ -z "$PKGVER" ]]; then
   PKGVER="$(git -C "$PILOTD_REPO_ROOT" show "$COMMIT_SHA:Cargo.toml" |
     sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' | head -n 1)"
@@ -129,6 +146,14 @@ fi
 if [[ -n "$CONTAINER_ENGINE" && "$CONTAINER_ENGINE" != "podman" && "$CONTAINER_ENGINE" != "docker" ]]; then
   echo "error: --engine must be podman or docker, got: $CONTAINER_ENGINE" >&2
   exit 2
+fi
+
+if (( PUBLISH )); then
+  current="$(gh api --hostname github.com repos/xingjianxu/pilotd/releases/latest --jq .tag_name)"
+  "$SCRIPT_DIR/check-package-version.sh" "${current#v}" "$PKGVER-$PKGREL" || {
+    echo "error: to verify an existing release, retry release-pacman.sh --latest without rebuilding" >&2
+    exit 1
+  }
 fi
 
 SOURCE_EPOCH="$(git -C "$PILOTD_REPO_ROOT" show -s --format=%ct "$COMMIT_SHA")"
@@ -438,6 +463,11 @@ fi
 
 if [[ "$DEPLOY_VM_AGENTS" -eq 1 ]]; then
   PILOTD_RUNTIME_DIR="$PILOTD_RUNTIME_DIR" "$SCRIPT_DIR/deploy-dev-agents.sh" "$OUT_DIR"
+fi
+
+if (( PUBLISH )); then
+  [[ "$DEPLOY_VM_AGENTS" -eq 1 ]] || { echo "error: development VMs were not verified" >&2; exit 1; }
+  "$SCRIPT_DIR/release-pacman.sh" --package-dir "$OUT_DIR" --latest
 fi
 
 echo "[build-pacman] SUCCESS ($BUILD_MODE) sha=$COMMIT_SHA out=$OUT_DIR"

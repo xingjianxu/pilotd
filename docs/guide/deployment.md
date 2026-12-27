@@ -49,21 +49,21 @@ cat manifest.json
 
 ### 发布到 GitHub Release
 
-打包完成后，维护者可用已登录 GitHub 且具有仓库写权限的 `gh` 单独发布。先确认构建提交已推送至 `xingjianxu/pilotd`，再从仓库根目录预览。
+每次交付任务（含文档）都要在 PR 中递增 `packaging/archlinux/PKGBUILD` 的 `pkgrel`。升级 `pkgver` 时可从 1 开始。PR 检查会将版本与基线对比。合并后，维护者在已配置两台开发 VM 的宿主机上，使用有仓库写权限的 `gh` 账号，从默认分支最新提交执行以下命令。
 
 ```bash
-./scripts/release-pacman.sh --dry-run
+./scripts/build-pacman.sh --publish
 ```
 
-预览只做本地校验。核对仓库、标签、提交和文件名后，执行以下命令创建正式 Release。
+脚本先检查提交和版本，再构建并核验两台 VM 的 Agent。通过后，将同一批 Hub、Agent 安装包、`SHA256SUMS` 和 `manifest.json` 上传到 `xingjianxu/pilotd`，标记为 Latest。脚本会核对 `v<pkgver>-<pkgrel>` 标签的提交并从安装脚本使用的公开下载地址逐一比对四个文件。普通构建不会上传。
+
+若 VM 更新失败，修复连接后用 `./scripts/deploy-dev-agents.sh` 重试。若发布或下载核验失败，保留已验证的本地文件，先检查 GitHub 上是否留有草稿，再执行以下命令。Latest 已是该版本时，脚本只复验，不会覆盖已发布的文件或标签。
 
 ```bash
-./scripts/release-pacman.sh
+./scripts/release-pacman.sh --latest
 ```
 
-脚本读取打包默认目录或 `$PILOTD_PKG_OUT_DIR`，也可用 `--package-dir <dir>` 指向打包时的 `--out-dir`。它核对 `manifest.json`、`SHA256SUMS` 和两个安装包的摘要，只上传这四个文件。保留的旧包不会上传。
-
-默认标签为 `v<pkgver>-<pkgrel>`（如 `v0.1.0-10`），指向清单中的 `git_sha`。可用 `--tag <新标签>` 指定其他名称。已有标签会中止发布。上传中断时先到 GitHub 检查是否留下草稿，再决定如何重试。
+可用 `./scripts/release-pacman.sh --dry-run` 离线预览。单独发布工具也支持 `--package-dir <dir>` 和 `--tag <新标签>`。任务交付时应使用标准目录和版本标签。
 
 ## 系统账户与目录权限隔离
 

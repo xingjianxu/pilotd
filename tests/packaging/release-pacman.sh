@@ -17,18 +17,42 @@ echo "$*" >>"$GH_LOG"
 case "$1" in
   api)
     if [[ "${FAIL_API:-}" == 1 ]]; then exit 1; fi
-    echo "${REFS:-[]}" ;;
+    case "$4" in
+      */commits/HEAD) echo "${HEAD_SHA:-$sha}" ;;
+      */releases/latest)
+        if [[ -e "$GH_LOG.published" ]]; then
+          echo "${AFTER:-v1.2.3-4}"
+        else
+          echo "${LATEST:-v1.2.3-3}"
+        fi ;;
+      */git/ref/tags/*) echo "${TAG_SHA:-$sha}" ;;
+      *) echo "${REFS:-[]}" ;;
+    esac ;;
   release)
     test "$PWD" != "$PILOTD_PKG_OUT_DIR"
     sha256sum -c SHA256SUMS
     test -f manifest.json
+    if [[ "${!#}" == --latest && "${RELEASE_STATUS:-0}" == 0 ]]; then
+      touch "$GH_LOG.published"
+    fi
     exit "${RELEASE_STATUS:-0}" ;;
   *) exit 2 ;;
 esac
 EOF
-chmod +x "$work/gh"
+cat >"$work/curl" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+url="${!#}"
+file="${url##*/}"
+[[ "$url" == "https://github.com/xingjianxu/pilotd/releases/latest/download/$file" ]]
+echo "$file" >>"$GH_LOG.downloads"
+cat "$PILOTD_PKG_OUT_DIR/$file"
+if [[ "$file" == "${CORRUPT:-}" ]]; then echo damage; fi
+EOF
+chmod +x "$work/gh" "$work/curl"
+[[ "$(command -v curl)" == "$work/curl" ]]
 [[ "$(command -v gh)" == "$work/gh" && -x "$work/gh" ]] || exit 1
-sha=1234567890abcdef1234567890abcdef12345678
+export sha=1234567890abcdef1234567890abcdef12345678
 hub=pilotd-hub-1.2.3-4-x86_64.pkg.tar.zst
 agent=pilotd-agent-1.2.3-4-x86_64.pkg.tar.zst
 echo hub >"$hub"
@@ -66,6 +90,51 @@ FAIL_API=1 expect_failure
 test "$(wc -l <"$GH_LOG")" -eq 1
 RELEASE_STATUS=1 expect_failure
 grep -q '^release create v1.2.3-4 ' "$GH_LOG"
+
+version_check="$PILOTD_REPO_ROOT/scripts/check-package-version.sh"
+"$version_check" 0.1.0-9 0.1.0-10
+"$version_check" 0.1.0-11 0.2.0-1
+for v in 0.1.0-9 0.1.0-10 0.0.9-12 invalid; do
+  if "$version_check" 0.1.0-10 "$v" 2>/dev/null; then exit 1; fi
+done
+
+build="$PILOTD_REPO_ROOT/scripts/build-pacman.sh"
+# Use an isolated development root even when simulating configured VMs.
+export PILOTD_DEV_ROOT="$work/dev" PILOTD_RUNTIME_DIR="$work/dev/runtime"
+mkdir -p "$PILOTD_RUNTIME_DIR/etc" "$PILOTD_DEV_ROOT/packages/archlinux"
+touch "$PILOTD_RUNTIME_DIR/etc/agent-vms.ssh-config"
+if "$build" --publish >"$work/output" 2>&1; then exit 1; fi
+grep -q 'requires the standard checked build' "$work/output"
+export PILOTD_PKG_OUT_DIR="$PILOTD_DEV_ROOT/packages/archlinux"
+for arg in --source-only --no-check; do
+  if "$build" --publish "$arg" >"$work/output" 2>&1; then exit 1; fi
+  grep -q 'requires the standard checked build' "$work/output"
+done
+if HEAD_SHA=old "$build" --publish >"$work/output" 2>&1; then exit 1; fi
+grep -q 'requires the GitHub default branch tip' "$work/output"
+export PILOTD_PKG_OUT_DIR="$PWD"
+expect_failure --latest --tag custom
+test ! -s "$GH_LOG"
+HEAD_SHA=old expect_failure --latest
+if grep -q '^release create' "$GH_LOG"; then exit 1; fi
+LATEST=v1.2.3-5 expect_failure --latest
+if grep -q '^release create' "$GH_LOG"; then exit 1; fi
+RELEASE_STATUS=1 expect_failure --latest
+grep -q '^release create .* --latest$' "$GH_LOG"
+: >"$GH_LOG"
+"$release" --latest >"$work/output"
+grep -q "^release create v1.2.3-4 .* --target $sha .* --latest$" "$GH_LOG"
+printf '%s\n' "$hub" "$agent" SHA256SUMS manifest.json | diff -u - "$GH_LOG.downloads"
+# A retry verifies the existing assets and never modifies a tag or release.
+"$release" --latest >"$work/output"
+test "$(grep -c '^release create' "$GH_LOG")" -eq 1
+TAG_SHA=wrong expect_failure --latest
+CORRUPT=manifest.json expect_failure --latest
+CORRUPT="$hub" expect_failure --latest
+if grep -q "^release create" "$GH_LOG"; then exit 1; fi
+rm "$GH_LOG.published"
+AFTER=v1.2.3-3 expect_failure --latest
+grep -q 'GitHub Latest is' "$work/output"
 
 cp manifest.json "$work/original"
 for change in '.dirty=true' '.git_sha="bad"' '.packages[0].filename="../outside"' \

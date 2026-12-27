@@ -83,9 +83,17 @@ fn choose(
             && (matches!(d.kind.as_str(), "" | "bridge" | "bond" | "team" | "vlan")
                 || (d.kind == "veth" && named_lan(d)))
     });
-    if !forwarding {
+    // A single-homed namespace can inherit ip_forward=1 from its parent.
+    // Only use the host direction when there is no other non-loopback link,
+    // including a currently down LAN. Never use a Netkit proxy as a host NIC.
+    let single_uplink = uplink.is_some_and(|wan| {
+        links
+            .iter()
+            .all(|d| d.hardware_type == libc::ARPHRD_LOOPBACK || d.name == wan.name)
+    });
+    if !forwarding || single_uplink {
         let host = match default {
-            Some(_) => uplink.filter(|d| ethernet(d)),
+            Some(_) => uplink.filter(|d| ethernet(d) && d.kind != "netkit"),
             None => unique(eligible),
         };
         if let Some(host) = host {
@@ -205,6 +213,25 @@ mod tests {
         assert!(!choose(&mut config, &links[..3], &routes, true, ""));
         assert_eq!(config.tc_lan_ifaces, ["lan0"]);
         assert_eq!(config.tc_wan_ifaces, ["wan0"]);
+    }
+
+    #[test]
+    fn single_homed_namespace_can_inherit_forwarding() {
+        let mut links = [
+            Link {
+                hardware_type: libc::ARPHRD_LOOPBACK,
+                ..link("lo", "")
+            },
+            link("eth0", "veth"),
+        ];
+        let routes = [route("eth0", 0)];
+        let mut host = EbpfConfig::default();
+        assert!(choose(&mut host, &links, &routes, true, ""));
+        assert_eq!(host.tc_lan_ifaces, ["eth0"]);
+        links[1].kind = "netkit".into();
+        let mut proxy = EbpfConfig::default();
+        assert!(!choose(&mut proxy, &links, &routes, true, ""));
+        assert!(proxy.tc_lan_ifaces.is_empty());
     }
 
     #[test]

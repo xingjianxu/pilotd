@@ -237,12 +237,6 @@
 }
 
 @media (max-width: 920px) {
-  .process-workspace-selected {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 760px) {
   .process-management {
     gap: 9px;
   }

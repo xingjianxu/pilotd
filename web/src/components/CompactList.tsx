@@ -1,21 +1,19 @@
-import { Fragment, useSyncExternalStore, type Key, type ReactNode } from "react";
+import { Fragment, useMemo, useSyncExternalStore, type Key, type ReactNode } from "react";
 import { Button } from "@bixlab/mtone";
 import "./compact-list.css";
 
-const compactQuery = "(max-width: 760px)";
-
-function subscribe(callback: () => void) {
-  const media = window.matchMedia(compactQuery);
-  media.addEventListener("change", callback);
-  return () => media.removeEventListener("change", callback);
-}
-
-function isCompact() {
-  return window.matchMedia(compactQuery).matches;
-}
-
-export function useCompactLayout() {
-  return useSyncExternalStore(subscribe, isCompact, () => false);
+export function useCompactLayout(maxWidth = 760) {
+  const media = useMemo(() => {
+    const query = window.matchMedia(`(max-width: ${maxWidth}px)`);
+    return {
+      subscribe(callback: () => void) {
+        query.addEventListener("change", callback);
+        return () => query.removeEventListener("change", callback);
+      },
+      matches: () => query.matches,
+    };
+  }, [maxWidth]);
+  return useSyncExternalStore(media.subscribe, media.matches, () => false);
 }
 
 export type CompactField = [label: string, value: ReactNode];

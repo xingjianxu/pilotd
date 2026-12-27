@@ -113,15 +113,17 @@ async function run() {
     assert.equal(await page.getByRole("button", { name: "历史查询", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "实时监控", exact: true }).count(), 0);
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await search.fill(parentName);
-    await parent.click();
-    const drawer = page.getByRole("dialog", { name: "进程详情", exact: true });
-    await drawer.getByText(parentName, { exact: true }).waitFor();
-    await drawer.getByRole("button", { name: "关闭详情", exact: true }).click();
-    await drawer.waitFor({ state: "hidden" });
-    await parent.waitFor();
-    assert.equal(await search.inputValue(), parentName);
+    for (const width of [390, 800]) {
+      await page.setViewportSize({ width, height: 844 });
+      await search.fill(parentName);
+      await parent.click();
+      const drawer = page.getByRole("dialog", { name: "进程详情", exact: true });
+      await drawer.getByText(parentName, { exact: true }).waitFor();
+      await drawer.getByRole("button", { name: "关闭详情", exact: true }).click();
+      await drawer.waitFor({ state: "hidden" });
+      await parent.waitFor();
+      assert.equal(await search.inputValue(), parentName);
+    }
     await page.setViewportSize({ width: 1440, height: 960 });
     await search.fill("");
     await worker.waitFor();

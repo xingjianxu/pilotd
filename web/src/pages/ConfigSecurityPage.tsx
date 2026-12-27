@@ -17,7 +17,7 @@ const KNOWN_MODULES = ["sys", "net_if", "conntrack", "probe", "ebpf_net", "lan_c
 
 type Props = {
   csrfToken: string;
-  draftState: ReturnType<typeof useConfigDrafts>;
+  active: boolean;
 };
 
 function measuredBytes(value: number | null | undefined): string {
@@ -217,7 +217,7 @@ function ConfigModuleRow({
 }
 
 // Scope edits to the logged-in tab. No configuration is written to browser storage.
-export function useConfigDrafts() {
+function useConfigDrafts() {
   const [drafts, setDrafts] = useState<Map<string, NodeDraft>>(() => new Map());
   const dirty = drafts.size > 0;
   useEffect(() => {
@@ -232,12 +232,12 @@ export function useConfigDrafts() {
   return [drafts, setDrafts] as const;
 }
 
-export function ConfigSecurityPage({ csrfToken, draftState }: Props) {
+export function ConfigSecurityPage({ csrfToken, active }: Props) {
   const [nodes, setNodes] = useState<NodeConfigDetailDto[]>([]);
   const [storage, setStorage] = useState<StorageSummaryDto | null>(null);
   const [capacity, setCapacity] = useState<StorageCapacityDto | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [drafts, setDrafts] = draftState;
+  const [drafts, setDrafts] = useConfigDrafts();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [discardNodeId, setDiscardNodeId] = useState<string | null>(null);
@@ -271,6 +271,10 @@ export function ConfigSecurityPage({ csrfToken, draftState }: Props) {
   }, []);
 
   useEffect(() => {
+    if (!active) {
+      setDiscardNodeId(null);
+      return;
+    }
     void loadAll();
     const refresh = window.setInterval(() => {
       if (!document.hidden) void loadAll();
@@ -279,7 +283,9 @@ export function ConfigSecurityPage({ csrfToken, draftState }: Props) {
       window.clearInterval(refresh);
       loadVersion.current += 1;
     };
-  }, [loadAll]);
+  }, [active, loadAll]);
+
+  if (!active) return null;
 
   const files = capacity?.files;
   const tables = capacity?.tables;
@@ -315,8 +321,6 @@ export function ConfigSecurityPage({ csrfToken, draftState }: Props) {
 
   const clearDraft = (nodeId: string) => {
     setDrafts((previous) => {
-      // A later visit can edit the node while an earlier submission is in flight.
-      if (previous.get(nodeId) !== drafts.get(nodeId)) return previous;
       const next = new Map(previous);
       next.delete(nodeId);
       return next;

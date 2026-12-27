@@ -119,6 +119,11 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
     };
   }, [path, online, attempt]);
 
+  function retry() {
+    attach.current = shell;
+    setAttempt(value => value + 1);
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const input = event.currentTarget.elements.namedItem("password") as HTMLInputElement;
@@ -161,7 +166,7 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
         setPhase("idle");
         setConfirmEnd(false);
         const needsSetup = shell && (code === "missing" || code === "account");
-        if (needsSetup) setAccess("blocked");
+        if (needsSetup) setAccess("unavailable");
         setNotice({
           text: (shell ? shellMessages[code] : undefined) ?? messages[code] ?? "连接中断，请检查节点状态后重新连接。",
           tone: code === "host_key" ? "error" :
@@ -256,10 +261,7 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
         {phase === "idle" && (
           <div className="terminal-session-actions">
             {access === "allowed" && (shell ? (
-              <Button tone="accent" onClick={() => {
-                attach.current = true;
-                setAttempt((value) => value + 1);
-              }}>重新连接</Button>
+              <Button tone="accent" onClick={retry}>重新连接</Button>
             ) : (
               <form className="terminal-login" onSubmit={submit} autoComplete="off">
                 <label>
@@ -269,7 +271,7 @@ export default function RemoteTerminal({ nodeId, csrfToken, shell, online }: Pro
                 <Button type="submit" tone="accent">连接终端</Button>
               </form>
             ))}
-            {access === "unavailable" && <Button onClick={() => setAttempt((value) => value + 1)}>重新检查</Button>}
+            {access === "unavailable" && <Button onClick={retry}>重新检查</Button>}
             <a href={shell ? guides.shell : guides.terminal} target="_blank" rel="noopener noreferrer">
               {shell ? "Shell 配置指南" : "SSH 终端配置指南"}
             </a>

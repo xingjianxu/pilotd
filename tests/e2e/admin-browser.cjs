@@ -94,9 +94,27 @@ async function testConfig(page, origin, secondId, csrf, suffix) {
   await refresh();
   assert.equal(await sys.inputValue(), "45000");
   assert.equal(await main.getByLabel("sys realtime_interval_ms").inputValue(), "2000");
-  const saved = page.waitForResponse((res) => res.url() === configUrl && res.request().method() === "PUT");
+  // Hold the PUT across navigation. Returning must not allow a second,
+  // conflicting write or let a stale read replace the submitted draft.
+  let resume;
+  const hold = new Promise(resolve => { resume = resolve; });
+  await page.route(configUrl, async route => {
+    if (route.request().method() === "PUT") await hold;
+    await route.continue();
+  });
+  const saving = page.waitForRequest(req => req.url() === configUrl && req.method() === "PUT");
+  const saved = page.waitForResponse(res => res.url() === configUrl && res.request().method() === "PUT");
   await button("下发采集配置").click();
+  await saving;
+  await page.getByRole("button", { name: "节点 Token", exact: true }).click();
+  await main.getByRole("heading", { level: 1, name: "节点 Token" }).waitFor();
+  await page.goBack();
+  assert.equal(await sys.inputValue(), "45000");
+  assert.equal(await sys.isDisabled(), true);
+  assert.equal(await button("下发采集配置").isDisabled(), true);
+  resume();
   assert.equal((await saved).status(), 200);
+  await page.unroute(configUrl);
   await main.getByText("Hub 已保存期望配置", { exact: true }).waitFor();
   const readback = await (await page.request.get(configUrl)).json();
   assert.deepEqual(readback.desired_modules, [

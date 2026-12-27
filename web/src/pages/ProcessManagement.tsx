@@ -424,7 +424,7 @@ export function ProcessManagement({
 }: Props) {
   const searchRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
-  const compact = useCompactLayout();
+  const compact = useCompactLayout(920);
   const [detailOpen, setDetailOpen] = useState(false);
   const pendingFocus = useRef<string | null>(null);
   const lastFrame = useRef<ProcessSnapshot | null>(null);

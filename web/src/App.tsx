@@ -12,7 +12,7 @@ import type {
 import { useTheme } from "./useTheme";
 import { ConsoleLayout } from "./components/ConsoleLayout";
 import { readRoute, routePath, type DetailSubTab, type Route } from "./navigation";
-import { ConfigSecurityPage, useConfigDrafts } from "./pages/ConfigSecurityPage";
+import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
 import { NodeDetailPage } from "./pages/NodeDetailPage";
@@ -46,7 +46,6 @@ function hasTimeRange(section: DetailSubTab) {
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
-  const configDrafts = useConfigDrafts();
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [session, setSession] = useState<SessionResponseDto | null>(null);
   const [route, setRoute] = useState(readRoute);
@@ -415,8 +414,6 @@ export default function App() {
     }
     wsRef.current?.close();
     setSession(null);
-    const [, setDrafts] = configDrafts;
-    setDrafts(new Map());
     setOverview(initialOverviewState());
     setKnownNodes(new Map());
     setFlowsByNode({});
@@ -476,6 +473,8 @@ export default function App() {
           </Tag>
         )}
       >
+        {/* Keep drafts and the in-flight write together until the user signs out. */}
+        <ConfigSecurityPage csrfToken={session.csrf_token} active={activeTab === "config"} />
         {activeTab === "overview" ? (
           <OverviewPage
             onOpenTokens={() => navigate({ page: "tokens" })}
@@ -515,11 +514,9 @@ export default function App() {
             onSubTabChange={handleSectionChange}
             onFlowPausedChange={setFlowPaused}
           />
-        ) : activeTab === "config" ? (
-          <ConfigSecurityPage csrfToken={session.csrf_token} draftState={configDrafts} />
-        ) : (
+        ) : activeTab === "tokens" ? (
           <TokensPage csrfToken={session.csrf_token} />
-        )}
+        ) : null}
       </ConsoleLayout>
     </MtoneProvider>
   );

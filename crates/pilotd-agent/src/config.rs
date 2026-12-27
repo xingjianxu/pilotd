@@ -21,6 +21,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
+    #[serde(default)]
     pub node: NodeConfig,
     pub hub: HubLinkConfig,
     #[serde(default)]
@@ -247,9 +248,19 @@ impl Default for TransportBufferConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
+    #[serde(default = "default_node_id")]
     pub node_id: String,
     #[serde(default = "default_state_dir")]
     pub state_dir: PathBuf,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            node_id: default_node_id(),
+            state_dir: default_state_dir(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -574,6 +585,19 @@ pub struct RuntimeConfig {
     pub pid_file: Option<PathBuf>,
 }
 
+pub(crate) fn read_hostname() -> Option<String> {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| fs::read_to_string("/etc/hostname"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn default_node_id() -> String {
+    // A missing hostname must fail validation, never share the display fallback "unknown".
+    read_hostname().unwrap_or_default()
+}
+
 fn default_state_dir() -> PathBuf {
     PathBuf::from("/var/lib/pilotd/agent")
 }
@@ -693,7 +717,7 @@ impl AgentConfig {
         }
         if self.node.node_id.trim().is_empty() {
             return Err(ConfigError::Invalid(
-                "node.node_id must be non-empty".into(),
+                "node.node_id must be non-empty (defaults to the local hostname)".into(),
             ));
         }
         if self.node.state_dir.as_os_str().is_empty() {
@@ -884,6 +908,28 @@ impl AgentConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const UDS_HUB: &str = "[hub]\ntransport = 'uds'\nuds_path = '/run/pilotd/hub.sock'";
+
+    #[test]
+    fn omitted_node_id_uses_hostname_with_or_without_node_section() {
+        let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        for node in ["", "[node]", "[node]\nstate_dir = '/custom'"] {
+            let cfg: AgentConfig = toml::from_str(&format!("{node}\n{UDS_HUB}")).unwrap();
+            cfg.validate(true).unwrap();
+            assert_eq!(cfg.node.node_id, hostname.trim());
+        }
+    }
+
+    #[test]
+    fn explicit_node_id_overrides_hostname_and_cannot_be_blank() {
+        for id in ["fixed-node", "", "  "] {
+            let raw = format!("[node]\nnode_id = '{id}'\n{UDS_HUB}");
+            let cfg: AgentConfig = toml::from_str(&raw).unwrap();
+            assert_eq!(cfg.node.node_id, id);
+            assert_eq!(cfg.validate(true).is_ok(), !id.trim().is_empty());
+        }
+    }
 
     #[test]
     fn monitoring_defaults_apply_to_missing_empty_partial_and_packaged_settings() {

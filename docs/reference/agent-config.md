@@ -19,11 +19,13 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 运行时说明：`pilotd-agent` 默认使用 Tokio `current-thread` 单线程异步运行时（阻塞采集进入有界阻塞池），以压低弱机常驻内存开销。
 
-## `[node]`（必填）
+## `[node]`（可选）
+
+省略整节或仅省略 `node_id` 时，Agent 在加载配置时读取本机主机名。签发 Token 时须使用相同的节点 ID。若主机名可能变更、与其他节点重名或无法读取，请显式配置唯一且固定的 `node_id`。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `node_id` | string | 必填 | 节点唯一标识，不可为空白 |
+| `node_id` | string | 当前主机名 | 节点唯一标识，显式填写时不可为空白 |
 | `state_dir` | path | `"/var/lib/pilotd/agent"` | 保存离线配置快照 `effective-config.json`（权限 `0600`） |
 
 ## `[hub]`（必填）

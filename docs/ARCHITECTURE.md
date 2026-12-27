@@ -453,7 +453,7 @@ Hub 启动时读取 `storage.retention_10s_hours`、`storage.retention_5m_days`�
 
 * **声明式系统准备**：通过 `sysusers.d` 和 `tmpfiles.d` 为已部署的服务创建用户及目录。Hub 和 Agent 分别拥有 `/var/lib/pilotd/hub/`、`/var/lib/pilotd/agent/`，目录权限 `0750`。同机部署通过专用组访问 `/run/pilotd/hub.sock`，目录允许该组遍历，套接字权限 `0660`，不共享数据目录权限。
 * **Web 与接入**：Hub 的 `hub.toml` 默认绑定 `0.0.0.0`，直接提供 TLS 服务。部署时提供证书和私钥，证书不可用时明确报告错误，不自动降级明文。固定密码 `1` 的访问风险和可选网络隔离措施见第 5 节。
-* **本地配置**：`/etc/pilotd/agent.toml` 保存 Hub 地址、信任根、节点 ID、Token 文件路径、本地策略及资源上限。私钥、Token 和状态文件仅授权服务账户读取。Hub 不覆盖本地策略。
+* **本地配置**：`/etc/pilotd/agent.toml` 保存 Hub 地址、信任根、可选的节点 ID、Token 文件路径、本地策略及资源上限。省略 `node.node_id` 时，Agent 启动时以当前主机名作为节点 ID。签发 Token 时须使用相同的 ID。私钥、Token 和状态文件仅授权服务账户读取。Hub 不覆盖本地策略。
 * **离线启动**：在 Agent 专属状态目录原子保存最后有效配置及版本，不保存租约、运行时会话或指标缓冲。每次启动对快照中的模块重新应用本地限制。未记录的模块采用本地启动默认值。Agent 和 Arch 包默认请求启用全部监测模块，无本机探测目标时跳过主动探测。设为 `collector.enable_all_by_default = false` 时仅默认启用 `sys`、`net_if` 和获准明细的 `conntrack`。所有模块仍受本机授权和数据源条件约束，离线采集使用同一有界缓冲。
 
 ---

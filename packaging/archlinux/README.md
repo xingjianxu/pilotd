@@ -88,7 +88,7 @@ sudo pacman -U pilotd-hub-<ver>-<rel>-x86_64.pkg.tar.zst
 
 ### `pilotd-agent`
 
-1. 编辑 `/etc/pilotd/agent.toml`（设置 `node_id` 及 Hub 连接方式：本机 UDS 或远端 TLS）。
+1. 在 `/etc/pilotd/agent.toml` 中选择本机 UDS 或远端 TLS 连接 Hub。`node_id` 默认为当前主机名，须与签发 Token 时的节点 ID 一致。
 2. 写入节点 Token 到 `/etc/pilotd/agent.token`（建议权限 `0640 root:pilotd-agent`）。
 3. Agent 和包内配置均通过 `collector.enable_all_by_default = true` 默认请求运行 `sys`、`net_if`、`conntrack`、`probe`、`ebpf_net`、`lan_clients` 和 `domain_attr`。已有有效快照中的模块设置优先。Hub 显示 Agent 上报的实际状态。
    - 省略监测开关时默认允许，包括用户与登录、进程列表、I/O 与精查。升级前核对 `/etc/pilotd/agent.toml` 和 `.pacnew`，旧配置中的 `false` 继续生效。删除相应禁用行并重启即可恢复默认授权。

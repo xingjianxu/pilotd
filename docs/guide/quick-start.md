@@ -46,7 +46,7 @@ systemctl is-active pilotd-hub
 ## 2. 在 Web 控制台签发节点 Token {#token}
 
 1. 输入密码 `1` 登录。在左侧选择 **多节点总览 → 节点 Token**，也可以直接打开 Hub 的 `/tokens` 页面。此时总览为空是正常的。
-2. 输入唯一的节点 ID，例如 `router-main`，点击 **签发 Token**。每台 Agent 都需要自己的 Token，包括同机节点。
+2. 输入唯一的节点 ID。默认使用 Agent 所在主机的主机名，可在该机运行 `cat /proc/sys/kernel/hostname` 查看。也可自定义 ID，例如 `router-main`。点击 **签发 Token**。每台 Agent 都需要自己的 Token，包括同机节点。
 3. 立即复制新 Token，明文只显示一次。通过安全渠道交给对应主机的管理员。
 
 在 **Agent 所在主机** 首次创建凭据文件，粘贴一行 Token 后保存。已有文件时直接用 `sudoedit` 编辑，避免清空现有凭据。
@@ -58,7 +58,7 @@ sudoedit /etc/pilotd/agent.token
 
 ## 3. 在采集主机选择一种接入方式 {#agent}
 
-运行 `sudoedit /etc/pilotd/agent.toml`。用下面**一种**配置替换原有的 `[node]` 和 `[hub]` 两节，保留其余配置。把 `router-main` 改成刚才签发 Token 时填写的节点 ID。
+运行 `sudoedit /etc/pilotd/agent.toml`。用下面**一种**配置替换原有的 `[node]` 和 `[hub]` 两节，保留其余配置。如果按主机名签发了 Token，省略 `node_id` 这一行即可。若使用自定义 ID，把 `router-main` 改成签发 Token 时填写的节点 ID。
 
 ### 同机接入 · Unix 套接字 {#uds}
 

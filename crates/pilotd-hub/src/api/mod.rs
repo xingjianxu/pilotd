@@ -2,6 +2,7 @@ pub mod assets;
 mod diagnostics;
 pub mod dto;
 mod monitor;
+mod names;
 pub mod overview;
 mod peers;
 mod process;
@@ -176,6 +177,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/v1/auth/session", get(get_session))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/overview", get(get_overview))
+        .route("/api/v1/network/names", get(names::names))
         .route("/api/v1/nodes/{node_id}/terminal", get(terminal::info))
         .route(
             "/api/v1/nodes/{node_id}/terminal/ws",

@@ -107,6 +107,7 @@ fn mk_key(hook_id: u8, mark: u32, src_ip: [u8; 4], dst_ip: [u8; 4]) -> FlowMapKe
         mark,
         ifindex: 0,
         transport: 0,
+        path_ifindex: 0,
         src_ip: s,
         dst_ip: d,
     }

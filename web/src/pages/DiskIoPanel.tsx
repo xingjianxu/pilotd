@@ -21,7 +21,6 @@ export function DiskIoPanel({ series, theme, live, historyKey, selectHistory }: 
   const line = (id: string, name: string, scale?: number) => ({
     name, series: metrics.get(`sys.disk_io.${id}`), scale,
   });
-  const mib = 1 / (1024 * 1024);
 
   return <>
     <div className="topbar-group">
@@ -38,8 +37,8 @@ export function DiskIoPanel({ series, theme, live, historyKey, selectHistory }: 
       繁忙度表示设备有 I/O 请求在处理的时间占比。
     </p>
     <div className="charts-grid">
-      <MonitorChart title="读写吞吐" unit="MiB/s" theme={theme}
-        lines={[line("read_bytes_rate", "读取", mib), line("write_bytes_rate", "写入", mib)]} />
+      <MonitorChart title="读写吞吐" unit="B/s" theme={theme}
+        lines={[line("read_bytes_rate", "读取"), line("write_bytes_rate", "写入")]} />
       <MonitorChart title="读写 IOPS" unit="次/s" theme={theme}
         lines={[line("read_ops_rate", "读取"), line("write_ops_rate", "写入")]} />
       <MonitorChart title="平均等待时间" unit="ms" theme={theme}

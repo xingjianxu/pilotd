@@ -87,6 +87,8 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/probes` | 会话 | 主动探测目标汇总（RTT、抖动、`loss_ppm`、DNS 耗时） |
 | `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 常规监控下的 Conntrack 容量、使用率与每 CPU 异常统计 |
 | `GET /api/v1/nodes/{node_id}/traffic_summary` | 会话 | TC 与 `cgroup_skb` 观测摘要 |
+| `GET /api/v1/network/names` | 会话 | `ips` 传入逗号分隔的地址，最多 8 个。只反查公网单播地址，最多并发 8 个，等待 2 秒。Hub 内存最多缓存 4096 项，成功 1 小时、失败 1 分钟。缺项或空值时显示 IP |
+| `GET /api/v1/nodes/{node_id}/lan_clients/peers` | 会话 | [设备、接口、对端和曲线](../guide/ebpf-and-routing.md#终端与对端通信)，历史追加 `/history` |
 | `GET /api/v1/nodes/{node_id}/lan_clients` | 会话 | 实时 LAN 终端流量排行 |
 | `GET /api/v1/nodes/{node_id}/lan_clients/history` | 会话 | 30 天终端小时归档；参数：`start_ms`、`end_ms`、`scope`、`limit` |
 | `GET /api/v1/nodes/{node_id}/domains` | 会话 | 实时域名归属排行；参数：`obs`、`direction` |

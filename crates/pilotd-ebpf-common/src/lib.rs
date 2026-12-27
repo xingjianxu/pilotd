@@ -1,5 +1,7 @@
 #![no_std]
 
+// Auxiliary evidence only. Never a second source of LAN traffic.
+pub const HOOK_FORWARD_UPLOAD: u8 = 7;
 pub const HOOK_LAN_INGRESS: u8 = 1;
 pub const HOOK_LAN_EGRESS: u8 = 2;
 pub const HOOK_WAN_INGRESS: u8 = 3;
@@ -36,6 +38,7 @@ pub struct FlowKey {
     pub mark: u32,
     pub ifindex: u32,
     pub transport: u32,
+    pub path_ifindex: u32,
     pub src_ip: [u8; 16],
     pub dst_ip: [u8; 16],
 }
@@ -127,7 +130,7 @@ mod tests {
 
     #[test]
     fn shared_layout_is_stable() {
-        assert_eq!(size_of::<FlowKey>(), 48);
+        assert_eq!(size_of::<FlowKey>(), 52);
         assert_eq!(align_of::<FlowKey>(), 4);
         assert_eq!(size_of::<FlowStats>(), 16);
         assert_eq!(align_of::<FlowStats>(), 8);

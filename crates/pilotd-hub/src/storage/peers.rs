@@ -35,7 +35,13 @@ impl Live {
                 + w.scope.len()
                 + w.rows
                     .iter()
-                    .map(|r| 160 + r.ip.len() + r.peer.len() + r.mac.len() + r.hostname.len())
+                    .map(|r| {
+                        192 + r.paths.iter().map(|p| 48 + p.iface.len()).sum::<usize>()
+                            + r.ip.len()
+                            + r.peer.len()
+                            + r.mac.len()
+                            + r.hostname.len()
+                    })
                     .sum::<usize>();
             self.bytes += size;
             self.data.push_back(((node.clone(), w.clone()), size));
@@ -84,6 +90,12 @@ pub fn valid(w: &LanPeerWindow) -> bool {
         && w.rows.iter().all(|r| {
             r.ip.parse::<std::net::IpAddr>().is_ok()
                 && r.peer.parse::<std::net::IpAddr>().is_ok()
+                && r.paths.len() <= 32
+                && r.paths
+                    .iter()
+                    .all(|p| !p.iface.is_empty() && p.iface.len() <= 64)
+                && r.paths.iter().map(|p| p.upload as u128).sum::<u128>() <= r.upload as u128
+                && r.paths.iter().map(|p| p.download as u128).sum::<u128>() <= r.download as u128
                 && r.hostname.len() <= 255
                 && r.mac.len() <= 32
                 && r.upload <= i64::MAX as u64

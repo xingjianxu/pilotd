@@ -118,9 +118,6 @@ function collectDeviceRows(snapshot: DiskResponseDto): DeviceRow[] {
 
 function capacity(bytes: number | null) {
   if (bytes === null) return "—";
-  for (const [factor, unit] of [[1024 ** 6, "EiB"], [1024 ** 5, "PiB"], [1024 ** 4, "TiB"]] as const) {
-    if (bytes >= factor) return `${(bytes / factor).toFixed(2)} ${unit}`;
-  }
   return formatBytes(bytes);
 }
 

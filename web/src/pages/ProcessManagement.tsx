@@ -173,7 +173,7 @@ function ProcessTrend({
   const title = isCpu ? "CPU 占用（单核 100%）" : "常驻内存（RSS）";
   const data = useMemo<uPlot.AlignedData>(() => [
     samples.map((point) => point.at / 1000),
-    samples.map((point) => isCpu ? point.cpu : point.rss == null ? null : point.rss / 1_048_576),
+    samples.map((point) => isCpu ? point.cpu : point.rss),
     samples.map(() => null),
   ], [samples, isCpu]);
   useEffect(() => {
@@ -186,7 +186,7 @@ function ProcessTrend({
           ref={ref}
           title={title}
           labels={[title, ""]}
-          unit={isCpu ? "%" : " MiB"}
+          unit={isCpu ? "%" : "B"}
           themeKey={theme}
           syncKey="pilotd-process"
           initialData={data}

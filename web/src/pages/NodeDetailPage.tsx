@@ -1,3 +1,5 @@
+import { DeviceAddress, NetworkNames } from "../components/DeviceAddress";
+import { formatSpeed } from "../bytes";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type uPlot from "uplot";
 import { Alert, Button, Card, DataTable, Input, PageLayout, Tag, Toolbar, type DataTableColumn } from "@bixlab/mtone";
@@ -568,13 +570,13 @@ export function NodeDetailPage({
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
       const rx = findHistorySeriesByLabel(historyData, "net_if.rx_bytes_rate", "iface", activeIface);
       const tx = findHistorySeriesByLabel(historyData, "net_if.tx_bytes_rate", "iface", activeIface);
-      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1 / 1024, historyData.granularity_ms);
+      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1, historyData.granularity_ms);
     }
     if (detailSeries && detailSeries.node_id === nodeId && detailSeries.iface === activeIface) {
-      return buildAlignedPair(detailSeries.if_rx_bytes_rate, detailSeries.if_tx_bytes_rate, 1 / 1024);
+      return buildAlignedPair(detailSeries.if_rx_bytes_rate, detailSeries.if_tx_bytes_rate, 1);
     }
     if (!selectedOverviewSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedOverviewSeries.net_rx, selectedOverviewSeries.net_tx, 1 / 1024);
+    return buildAlignedPair(selectedOverviewSeries.net_rx, selectedOverviewSeries.net_tx, 1);
   }, [historyMode, historyData, detailSeries, nodeId, activeIface, selectedOverviewSeries]);
 
   const ppsChartData = useMemo(() => {
@@ -647,7 +649,7 @@ export function NodeDetailPage({
     }
     const label = new Date(ts * 1000).toLocaleTimeString();
     setNetReadout(
-      `${label} · RX ${v1 !== null ? `${v1.toFixed(1)} KiB/s` : "无数据"} · TX ${v2 !== null ? `${v2.toFixed(1)} KiB/s` : "无数据"}`,
+      `${label} · RX ${v1 !== null ? formatSpeed(v1) : "无数据"} · TX ${v2 !== null ? formatSpeed(v2) : "无数据"}`,
     );
   }, []);
 
@@ -699,30 +701,25 @@ export function NodeDetailPage({
         title: "源地址",
         dataIndex: "src_ip",
         width: 170,
-        render: (_v, row) => <span className="tabular">{`${row.src_ip}:${row.src_port}`}</span>,
+        render: (_v, row) => <DeviceAddress reverse ip={row.src_ip} port={row.src_port} />,
       },
       {
         key: "dst",
         title: "目的地址",
         dataIndex: "dst_ip",
         width: 170,
-        render: (_v, row) => <span className="tabular">{`${row.dst_ip}:${row.dst_port}`}</span>,
+        render: (_v, row) => <DeviceAddress reverse ip={row.dst_ip} port={row.dst_port} />,
       },
       {
         key: "nat",
         title: "NAT 映射",
         dataIndex: "nat_src_ip",
         width: 220,
-        render: (_v, row) => {
-          const parts: string[] = [];
-          if (row.nat_src_ip) parts.push(`SNAT ${row.nat_src_ip}:${row.nat_src_port}`);
-          if (row.nat_dst_ip) parts.push(`DNAT ${row.nat_dst_ip}:${row.nat_dst_port}`);
-          return parts.length > 0 ? (
-            <span className="tabular">{parts.join(" · ")}</span>
-          ) : (
-            <span className="muted">-</span>
-          );
-        },
+        render: (_v, row) => <>
+          {row.nat_src_ip && <div>SNAT <DeviceAddress reverse ip={row.nat_src_ip} port={row.nat_src_port} /></div>}
+          {row.nat_dst_ip && <div>DNAT <DeviceAddress reverse ip={row.nat_dst_ip} port={row.nat_dst_port} /></div>}
+          {!row.nat_src_ip && !row.nat_dst_ip && "—"}
+        </>,
       },
       {
         key: "proto",
@@ -817,10 +814,10 @@ export function NodeDetailPage({
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
       {
         key: "ip",
-        title: "设备 IP",
+        title: "设备",
         dataIndex: "ip",
         width: 155,
-        render: (_v, r) => <span className="tabular">{r.ip}</span>,
+        render: (_v, r) => <DeviceAddress {...r} />,
       },
       {
         key: "mac",
@@ -829,7 +826,6 @@ export function NodeDetailPage({
         width: 155,
         render: (_v, r) => <span className="tabular">{deviceField(r.mac)}</span>,
       },
-      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 130, render: (_, r) => deviceField(r.hostname) },
       {
         key: "evidence",
         title: "识别依据",
@@ -875,10 +871,10 @@ export function NodeDetailPage({
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 105 },
       {
         key: "ip",
-        title: "设备 IP",
+        title: "设备",
         dataIndex: "ip",
         width: 150,
-        render: (_v, r) => <span className="tabular">{r.is_overflow ? "其他设备（合并）" : r.ip}</span>,
+        render: (_v, r) => r.is_overflow ? "其他设备（合并）" : <DeviceAddress {...r} />,
       },
       {
         key: "mac",
@@ -887,7 +883,6 @@ export function NodeDetailPage({
         width: 150,
         render: (_v, r) => <span className="tabular">{deviceField(r.mac)}</span>,
       },
-      { key: "hostname", title: "主机名", dataIndex: "hostname", width: 120, render: (_, r) => deviceField(r.hostname) },
       {
         key: "evidence",
         title: "识别依据",
@@ -1357,7 +1352,7 @@ export function NodeDetailPage({
         title: "网关",
         dataIndex: "gateway_ip",
         width: 145,
-        render: (_v, r) => <span className="tabular">{r.gateway_ip || "-"}</span>,
+        render: (_v, r) => r.gateway_ip ? <DeviceAddress ip={r.gateway_ip} scope={r.out_iface} /> : "—",
       },
       {
         key: "iface",
@@ -1376,10 +1371,10 @@ export function NodeDetailPage({
     () => [
       {
         key: "ip",
-        title: "IP",
+        title: "设备 / IP",
         dataIndex: "ip",
         width: 160,
-        render: (_v, r) => <span className="tabular">{r.ip}</span>,
+        render: (_v, r) => <DeviceAddress ip={r.ip} scope={r.iface} mac={r.mac} />,
       },
       {
         key: "mac",
@@ -1421,6 +1416,7 @@ export function NodeDetailPage({
   const showMode = showRange || ["memory", "flows", "processes", "agent"].includes(subTab);
 
   return (
+    <NetworkNames node={!pageHidden && node?.online && (subTab === "flows" || subTab === "topology" || (subTab === "clients" && !clientsHistoryMode)) ? nodeId : undefined}>
     <PageLayout
       title={detailLocation(subTab).title}
       actions={
@@ -1643,9 +1639,9 @@ export function NodeDetailPage({
               </div>
               <UPlotBridge
                 ref={netChartRef}
-                title="接口吞吐 (KiB/s)"
+                title="接口吞吐"
                 labels={["RX", "TX"]}
-                unit=" KiB/s"
+                unit="B/s"
                 themeKey={theme}
                 syncKey={SYNC_KEY}
                 initialData={netChartData}
@@ -2273,5 +2269,6 @@ export function NodeDetailPage({
         )}
       </div>
     </PageLayout>
+    </NetworkNames>
   );
 }

@@ -126,6 +126,7 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
     {
         let mut q = queue.lock().unwrap();
         q.observations.push(LanClientObservation {
+            paths: vec![],
             peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "br-lan".into(),
@@ -137,6 +138,7 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             fwmark: Some(0x1234),
         });
         q.observations.push(LanClientObservation {
+            paths: vec![],
             peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "br-guest".into(),
@@ -148,6 +150,7 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             fwmark: None,
         });
         q.observations.push(LanClientObservation {
+            paths: vec![],
             peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_001_000,
             scope: "wan0".into(),
@@ -216,6 +219,7 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
     {
         let mut q = queue.lock().unwrap();
         q.observations.push(LanClientObservation {
+            paths: vec![],
             peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_002_000,
             scope: "br-lan".into(),
@@ -227,6 +231,7 @@ fn dhcp_reassignment_and_ipv6_rotation_preserve_temporal_identity_and_scope_isol
             fwmark: None,
         });
         q.observations.push(LanClientObservation {
+            paths: vec![],
             peer: "203.0.113.2".into(),
             collected_at_ms: 1_750_000_002_000,
             scope: "br-lan".into(),
@@ -326,6 +331,7 @@ fn peer_pairs_merge_policies_and_directions_and_respect_local_policy() {
                 (3, TrafficDirection::Download, 1500),
             ] {
                 q.observations.push(LanClientObservation {
+                    paths: vec![],
                     scope: "lan".into(),
                     collected_at_ms: at,
                     ip: "192.0.2.1".into(),

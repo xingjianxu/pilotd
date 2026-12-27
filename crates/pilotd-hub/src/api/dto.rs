@@ -1293,6 +1293,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
 
 #[derive(Debug, Clone, Default, Serialize, TS)]
 pub struct LanPeerRowDto {
+    pub via: String,
     pub scope: String,
     pub ip: String,
     pub mac: String,
@@ -1320,6 +1321,8 @@ pub struct LanPeerPointDto {
 
 #[derive(Debug, Clone, Default, Serialize, TS)]
 pub struct LanPeersDto {
+    pub device: Option<LanPeerRowDto>,
+    pub interfaces: Vec<LanPeerRowDto>,
     pub rows: Vec<LanPeerRowDto>,
     pub total: usize,
     pub points: Vec<LanPeerPointDto>,

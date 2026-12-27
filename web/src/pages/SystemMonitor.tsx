@@ -1,3 +1,4 @@
+import { formatSpeed } from "../bytes";
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { Alert, Button, Card } from "@bixlab/mtone";
 import type uPlot from "uplot";
@@ -199,15 +200,15 @@ function TraceGroup({ title, unit, theme, lines }: ChartProps) {
   return <div style={{ minWidth: 0 }}>
     <Card>
       <div className="cursor-bar tabular">
-        <strong>{title} {unit && `(${unit})`}</strong>
+        <strong>{title} {unit && unit !== "B/s" && `(${unit})`}</strong>
         {cursor != null && <span>{new Date(cursor).toLocaleString("zh-CN", { hour12: false })}</span>}
         {lines.map(({ name, series, scale = 1 }, i) => {
           const p = cursor == null ? series?.points.at(-1) : series?.points.find((v) => v.time === cursor);
           return <span key={name}><span style={{ color: colors[i] }}>━ </span>{name} {p?.value == null ? "—"
-            : (p.value * scale).toLocaleString("zh-CN", { maximumFractionDigits: 3 })}</span>;
+            : unit === "B/s" ? formatSpeed(p.value * scale) : (p.value * scale).toLocaleString("zh-CN", { maximumFractionDigits: 3 })}</span>;
         })}
       </div>
-      <UPlotBridge ref={ref} title="" unit="" themeKey={theme} syncKey="system-monitor"
+      <UPlotBridge ref={ref} title="" unit={unit === "B/s" ? unit : ""} themeKey={theme} syncKey="system-monitor"
         labels={[lines[0]?.name ?? "", lines[1]?.name ?? "", lines[2]?.name]}
         initialData={aligned} onCursorReadout={(ts) => setCursor(ts == null ? null : Math.round(ts * 1000))} />
     </Card>

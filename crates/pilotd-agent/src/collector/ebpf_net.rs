@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use pilotd_ebpf_common::{
-    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_LAN_EGRESS, HOOK_LAN_INGRESS, HOOK_WAN_EGRESS,
-    HOOK_WAN_INGRESS,
+    HOOK_CGROUP_EGRESS, HOOK_CGROUP_INGRESS, HOOK_FORWARD_UPLOAD, HOOK_LAN_EGRESS,
+    HOOK_LAN_INGRESS, HOOK_WAN_EGRESS, HOOK_WAN_INGRESS,
 };
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
@@ -479,6 +479,9 @@ impl Collector for EbpfNetCollector {
                             }
                         }
                         for d in &delta.deltas {
+                            if d.key.hook_id == HOOK_FORWARD_UPLOAD {
+                                continue;
+                            }
                             let (obs, dir, hook_label) = obs_and_dir(d.key.hook_id);
                             let policy_label = if d.key.mark == 0 {
                                 "unknown".to_string()
@@ -759,6 +762,34 @@ fn publish_lan(
             ..Default::default()
         });
     }
+    // Join the auxiliary egress counters only to the exact LAN key and
+    // scan they describe. Never publish them as additional traffic.
+    let mut uploads = std::collections::HashMap::<_, Vec<_>>::new();
+    let mut names = std::collections::HashMap::new();
+    let mut iface = |index| {
+        names
+            .entry(index)
+            .or_insert_with(|| crate::source::ebpf::interface_name(index))
+            .clone()
+    };
+    for d in deltas {
+        if d.key.hook_id != HOOK_FORWARD_UPLOAD || d.counter_reset {
+            continue;
+        }
+        if let Some(name) = iface(d.key.path_ifindex) {
+            let mut key = d.key.clone();
+            key.path_ifindex = 0;
+            key.hook_id = HOOK_LAN_INGRESS;
+            uploads
+                .entry(key)
+                .or_default()
+                .push(pilotd_proto::v1::LanPathDelta {
+                    iface: name,
+                    upload: d.bytes_delta,
+                    download: 0,
+                });
+        }
+    }
     for d in deltas {
         if d.counter_reset {
             continue;
@@ -775,7 +806,22 @@ fn publish_lan(
                 std::net::Ipv6Addr::from(addr).to_string()
             }
         };
+        let mut paths = uploads.remove(&d.key).unwrap_or_default();
+        // Map scans are not atomic. Discard inconsistent attribution.
+        if paths.iter().map(|p| p.upload as u128).sum::<u128>() > d.bytes_delta as u128 {
+            paths.clear();
+        }
+        if d.key.hook_id == HOOK_LAN_EGRESS && d.key.path_ifindex != 0 {
+            if let Some(name) = iface(d.key.path_ifindex) {
+                paths.push(pilotd_proto::v1::LanPathDelta {
+                    iface: name,
+                    download: d.bytes_delta,
+                    upload: 0,
+                });
+            }
+        }
         q.observations.push(LanClientObservation {
+            paths,
             collected_at_ms: at,
             scope: d.iface.clone(),
             ip: fmt(if d.key.hook_id == HOOK_LAN_INGRESS {

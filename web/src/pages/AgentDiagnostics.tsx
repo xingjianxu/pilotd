@@ -187,15 +187,14 @@ function addSample(previous: View | null, sample: AgentSample, node: string): Vi
   if (last !== undefined && at - last > Math.max(5000, sample.min_interval_ms * 2)) {
     points = [...points, { at: last + 1, user: null, system: null, rss: null, anon: null, swap: null, queued: null, ack: null, backfillAck: null }];
   }
-  const mib = (value: MaybeNumber) => value == null ? null : value / (1024 * 1024);
   const p: Point = {
     at,
     user: sample.resource.user_pct,
     system: sample.resource.system_pct,
-    rss: mib(sample.resource.rss_bytes),
-    anon: mib(sample.resource.anon_bytes),
-    swap: mib(sample.resource.swap_bytes),
-    queued: sample.transport.buffered_bytes / 1024,
+    rss: sample.resource.rss_bytes,
+    anon: sample.resource.anon_bytes,
+    swap: sample.resource.swap_bytes,
+    queued: sample.transport.buffered_bytes,
     ack: sample.transport.ack_latency_ms,
     backfillAck: sample.transport.backfill_ack_latency_ms,
   };
@@ -409,7 +408,7 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
           </Card>
           <div className="charts-grid">
             <DiagnosticChart title="CPU · 单核口径" labels={["用户态", "内核态"]} unit="%" theme={theme} values={[x, points.map((p) => p.user), points.map((p) => p.system)]} />
-            <DiagnosticChart title="内存 · MiB" labels={["RSS", "匿名页", "Swap"]} unit="" theme={theme} values={[x, points.map((p) => p.rss), points.map((p) => p.anon), points.map((p) => p.swap)]} />
+            <DiagnosticChart title="内存" labels={["RSS", "匿名页", "Swap"]} unit="B" theme={theme} values={[x, points.map((p) => p.rss), points.map((p) => p.anon), points.map((p) => p.swap)]} />
           </div>
           <Card title="进程资源">
             <Metrics items={[
@@ -448,7 +447,7 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
             ]} />
           </Card>
           <div className="charts-grid">
-            <DiagnosticChart title="缓冲用量 · KiB" labels={["缓冲", ""]} unit="" theme={theme} values={[x, points.map((p) => p.queued), points.map(() => null)]} />
+            <DiagnosticChart title="缓冲用量" labels={["缓冲", ""]} unit="B" theme={theme} values={[x, points.map((p) => p.queued), points.map(() => null)]} />
             <DiagnosticChart title="批次 ACK 确认延迟 · ms" labels={["普通", "补传"]} unit="" theme={theme} values={[x, points.map((p) => p.ack), points.map((p) => p.backfillAck)]} />
           </div>
           <Card title="采集器">

@@ -2,4 +2,4 @@
 import type { LanPeerPointDto } from "./LanPeerPointDto";
 import type { LanPeerRowDto } from "./LanPeerRowDto";
 
-export type LanPeersDto = { rows: Array<LanPeerRowDto>, total: number, points: Array<LanPeerPointDto>, partial: boolean, last_ms: number, offline: boolean, };
+export type LanPeersDto = { device: LanPeerRowDto | null, interfaces: Array<LanPeerRowDto>, rows: Array<LanPeerRowDto>, total: number, points: Array<LanPeerPointDto>, partial: boolean, last_ms: number, offline: boolean, };

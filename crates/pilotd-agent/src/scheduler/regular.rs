@@ -223,6 +223,7 @@ impl RegularWindow {
                     row.peer.clone(),
                 );
                 if let Some(prev) = totals.rows.get_mut(&key) {
+                    crate::source::lan_clients::merge_paths(prev, row.paths);
                     prev.upload = prev.upload.saturating_add(row.upload);
                     prev.download = prev.download.saturating_add(row.download);
                 } else if self.pair_count < MAX_SERIES {

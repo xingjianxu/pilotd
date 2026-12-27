@@ -80,6 +80,7 @@ pub struct LanClientObservation {
     pub ip: String,
     pub ip_version: u8,
     pub peer: String,
+    pub paths: Vec<pilotd_proto::v1::LanPathDelta>,
     pub direction: TrafficDirection,
     pub bytes_delta: u64,
     pub packets_delta: u64,
@@ -94,19 +95,34 @@ pub struct LanQueue {
     pub dropped: bool,
 }
 
+pub(crate) fn merge_paths(
+    row: &mut pilotd_proto::v1::LanPeerDelta,
+    paths: Vec<pilotd_proto::v1::LanPathDelta>,
+) {
+    for path in paths {
+        if let Some(total) = row.paths.iter_mut().find(|p| p.iface == path.iface) {
+            total.upload = total.upload.saturating_add(path.upload);
+            total.download = total.download.saturating_add(path.download);
+        } else if row.paths.len() < 32 {
+            row.paths.push(path);
+        }
+    }
+}
+
 pub type SharedLanObsQueue = Arc<Mutex<LanQueue>>;
 
 pub fn new_shared_lan_obs_queue() -> SharedLanObsQueue {
     Arc::new(Mutex::new(LanQueue::default()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoundClientRecord {
     pub collected_at_ms: i64,
     pub scope: String,
     pub ip: String,
     pub ip_version: u8,
     pub peer: String,
+    pub paths: Vec<pilotd_proto::v1::LanPathDelta>,
     pub mac: String,
     pub hostname: String,
     pub identity_evidence: &'static str,
@@ -225,6 +241,7 @@ pub fn bind_observations(
             ip: obs.ip.clone(),
             ip_version: obs.ip_version,
             peer: obs.peer.clone(),
+            paths: obs.paths.clone(),
             mac,
             hostname,
             identity_evidence,
@@ -235,4 +252,38 @@ pub fn bind_observations(
         });
     }
     out
+}
+
+/// Addresses assigned in this network namespace at observation time.
+pub(crate) fn local_addresses() -> std::collections::HashSet<String> {
+    let mut addresses = std::collections::HashSet::new();
+    let mut first = std::ptr::null_mut();
+    // SAFETY: getifaddrs owns the linked list until freeifaddrs. Linux
+    // supplies sockaddr_in or sockaddr_in6 according to sa_family.
+    unsafe {
+        if libc::getifaddrs(&mut first) != 0 {
+            return addresses;
+        }
+        let mut next = first;
+        while let Some(item) = next.as_ref() {
+            next = item.ifa_next;
+            let Some(addr) = item.ifa_addr.as_ref() else {
+                continue;
+            };
+            match addr.sa_family as i32 {
+                libc::AF_INET => {
+                    let raw = (*item.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr;
+                    addresses
+                        .insert(std::net::Ipv4Addr::from(raw.s_addr.to_ne_bytes()).to_string());
+                }
+                libc::AF_INET6 => {
+                    let raw = (*item.ifa_addr.cast::<libc::sockaddr_in6>()).sin6_addr;
+                    addresses.insert(std::net::Ipv6Addr::from(raw.s6_addr).to_string());
+                }
+                _ => {}
+            }
+        }
+        libc::freeifaddrs(first);
+    }
+    addresses
 }

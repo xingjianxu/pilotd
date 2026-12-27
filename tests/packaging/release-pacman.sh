@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "$(dirname "$0")/../../scripts/lib/env.sh"
 release="$PILOTD_REPO_ROOT/scripts/release-pacman.sh"
-work="$(mktemp -d "$TMPDIR/test-release-pacman.XXXXXXXX")"
+work="$(mktemp -d "$(realpath "$TMPDIR")/test-release-pacman.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 export PATH="$work:$PATH" PILOTD_PKG_OUT_DIR="$work/package dir" GH_LOG="$work/calls"
 mkdir "$PILOTD_PKG_OUT_DIR"
@@ -27,6 +27,7 @@ case "$1" in
 esac
 EOF
 chmod +x "$work/gh"
+[[ "$(command -v gh)" == "$work/gh" && -x "$work/gh" ]] || exit 1
 sha=1234567890abcdef1234567890abcdef12345678
 hub=pilotd-hub-1.2.3-4-x86_64.pkg.tar.zst
 agent=pilotd-agent-1.2.3-4-x86_64.pkg.tar.zst

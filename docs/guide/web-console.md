@@ -35,8 +35,8 @@
 | 系统服务 | 全部系统服务的状态、启停与日志 | 按需查询，日志跟随默认关闭 |
 | `metrics`（基础与网络图表） | `uPlot` 联动时序图（CPU、SoftIRQ、IOwait、`NET_RX`/`NET_TX` 次数、网卡速率/PPS、探测延迟等），共享时间游标与自适应容器宽度 | 实时模式下申请 `sys`、`net_if` `1000 ms` 提频租约，选择分核心后为 `sys` 请求明细 |
 | `flows`（实时连接明细） | 按需拉取的 Conntrack 实时快照、TCP 状态分布、NAT 映射与过滤范围/截断状态 | 仅在未暂停且获本地策略允许时申请 `conntrack`（`include_details=true`，`1000 ms`） |
-| `clients`（LAN 终端排行） | 实时及 30 天终端上下行流量、策略归属与观测覆盖状态（支持切换历史模式） | 实时模式下申请 `lan_clients` `2000 ms` 租约；历史模式零租约 |
-| `domains`（域名归属分析） | 按观测点与方向展示 Top-N 估算域名、`other`、`unknown` 及归属覆盖率（支持切换 30 天历史） | 仅当节点 `domain_attr` 状态为 `ok`/`degraded` 且非历史模式时申请 `3000 ms` 租约 |
+| `clients`（内网设备） | 设备和对端的实时收发速率、流量、身份与策略明细，支持 1、7、30 天历史排行 | 实时模式下申请 `lan_clients` `2000 ms` 租约；历史模式零租约 |
+| `domains`（域名流量） | 按观测点与方向展示域名流量估算、其他域名、未归属流量及归属覆盖率，支持 1、7、30 天历史排行 | 仅当节点 `domain_attr` 状态为 `ok`/`degraded` 且非历史模式时申请 `3000 ms` 租约 |
 | `topology`（网络拓扑） | 接口列表（含 PPPoE 在线时长与 VLAN）、路由表、邻居表与 WireGuard Peer 状态 | 进入详情页拉取 `/api/v1/nodes/{node_id}/topology` 并接收实时拓扑推送 |
 
 #### 内存

@@ -1056,7 +1056,8 @@ async fn get_node_lan_clients_history(
                 merged_bytes: res.merged_bytes,
                 total_clients: res.total_clients,
                 returned_clients: res.returned_clients,
-                source_note: "仅基于已归档的 LAN eBPF TC 增量（保留 30 天，不产生提频租约）；跨小时按覆盖时长守恒拆分，地址变更保留历史身份，不与 WAN/cgroup 叠加。".to_string(),
+                source_note: "按小时汇总内网接口流量，设备地址变更前的流量保留在原记录中。"
+                    .to_string(),
                 clients: res
                     .clients
                     .into_iter()
@@ -1174,7 +1175,7 @@ async fn get_node_domains_history(
                 merged_bytes: res.merged_bytes,
                 total_domains: res.total_domains,
                 returned_domains: res.returned_domains,
-                source_note: "仅基于已授权 eBPF 观测增量（保留 30 天）；归属覆盖率以同观测点同时间段已观测字节为分母（已识别含 other，unknown 单列，零分母为 null）；周期 Top-N 归并标为估算。".to_string(),
+                source_note: "归属覆盖率为同一观测点、同一时段内已归属流量占观测流量的比例，已归属流量包含「其他域名」。".to_string(),
                 domains: res
                     .domains
                     .into_iter()

@@ -982,7 +982,9 @@ pub fn build_node_lan_clients_dto(
         module_state,
         coverage,
         reason,
-        source_note: "仅基于 LAN 侧 eBPF TC 增量与采集时刻邻居/租约证据归属；不使用 Conntrack 字节估算，不与 WAN/cgroup 叠加。".to_string(),
+        source_note:
+            "只统计内网接口观测到的流量。设备身份取自采集时的邻居表或 DHCP 租约，按策略标记分列。"
+                .to_string(),
         clients,
     }
 }
@@ -1218,7 +1220,7 @@ pub fn build_node_domains_dto(
         module_state,
         coverage,
         reason,
-        source_note: "实时内存窗口内的域名归属估算（基于独立授权 DNS/TLS 证据）；已识别含 other（估算），unknown 单列并标注原因，归属覆盖率与计量覆盖状态独立报告，零分母为 null。".to_string(),
+        source_note: "根据 DNS 应答和 TLS 握手估算流量所属的域名。归属覆盖率为已归属流量占观测流量的比例，已归属流量包含「其他域名」。".to_string(),
         estimated: any_estimated,
         domains,
         coverage_by_obs,

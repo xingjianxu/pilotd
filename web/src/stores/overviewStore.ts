@@ -291,7 +291,7 @@ export function formatDomainEvidenceLabel(evidence: string): string {
     case "tls_sni":
       return "TLS SNI";
     case "merged":
-      return "维度归并（估算）";
+      return "合并统计";
     case "shared_ip":
       return "共享 IP";
     case "expired":
@@ -305,25 +305,25 @@ export function formatDomainEvidenceLabel(evidence: string): string {
     case "proxy_reuse":
       return "代理复用";
     case "no_evidence":
-      return "无证据";
+      return "缺少识别依据";
     case "none":
       return "无";
     default:
-      return evidence || "无证据";
+      return evidence || "缺少识别依据";
   }
 }
 
 export function formatDirectionLabel(direction: string): string {
   switch (direction) {
     case "upload":
-      return "上行 (upload)";
+      return "上行";
     case "download":
-      return "下行 (download)";
+      return "下行";
     case "ingress":
-      return "入站 (ingress)";
+      return "入站";
     case "egress":
-      return "出站 (egress)";
+      return "出站";
     default:
-      return direction || "全部";
+      return direction === "unknown" || !direction ? "未知" : direction;
   }
 }

@@ -9,6 +9,10 @@ source "$(dirname "$0")/../../scripts/lib/env.sh"
 cd "$PILOTD_REPO_ROOT"
 ./scripts/build-ebpf.sh
 obj="$PILOTD_BUILD_DIR/ebpf-target/bpfel-unknown-none/ebpf-release/pilotd-ebpf"
+if [[ -n ${PILOTD_PLAYWRIGHT_CORE:-} && -n ${PILOTD_CHROMIUM:-} ]]; then
+  ./scripts/build-web.sh
+  export PILOTD_WEB_DIST="$PILOTD_BUILD_DIR/web"
+fi
 cargo build --locked --features pilotd-agent/ebpf
 bin="$CARGO_TARGET_DIR/debug"
 umask 077
@@ -121,6 +125,9 @@ for mode in "" /history; do
   ' "$root/result"
 done
 jq -e '[.modules[] | select(.module_id=="ebpf_net" or .module_id=="lan_clients" or .module_id=="probe") | .samples_emitted>0] | length==3 and all' "$root/run/agent-status.json"
+if [[ -n ${PILOTD_PLAYWRIGHT_CORE:-} && -n ${PILOTD_CHROMIUM:-} ]]; then
+  node tests/e2e/domains-browser.cjs "${url%/api/v1}"
+fi
 touch "$root/stop"
 wait "$worker"
 worker=""

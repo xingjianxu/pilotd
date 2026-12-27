@@ -161,7 +161,7 @@ impl Collector for DomainAttrCollector {
                 state: ModuleState::Unauthorized as i32,
                 min_interval_ms: 3_000,
                 supports_details: false,
-                reason: "allow_domain_tracking=false in local policy".into(),
+                reason: "本地策略未授权域名识别（allow_domain_tracking=false）".into(),
             };
         }
         if !self.obs_point_available {
@@ -170,7 +170,7 @@ impl Collector for DomainAttrCollector {
                 state: ModuleState::Unsupported as i32,
                 min_interval_ms: 3_000,
                 supports_details: false,
-                reason: "no approved observation point available for domain attribution".into(),
+                reason: "没有可用于域名识别的已授权观测点".into(),
             };
         }
         ModuleCapability {
@@ -178,7 +178,7 @@ impl Collector for DomainAttrCollector {
             state: ModuleState::Ok as i32,
             min_interval_ms: 3_000,
             supports_details: false,
-            reason: "DNS/TLS domain attribution authorized".into(),
+            reason: "已授权通过 DNS 和 TLS 识别域名".into(),
         }
     }
 
@@ -202,7 +202,7 @@ impl Collector for DomainAttrCollector {
                 topologies: Vec::new(),
                 state: ModuleState::Unauthorized,
                 coverage: CoverageState::Unavailable,
-                reason: "allow_domain_tracking=false in local policy".into(),
+                reason: "本地策略未授权域名识别（allow_domain_tracking=false）".into(),
                 map_entries_used: 0,
                 map_entries_max: 0,
                 map_evictions: self.cache.evictions,
@@ -217,7 +217,7 @@ impl Collector for DomainAttrCollector {
                 topologies: Vec::new(),
                 state: ModuleState::Unsupported,
                 coverage: CoverageState::Unavailable,
-                reason: "observation point unavailable".into(),
+                reason: "域名识别观测点不可用".into(),
                 map_entries_used: 0,
                 map_entries_max: 0,
                 map_evictions: self.cache.evictions,
@@ -231,7 +231,7 @@ impl Collector for DomainAttrCollector {
                 topologies: Vec::new(),
                 state: ModuleState::Disabled,
                 coverage: CoverageState::Unavailable,
-                reason: "domain_attr disabled".into(),
+                reason: "域名识别已停用".into(),
                 map_entries_used: self.cache.len() as u64,
                 map_entries_max: DEFAULT_MAX_TOTAL_EVIDENCE_ENTRIES as u64,
                 map_evictions: self.cache.evictions,
@@ -433,9 +433,9 @@ impl Collector for DomainAttrCollector {
             reason: if !capture_ok {
                 "DNS/TLS 证据通道不可用，请检查 eBPF 程序版本".into()
             } else if empty {
-                "本周期暂无 LAN 流量增量".into()
+                "本次采样未观测到新的内网流量。".into()
             } else if any_unknown {
-                "部分流量缺少可见的 DNS 或 TLS 域名证据，已计入 unknown".into()
+                "部分流量无法确定所属域名，已列为「未归属」。".into()
             } else {
                 String::new()
             },

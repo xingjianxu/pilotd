@@ -21,8 +21,8 @@ export const groups = [
   ] },
   { title: "网络", items: [
     { id: "flows", title: "实时连接明细", icon: Waypoints },
-    { id: "clients", title: "终端排行", icon: ChartPie },
-    { id: "domains", title: "域名分析", icon: Globe },
+    { id: "clients", title: "内网设备", icon: ChartPie },
+    { id: "domains", title: "域名流量", icon: Globe },
     { id: "topology", title: "网络与拓扑", icon: Network },
     { id: "dhcp", title: "DHCP", icon: EthernetPort },
   ] },

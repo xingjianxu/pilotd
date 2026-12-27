@@ -1,14 +1,18 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pilotd_agent::transport::AgentGrpcClient;
+use pilotd_agent::config::HubLinkConfig;
+use pilotd_agent::transport::{connect_hub_channel, AgentGrpcClient};
 use pilotd_hub::auth::{StreamRegistry, TokenStore};
+use pilotd_hub::config::{HubConfig, RuntimeConfig, ServerConfig, StorageConfig};
 use pilotd_hub::grpc::PilotdGrpcService;
 use pilotd_hub::ingest::{EnqueueOutcome, IngestConfig, IngestError, IngestService};
 use pilotd_hub::node::NodeRegistry;
 use pilotd_hub::realtime::{RealtimeEvent, RealtimeStore};
 use pilotd_hub::storage::HubDb;
+use pilotd_hub::{start_server, HubError};
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
 use pilotd_proto::v1::metric_sample::Value;
@@ -21,6 +25,8 @@ use pilotd_proto::PROTOCOL_VERSION;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
 use tonic::Code;
@@ -665,4 +671,164 @@ async fn tx_failure_restores_committed_snapshot_and_restart_handles_ack_loss() {
 
     hub2.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const UDS_DEADLINE: Duration = Duration::from_secs(5);
+
+async fn expect_clean_exit(task: JoinHandle<Result<(), HubError>>) {
+    timeout(UDS_DEADLINE, task)
+        .await
+        .expect("Hub shutdown stalled with an authenticated UDS Agent")
+        .expect("Hub task panicked")
+        .expect("Hub shutdown failed");
+}
+
+fn uds_hub_config(dir: &Path) -> HubConfig {
+    HubConfig {
+        server: ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            uds_path: Some(dir.join("hub.sock")),
+            ..ServerConfig::default()
+        },
+        storage: StorageConfig {
+            data_dir: dir.join("data"),
+            commit_interval_ms: 10_000,
+            ..StorageConfig::default()
+        },
+        auth: Default::default(),
+        ws: Default::default(),
+        runtime: RuntimeConfig {
+            status_file: Some(dir.join("hub.json")),
+            pid_file: Some(dir.join("hub.pid")),
+        },
+    }
+}
+
+async fn connect_uds_client(path: &Path, node_id: &str, token: &str) -> AgentGrpcClient {
+    let mut cfg: HubLinkConfig = toml::from_str("transport = 'uds'").unwrap();
+    cfg.uds_path = Some(path.to_path_buf());
+    AgentGrpcClient::new(
+        connect_hub_channel(&cfg).await.unwrap(),
+        node_id,
+        Some(token.into()),
+    )
+}
+
+#[tokio::test]
+async fn uds_shutdown_ends_active_streams_and_commits_pending_batch_for_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = uds_hub_config(dir.path());
+    let (hub, task) = start_server(cfg.clone()).await.unwrap();
+    let uds = hub.uds_path.as_deref().unwrap();
+    for file in ["hub.sock", "hub.pid", "hub.json"] {
+        assert!(dir.path().join(file).exists(), "{file} missing at startup");
+    }
+    let node = "node-uds";
+    let session = vec![0x17; 16];
+    let token = hub.tokens.issue(node, "local", None).unwrap().token;
+    let mut client = connect_uds_client(uds, node, &token).await;
+    let (ctrl_tx, mut ctrl_in, hello) = open_hello(&mut client, node, session.clone(), 0).await;
+    assert_eq!(hello.acked_seq, 0);
+
+    let (tel_tx, tel_rx) = mpsc::channel(8);
+    let mut ack_in = client
+        .open_telemetry_stream(&hello.conn_id, tel_rx)
+        .await
+        .unwrap();
+    let mut events = hub.realtime.subscribe();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let bucket = now.div_euclid(30_000) * 30_000;
+    let first = counter_frame(&session, 1, now, 42);
+    tel_tx.send(first.clone()).await.unwrap();
+    assert!(matches!(
+        timeout(UDS_DEADLINE, events.recv()).await.unwrap().unwrap(),
+        RealtimeEvent::SamplesUpdated {
+            provisional: true,
+            ..
+        }
+    ));
+    assert_eq!(hub.ingest.health().pending_batches, 1);
+    assert_eq!(hub.db.load_session_acked_seq(node, &session).unwrap(), 0);
+    assert!(timeout(Duration::from_millis(50), ack_in.message())
+        .await
+        .is_err());
+
+    // Keep the Agent request streams open throughout shutdown.
+    hub.shutdown_tx.send(true).unwrap();
+    expect_clean_exit(task).await;
+    timeout(UDS_DEADLINE, async {
+        while let Ok(Some(msg)) = ctrl_in.message().await {
+            assert!(!matches!(msg.body, Some(HubCtrlBody::Error(_))));
+        }
+        while let Ok(Some(_)) = ack_in.message().await {}
+    })
+    .await
+    .expect("Hub left an active UDS stream open after shutdown");
+    drop((client, ctrl_tx, tel_tx));
+    for file in ["hub.sock", "hub.pid", "hub.json"] {
+        assert!(
+            !dir.path().join(file).exists(),
+            "{file} left after shutdown"
+        );
+    }
+    assert_eq!(hub.db.load_session_acked_seq(node, &session).unwrap(), 1);
+
+    // The same process session can replay the last batch if the final ACK was lost.
+    cfg.storage.commit_interval_ms = 20;
+    let (restarted, task) = start_server(cfg).await.unwrap();
+    let mut client = connect_uds_client(uds, node, &token).await;
+    let (_ctrl_tx, _ctrl_in, hello) = open_hello(&mut client, node, session.clone(), 1).await;
+    assert_eq!(hello.acked_seq, 1);
+    assert!(restarted.nodes.get(node).unwrap().online);
+    let (tel_tx, tel_rx) = mpsc::channel(8);
+    let mut ack_in = client
+        .open_telemetry_stream(&hello.conn_id, tel_rx)
+        .await
+        .unwrap();
+    for (frame, seq) in [(first, 1), (counter_frame(&session, 2, now + 1, 7), 2)] {
+        tel_tx.send(frame).await.unwrap();
+        let ack = timeout(UDS_DEADLINE, ack_in.message())
+            .await
+            .expect("missing ACK after reconnect")
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.acked_seq, seq);
+    }
+    assert_eq!(
+        restarted.db.load_session_acked_seq(node, &session).unwrap(),
+        2
+    );
+    let rows = restarted
+        .db
+        .query_metrics_10s(
+            node,
+            "net_if.rx_dropped",
+            None,
+            bucket - 30_000,
+            bucket + 60_000,
+        )
+        .unwrap();
+    assert_eq!(rows.iter().map(|row| row.delta_sum).sum::<i64>(), 49);
+
+    restarted.shutdown_tx.send(true).unwrap();
+    expect_clean_exit(task).await;
+}
+
+#[tokio::test]
+async fn uds_shutdown_completes_when_agent_disconnects() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, task) = start_server(uds_hub_config(dir.path())).await.unwrap();
+    let node = "node-uds";
+    let token = hub.tokens.issue(node, "local", None).unwrap().token;
+    let mut client = connect_uds_client(hub.uds_path.as_deref().unwrap(), node, &token).await;
+    let (ctrl_tx, ctrl_in, _) = open_hello(&mut client, node, vec![0x18; 16], 0).await;
+
+    hub.shutdown_tx.send(true).unwrap();
+    tokio::task::yield_now().await;
+    drop((client, ctrl_tx, ctrl_in));
+    expect_clean_exit(task).await;
+    assert!(!dir.path().join("hub.sock").exists());
 }

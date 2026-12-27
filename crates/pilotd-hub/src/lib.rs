@@ -26,7 +26,10 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_stream::wrappers::UnixListenerStream;
+use tokio_stream::StreamExt;
 use tonic::service::Routes;
 use tracing::{info, warn};
 
@@ -158,8 +161,8 @@ pub async fn start_server(
     let tcp = TcpListener::bind(listen_addr).await?;
     let bound_addr = tcp.local_addr()?;
 
-    let uds_listener = match cfg.server.uds_path.as_deref() {
-        Some(path) => Some((path.to_path_buf(), bind_uds(path, uds_mode)?)),
+    let mut uds = match cfg.server.uds_path.as_deref() {
+        Some(path) => Some(UnixListenerStream::new(bind_uds(path, uds_mode)?)),
         None => None,
     };
 
@@ -226,7 +229,7 @@ pub async fn start_server(
         leases.clone(),
     )
     .into_server();
-    let grpc_router = Routes::new(grpc_svc.clone()).into_axum_router();
+    let grpc_router = Routes::new(grpc_svc).into_axum_router();
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let ka = Duration::from_secs(cfg.server.http2_keepalive_secs);
@@ -260,25 +263,36 @@ pub async fn start_server(
         }
     });
 
-    let uds_path_cleanup: Option<PathBuf> = uds_listener.as_ref().map(|(p, _)| p.clone());
-    let uds_task = uds_listener.map(|(_, listener)| {
-        let mut rx = shutdown_rx.clone();
-        let uds_svc = grpc_svc.clone();
-        tokio::spawn(async move {
-            let _ = tonic::transport::Server::builder()
-                .http2_keepalive_interval(Some(ka))
-                .http2_keepalive_timeout(Some(ka_to))
-                .add_service(uds_svc)
-                .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
-                    let _ = rx.changed().await;
-                })
-                .await;
-        })
-    });
-
     let task = tokio::spawn(async move {
+        let mut builder = AutoBuilder::new(TokioExecutor::new());
+        builder
+            .http1()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(10));
+        builder
+            .http2()
+            .timer(TokioTimer::new())
+            .keep_alive_interval(Some(ka))
+            .keep_alive_timeout(ka_to);
+        let mut connections = JoinSet::new();
         loop {
             tokio::select! {
+                _ = shutdown_rx.changed() => break,
+                Some(_) = connections.join_next() => {}
+                Some(accepted) = async { uds.as_mut()?.next().await } => {
+                    let stream = match accepted {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            warn!(error = %e, "uds accept failed");
+                            continue;
+                        }
+                    };
+                    let grpc = TowerToHyperService::new(grpc_router.clone());
+                    let h2 = builder.clone().http2_only();
+                    connections.spawn(async move {
+                        let _ = h2.serve_connection(TokioIo::new(stream), grpc).await;
+                    });
+                }
                 accepted = tcp.accept() => {
                     let (stream, peer) = match accepted {
                         Ok(pair) => pair,
@@ -289,35 +303,32 @@ pub async fn start_server(
                     };
                     let _ = stream.set_nodelay(true);
                     let mux = ConnMuxService::new(http_router.clone(), grpc_router.clone(), peer);
-                    tokio::spawn(async move {
+                    let builder = builder.clone();
+                    connections.spawn(async move {
                         let io = TokioIo::new(stream);
-                        let mut builder = AutoBuilder::new(TokioExecutor::new());
-                        builder
-                            .http1()
-                            .timer(TokioTimer::new())
-                            .header_read_timeout(Duration::from_secs(10));
-                        builder
-                            .http2()
-                            .timer(TokioTimer::new())
-                            .keep_alive_interval(Some(ka))
-                            .keep_alive_timeout(ka_to);
                         let _ = builder
                             .serve_connection_with_upgrades(io, TowerToHyperService::new(mux))
                             .await;
                     });
                 }
-                _ = shutdown_rx.changed() => break,
             }
         }
 
+        drop(tcp);
+        drop(uds);
         sessions.close_all();
         sweep_task.abort();
-        if let Some(t) = uds_task {
-            let _ = t.await;
+        // HTTP/2 graceful shutdown alone waits for bidirectional RPCs indefinitely.
+        // Close the transports, then flush staged batches even if a peer never disconnects.
+        if timeout(Duration::from_secs(1), connections.shutdown())
+            .await
+            .is_err()
+        {
+            warn!("timed out stopping Hub connections");
         }
         ingest.shutdown().await;
-        if let Some(p) = uds_path_cleanup {
-            remove_if_exists(&p);
+        if let Some(p) = cfg.server.uds_path.as_deref() {
+            remove_if_exists(p);
         }
         if let Some(status_file) = cfg.runtime.status_file.as_deref() {
             remove_if_exists(status_file);

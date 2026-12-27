@@ -337,6 +337,15 @@ pub fn validate_telemetry_frame(frame: &TelemetryFrame) -> Result<(), ProtocolEr
             }
             Ok(())
         }
+        Some(telemetry_frame::Body::Realtime(batch)) => {
+            if !batch.topologies.is_empty() {
+                return Err(ProtocolError::InvalidField {
+                    field: "telemetry.realtime",
+                    reason: "topology requires regular telemetry".into(),
+                });
+            }
+            batch.samples.iter().try_for_each(validate_metric_sample)
+        }
         Some(telemetry_frame::Body::Gap(gap)) => {
             if gap.first_seq == 0 || gap.last_seq < gap.first_seq {
                 return Err(ProtocolError::InvalidField {

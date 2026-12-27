@@ -85,7 +85,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/series` | 会话 | 节点详情实时曲线。默认 `cpu=total`。有有效逐核订阅时，`cpu=cores` 取首个可用核心，`cpu=cpu0` 等选择相应核心。可用 `iface` 选择接口。传 `memory=true` 附带[内存序列](#内存序列) |
 | `GET /api/v1/nodes/{node_id}/topology` | 会话 | 接口、路由、邻居与 WireGuard Peer 快照 |
 | `GET /api/v1/nodes/{node_id}/probes` | 会话 | 主动探测目标汇总（RTT、抖动、`loss_ppm`、DNS 耗时） |
-| `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 低频 Conntrack 容量、使用率与每 CPU 异常统计 |
+| `GET /api/v1/nodes/{node_id}/conntrack` | 会话 | 常规监控下的 Conntrack 容量、使用率与每 CPU 异常统计 |
 | `GET /api/v1/nodes/{node_id}/traffic_summary` | 会话 | TC 与 `cgroup_skb` 观测摘要 |
 | `GET /api/v1/nodes/{node_id}/lan_clients` | 会话 | 实时 LAN 终端流量排行 |
 | `GET /api/v1/nodes/{node_id}/lan_clients/history` | 会话 | 30 天终端小时归档；参数：`start_ms`、`end_ms`、`scope`、`limit` |
@@ -165,6 +165,14 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 
 `GET /api/v1/nodes/{node_id}/shell/ws` 使用相同的 Cookie、Origin、CSRF、超时和流量限制。首帧 `ShellLoginDto` 仅含 `csrf_token`、`cols`、`rows`。收到 `ready:<用户名>` 后按终端协议收发输入、输出、窗口变化和确认。断开只分离客户端。用户二次确认后发送文本 `end`，成功返回 `ended`，失败返回 `end_failed`。缺少 Zellij 返回 `missing`，账号不允许返回 `account`。详见 [Shell 与 Zellij](../guide/shell.md)。
 
+### 监控周期与历史粒度
+
+节点配置的 `interval_ms` 表示常规监控周期，`realtime_interval_ms` 表示实时监控周期，单位为毫秒。旧配置省略实时周期或传入 0 时继承 Agent 本机设置。常规监控默认 30 秒，实时监控默认 1 秒，均受本机限制。
+
+Hub 在 `HelloAck` 中声明 `supports_realtime_metrics`。Agent 通过 `TelemetryFrame.realtime` 发送实时监控的额外样本和对端窗口。Hub 只更新内存，不分配确认序号。旧版 Hub 仅接收常规监控数据。常规批次中的 `MetricBatch.history_only` 表示实时样本和对端窗口已单独发送，避免重复计量。
+
+近期历史返回 `source_tier = "30s"`，展示粒度至少 30000 毫秒。旧的 10 秒记录在查询时合并，原有保留期继续生效。
+
 ## 3. WebSocket 实时订阅（`GET /api/v1/ws`）
 
 握手时必须同时通过：
@@ -203,7 +211,7 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 | `flow_snapshot` | `snapshot`（`FlowSnapshotDto`），仅保留最新一帧，过时帧直接替换 |
 | `flow_cleared` | `node_id`，最后一个订阅释放或授权撤销时清空前端明细视图 |
 | `topology` | `topology`（`NodeTopologyDto`），最新拓扑快照 |
-| `lease_status` | `node_id`、`leases`（`ActiveLeaseDto[]`），当前生效的提频租约 |
+| `lease_status` | `node_id`、`leases`（`ActiveLeaseDto[]`），当前生效的实时监控租约 |
 | `system_journal` | `node_id`、`subscription_id`、`entries` 和 `error`，仅发送给请求方 |
 | `journal` | `node_id`、`unit`、`entries` 和 `error`，仅发送给请求方 |
 | `pong` | `id`、`server_time_ms`，心跳应答 |

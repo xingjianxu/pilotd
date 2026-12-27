@@ -118,7 +118,6 @@ function formatNeighborState(state: number): string {
 }
 
 const RANGE_OPTIONS: { key: RangePreset; label: string; spanMs: number }[] = [
-  { key: "live", label: "实时", spanMs: 0 },
   { key: "1h", label: "1小时", spanMs: 3_600_000 },
   { key: "24h", label: "24小时", spanMs: 24 * 3_600_000 },
   { key: "7d", label: "7天", spanMs: 7 * 24 * 3_600_000 },
@@ -411,7 +410,7 @@ export function NodeDetailPage({
   }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, lanClientsRangeDays]);
 
   useEffect(() => {
-    if (subTab !== "domains" || domainsHistoryMode) return;
+    if (pageHidden || subTab !== "domains" || domainsHistoryMode) return;
     let alive = true;
     setDomainsErr(null);
     fetchNodeDomains(nodeId, {
@@ -439,6 +438,7 @@ export function NodeDetailPage({
     nodeId,
     subTab,
     domainsHistoryMode,
+    pageHidden,
     domainsObsFilter,
     domainsDirFilter,
     overview.deltaCount,
@@ -526,7 +526,7 @@ export function NodeDetailPage({
   useEffect(() => {
     if (!showOverview || !historyMode || pageHidden) return;
     const controller = new AbortController();
-    const endMs = customRange?.endMs ?? Date.now() + 10_000;
+    const endMs = customRange?.endMs ?? Date.now() + 30_000;
     void loadHistory(customRange?.startMs ?? endMs - spanMs, endMs, controller.signal);
     return () => controller.abort();
   }, [historyMode, spanMs, customRange, loadHistory, showOverview, pageHidden]);
@@ -1196,7 +1196,7 @@ export function NodeDetailPage({
       },
       {
         key: "interval",
-        title: "生效周期",
+        title: "当前采集周期",
         dataIndex: "active_interval_ms",
         width: 100,
         render: (_v, m) => <span className="tabular">{`${m.active_interval_ms}ms`}</span>,
@@ -1414,11 +1414,11 @@ export function NodeDetailPage({
   const isStale =
     !node?.online ||
     node.backfilling ||
-    (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > 30_000);
+    (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > Math.max(30_000, 2 * (node.modules.find((m) => m.module_id === "sys")?.active_interval_ms ?? 0)));
   const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
   const showRange = showOverview || !!monitor;
-  const showMode = showRange || ["memory", "flows", "processes", "agent", "clients", "domains"].includes(subTab);
+  const showMode = showRange || ["memory", "flows", "processes", "agent"].includes(subTab);
 
   return (
     <PageLayout
@@ -1437,7 +1437,7 @@ export function NodeDetailPage({
               aria-pressed={!historyMode}
               onClick={() => handleSelectRange("live")}
             >
-              实时图表
+              实时监控
             </Button>
             <Button
               size="small"
@@ -1445,7 +1445,7 @@ export function NodeDetailPage({
               aria-pressed={historyMode}
               onClick={() => handleSelectRange(rangePreset === "live" ? "1h" : rangePreset)}
             >
-              历史查询（不提频）
+              历史查询
             </Button>
           </>}
         </div>
@@ -1564,12 +1564,12 @@ export function NodeDetailPage({
               )}
             </select>}
             {effectiveLeases.length === 0 ? (
-              <span className="muted">当前无活跃提频租约</span>
+              <span className="muted">常规监控</span>
             ) : (
               effectiveLeases.map((l) => (
                 <Tag key={l.lease_id}>
                   {l.accepted
-                    ? `提频 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
+                    ? `实时监控 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
                     : `拒绝 ${l.module_id}: ${l.reason || "受限"}`}
                 </Tag>
               ))
@@ -1601,7 +1601,7 @@ export function NodeDetailPage({
                 <span>
                   {historyMode && historyData
                     ? `历史趋势 · ${activeCpu}（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s）`
-                    : `实时 · ${activeCpu}`}
+                    : `实时监控 · ${activeCpu}`}
                 </span>
                 <span>{cpuReadout}</span>
               </div>
@@ -1762,14 +1762,14 @@ export function NodeDetailPage({
               aria-pressed={!clientsHistoryMode}
               onClick={() => onClientsHistoryModeChange(false)}
             >
-              实时排行
+              实时监控
             </Button>
             <Button
               size="small"
               aria-pressed={clientsHistoryMode}
               onClick={() => onClientsHistoryModeChange(true)}
             >
-              历史排行
+              历史查询
             </Button>
             {clientsHistoryMode &&
               ([1, 7, 30] as const).map((days) => (
@@ -1791,14 +1791,14 @@ export function NodeDetailPage({
               aria-pressed={!domainsHistoryMode}
               onClick={() => onDomainsHistoryModeChange(false)}
             >
-              实时排行
+              实时监控
             </Button>
             <Button
               size="small"
               aria-pressed={domainsHistoryMode}
               onClick={() => onDomainsHistoryModeChange(true)}
             >
-              历史排行
+              历史查询
             </Button>
             {domainsHistoryMode &&
               ([1, 7, 30] as const).map((days) => (
@@ -1887,7 +1887,7 @@ export function NodeDetailPage({
         ) : subTab === "flows" ? (
           <div className="page-stack">
             {flowPaused && (
-              <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，基础指标继续按策略提频。" />
+              <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，基础指标继续实时监控。" />
             )}
             <div className="module-badges tabular">
               {displayedFlow ? (
@@ -2142,8 +2142,8 @@ export function NodeDetailPage({
         ) : subTab === "processes" || subTab === "agent" ? (
           historyMode ? (
             <div className="topbar-group">
-              <Alert tone="info" title="未保存进程历史。请切回实时查看当前进程。" />
-              <Button size="small" onClick={() => handleSelectRange("live")}>返回实时查看</Button>
+              <Alert tone="info" title="未保存进程历史。请切回实时监控查看当前进程。" />
+              <Button size="small" onClick={() => handleSelectRange("live")}>返回实时监控</Button>
             </div>
           ) : subTab === "agent" ? (
             <AgentDiagnostics key={nodeId} nodeId={nodeId} csrfToken={csrfToken}

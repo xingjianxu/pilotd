@@ -318,7 +318,11 @@ fn sample_tables(
     let mut objects = Vec::new();
     let mut estimated_bytes_per_series = Some(0.0);
     for (table, width_ms, retention) in [
-        ("metrics_10s", 10_000, retention.raw_ms),
+        (
+            "metrics_10s",
+            crate::ingest::aggregate::BUCKET_30S_MS,
+            retention.raw_ms,
+        ),
         ("metrics_5m", BUCKET_5M_MS, retention.five_min_ms),
         ("metrics_1h", BUCKET_1H_MS, retention.hourly_ms),
     ] {

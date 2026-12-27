@@ -28,7 +28,7 @@ async function run() {
       await (await showOptions()).click();
       await checkPage("多节点对比总览");
       checkPath("/");
-      assert.deepEqual(await demands(), []);
+      assert.deepEqual(await demands(), ["sys", "net_if"]);
     };
     const resize = (width) => page.setViewportSize({ width, height: 840 });
     const checkPage = async (title) => {
@@ -68,7 +68,23 @@ async function run() {
     }
     await main.getByLabel("趋势节点").selectOption(secondId);
     await main.getByText(`节点: ${secondId}`, { exact: true }).waitFor();
-    assert.deepEqual(await demands(), []);
+    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    assert.ok(await page.evaluate((id) => window.__PILOTD_APP__.getSubscription().requests
+      .every((r) => r.node_id === id && r.interval_ms === 1000), secondId));
+    // The second Agent has no configured intervals. Its first regular CPU
+    // sample needs two readings, so the first few seconds are live only.
+    await page.waitForFunction((id) => {
+      const series = window.__PILOTD_APP__.getOverviewState().seriesByNode[id];
+      return series?.cpu.length >= 3;
+    }, secondId);
+    const now = Date.now();
+    const history = await page.request.get(process.argv[2] + "/api/v1/nodes/" +
+      encodeURIComponent(secondId) + "/history?metric_ids=sys.cpu.utilization&start_ms=" +
+      (now - 60_000) + "&end_ms=" + (now + 1000));
+    assert.equal(history.status(), 200);
+    const data = await history.json();
+    assert.equal(data.granularity_ms, 30000);
+    assert.deepEqual(data.series.flatMap((s) => s.points), []);
     await nodeName(secondId).press("Enter");
     await checkPage("节点概览");
     checkPath(secondPath);
@@ -149,10 +165,10 @@ async function run() {
     await resize(1024);
     await button("展开侧边栏").waitFor();
     await page.getByLabel("CPU 视图").selectOption("cores");
-    await button("历史查询（不提频）").click();
+    await button("历史查询").click();
     await page.getByLabel("CPU 视图").waitFor({ state: "hidden" });
     assert.deepEqual(await demands(), []);
-    await button("实时图表").click();
+    await button("实时监控").click();
     await button("实时连接明细").click();
     await checkPage("实时连接明细");
     assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
@@ -207,7 +223,7 @@ async function run() {
       await page.goto(process.argv[2] + path);
       await checkPage("多节点对比总览");
       await page.waitForURL(process.argv[2] + "/");
-      assert.deepEqual(await demands(), []);
+      assert.deepEqual(await demands(), ["sys", "net_if"]);
     }
     await page.goto(process.argv[2] + "/tokens");
     await checkPage("节点 Token");

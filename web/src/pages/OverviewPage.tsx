@@ -7,11 +7,12 @@ const SYNC_KEY = "pilotd-overview-sync";
 
 type Props = {
   overview: OverviewState;
+  onTrendNode: (id: string | null) => void;
   theme: "light" | "dark";
   onOpenNodeDetail: (nodeId: string) => void;
 };
 
-export function OverviewPage({ overview, theme, onOpenNodeDetail }: Props) {
+export function OverviewPage({ overview, theme, onOpenNodeDetail, onTrendNode }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [clockTick, setClockTick] = useState(() => Date.now());
   const [cpuReadout, setCpuReadout] = useState("游标：—");
@@ -31,6 +32,11 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail }: Props) {
     }
     return overview.nodes[0]?.node_id ?? null;
   }, [overview.nodes, selectedNodeId]);
+
+  useEffect(() => {
+    onTrendNode(effectiveNodeId);
+    return () => onTrendNode(null);
+  }, [effectiveNodeId, onTrendNode]);
 
   const estimatedServerNowMs = overview.serverTimeMs + Math.max(0, clockTick - overview.receivedAtMs);
 
@@ -90,7 +96,7 @@ export function OverviewPage({ overview, theme, onOpenNodeDetail }: Props) {
           empty="暂无节点"
           renderItem={(node) => {
             const sample = node.last_sample_at_ms;
-            const stale = sample !== null && (!node.online || node.backfilling || estimatedServerNowMs - sample > 30_000);
+            const stale = sample !== null && (!node.online || node.backfilling || estimatedServerNowMs - sample > Math.max(30_000, 2 * (node.modules.find((m) => m.module_id === "sys")?.active_interval_ms ?? 0)));
             return (
               <div className="overview-node">
                 <div className="form-row">

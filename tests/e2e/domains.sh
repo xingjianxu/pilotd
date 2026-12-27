@@ -41,6 +41,10 @@ api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$u
 sed -i 's|probe_targets = \[\]|probe_targets = ["icmp://127.0.0.1"]|' "$root/etc/agent.toml"
 cat >>"$root/etc/agent.toml" <<CONF
 
+# Exercise multiple regular windows before the isolated network shuts down.
+[collector]
+default_interval_ms = 5000
+
 [ebpf]
 auto_detect = true
 obj_path = "$obj"
@@ -124,7 +128,16 @@ for mode in "" /history; do
     any(.coverage_by_obs[]; .observed_bytes > .attributed_bytes and .attributed_bytes > 0)
   ' "$root/result"
 done
-jq -e '[.modules[] | select(.module_id=="ebpf_net" or .module_id=="lan_clients" or .module_id=="probe") | .samples_emitted>0] | length==3 and all' "$root/run/agent-status.json"
+# The status file is refreshed independently of the Hub and LAN worker.
+# Allow two 5 s ticks for the worker to drain TC and publish its counters.
+reported_samples() {
+  jq -e '[.modules[] | select(.module_id=="ebpf_net" or .module_id=="lan_clients" or .module_id=="probe") | .samples_emitted>0] | length==3 and all' "$root/run/agent-status.json"
+}
+for _ in {1..55}; do
+  if reported_samples >/dev/null; then break; fi
+  sleep .2
+done
+reported_samples
 if [[ -n ${PILOTD_PLAYWRIGHT_CORE:-} && -n ${PILOTD_CHROMIUM:-} ]]; then
   node tests/e2e/domains-browser.cjs "${url%/api/v1}"
 fi

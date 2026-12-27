@@ -73,6 +73,8 @@ pub struct StoredModuleConfig {
     pub enabled: bool,
     pub interval_ms: u32,
     #[serde(default)]
+    pub realtime_interval_ms: u32,
+    #[serde(default)]
     pub topology_every_n: u32,
     #[serde(default)]
     pub details_allowed: bool,
@@ -432,11 +434,6 @@ impl HubDb {
             }
 
             tx.commit()?;
-            if !windows.is_empty() {
-                if let Ok(mut live) = self.peers.lock() {
-                    live.publish(windows, mark_ts);
-                }
-            }
             Ok(())
         })
     }

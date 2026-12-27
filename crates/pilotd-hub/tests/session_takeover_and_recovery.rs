@@ -136,6 +136,7 @@ fn counter_frame(session_id: &[u8], seq: u64, ts_ms: i64, delta: u64) -> Telemet
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![MetricSample {
@@ -164,6 +165,7 @@ fn gauge_frame(session_id: &[u8], seq: u64, ts_ms: i64, val: f64) -> TelemetryFr
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![MetricSample {
@@ -199,7 +201,7 @@ fn gap_frame(session_id: &[u8], first_seq: u64, last_seq: u64) -> TelemetryFrame
 
 #[tokio::test]
 async fn takeover_isolates_old_streams_across_rotated_tokens_and_settles_pending() {
-    let base_ts = 1_700_000_000_000i64;
+    let base_ts = 1_699_999_980_000i64;
     let dir = temp_dir("takeover-settle");
     let cfg = IngestConfig {
         flush_interval_ms: 60_000,
@@ -297,7 +299,7 @@ async fn takeover_isolates_old_streams_across_rotated_tokens_and_settles_pending
 
 #[tokio::test]
 async fn takeover_waits_for_real_sqlite_tx_barrier_and_dedups_inflight_frames() {
-    let base_ts = 1_700_000_000_000i64;
+    let base_ts = 1_699_999_980_000i64;
     let dir = temp_dir("takeover-barrier");
     let cfg = IngestConfig {
         flush_interval_ms: 60_000,
@@ -338,6 +340,7 @@ async fn takeover_waits_for_real_sqlite_tx_barrier_and_dedups_inflight_frames() 
         .unwrap()
     {
         EnqueueOutcome::PendingCommit(rx) => rx,
+        EnqueueOutcome::Realtime => panic!("unexpected realtime frame"),
         EnqueueOutcome::AlreadyAcked(seq) => {
             panic!("in-flight duplicate must not early-ACK (got {seq})")
         }
@@ -411,7 +414,7 @@ async fn takeover_waits_for_real_sqlite_tx_barrier_and_dedups_inflight_frames() 
 
 #[tokio::test]
 async fn overlapping_gaps_duplicates_resync_and_undeclared_jumps() {
-    let base_ts = 1_700_000_000_000i64;
+    let base_ts = 1_699_999_980_000i64;
     let dir = temp_dir("gaps-jumps");
     let cfg = IngestConfig {
         flush_interval_ms: 40,
@@ -533,7 +536,7 @@ async fn overlapping_gaps_duplicates_resync_and_undeclared_jumps() {
 
 #[tokio::test]
 async fn tx_failure_restores_committed_snapshot_and_restart_handles_ack_loss() {
-    let base_ts = 1_700_000_000_000i64;
+    let base_ts = 1_699_999_980_000i64;
     let dir = temp_dir("rollback-restart");
     let clock = Arc::new(AtomicI64::new(base_ts + 5_000));
     let clk1 = clock.clone();

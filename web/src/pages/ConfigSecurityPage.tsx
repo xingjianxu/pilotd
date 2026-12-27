@@ -12,7 +12,7 @@ import type {
 } from "../generated";
 import { formatBytes } from "../stores/overviewStore";
 
-const KNOWN_MODULES = ["sys", "net_if", "conntrack", "probe", "ebpf_net"];
+const KNOWN_MODULES = ["sys", "net_if", "conntrack", "probe", "ebpf_net", "lan_clients", "domain_attr"];
 
 type Props = {
   csrfToken: string;
@@ -55,8 +55,10 @@ function defaultModuleDraft(node: NodeConfigDetailDto): ModuleConfigDto[] {
     if (existing) return existing;
     return {
       module_id: id,
-      enabled: id === "sys" || id === "net_if",
-      interval_ms: id === "sys" || id === "net_if" ? 15000 : 15000,
+      enabled: node.modules.some((m) => m.module_id === id && ["ok", "degraded"].includes(m.state))
+        || id === "sys" || id === "net_if",
+      interval_ms: 30000,
+      realtime_interval_ms: 1000,
       topology_every_n: 10,
       details_allowed: false,
       probe_targets: [],
@@ -89,6 +91,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
   const [capacity, setCapacity] = useState<StorageCapacityDto | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ModuleConfigDto[]>([]);
+  const [edited, setEdited] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -97,6 +100,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
     try {
       const res = await fetchNodeConfigs();
       setNodes(res.nodes);
+      if (!keepDraft) setEdited(new Set());
       setStorage(res.storage);
       setCapacity(res.capacity);
       setSelectedNodeId((prev) => {
@@ -135,10 +139,12 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
   const handleSelectNode = (node: NodeConfigDetailDto) => {
     setSelectedNodeId(node.node_id);
     setDraft(defaultModuleDraft(node));
+    setEdited(new Set());
     setError(null);
   };
 
   const patchModule = useCallback((moduleId: string, patch: Partial<ModuleConfigDto>) => {
+    setEdited((prev) => new Set(prev).add(moduleId));
     setDraft((prev) => prev.map((m) => (m.module_id === moduleId ? { ...m, ...patch } : m)));
   }, []);
 
@@ -147,7 +153,12 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
     setSaving(true);
     setError(null);
     try {
-      const updated = await updateNodeConfig(csrfToken, selectedNode.node_id, { modules: draft });
+      // Keep existing Hub overrides without turning local defaults on other
+      // modules into permanent remote overrides.
+      const modules = new Map(selectedNode.desired_modules.map((m) => [m.module_id, m]));
+      for (const row of draft) if (edited.has(row.module_id)) modules.set(row.module_id, row);
+      const updated = await updateNodeConfig(csrfToken, selectedNode.node_id, { modules: [...modules.values()] });
+      setEdited(new Set());
       setNodes((prev) => prev.map((n) => (n.node_id === updated.node_id ? updated : n)));
       setDraft(defaultModuleDraft(updated));
       await loadAll(true);
@@ -186,7 +197,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
       },
       {
         key: "interval_ms",
-        title: "期望周期 (ms)",
+        title: "常规监控 (ms)",
         dataIndex: "interval_ms",
         width: 150,
         render: (_v, row) => (
@@ -197,6 +208,26 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
               const n = Number(e.target.value);
               if (Number.isFinite(n) && n >= 0) {
                 patchModule(row.module_id, { interval_ms: Math.floor(n) });
+              }
+            }}
+            style={{ width: 120 }}
+          />
+        ),
+      },
+      {
+        key: "realtime_interval_ms",
+        title: "实时监控 (ms)",
+        dataIndex: "realtime_interval_ms",
+        width: 150,
+        render: (_v, row) => (
+          <Input
+            aria-label={`${row.module_id} realtime_interval_ms`}
+            placeholder="沿用本机配置"
+            value={row.realtime_interval_ms ? String(row.realtime_interval_ms) : ""}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n >= 0) {
+                patchModule(row.module_id, { realtime_interval_ms: Math.floor(n) });
               }
             }}
             style={{ width: 120 }}
@@ -245,7 +276,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
           if (!eff) return <span className="muted">默认 / 未回执</span>;
           return (
             <span className="tabular muted">
-              {`${eff.enabled ? "启用" : "禁用"} · ${eff.interval_ms}ms · N=${eff.topology_every_n}${eff.details_allowed ? " · 明细" : ""}`}
+              {`${eff.enabled ? "启用" : "禁用"} · 常规监控 ${eff.interval_ms} ms · 实时监控 ${eff.realtime_interval_ms ? eff.realtime_interval_ms + " ms" : "未上报"} · N=${eff.topology_every_n}${eff.details_allowed ? " · 明细" : ""}`}
             </span>
           );
         },
@@ -309,7 +340,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
               <Tag data-testid="config-desired-version">{`期望 v${selectedNode.desired_version}`}</Tag>
               <Tag data-testid="config-effective-version">{`生效 v${selectedNode.effective_version}`}</Tag>
               <Tag data-testid="config-ack-status">{statusLabel(selectedNode.last_ack_status)}</Tag>
-              <Button size="small" disabled={saving} onClick={() => void handleSubmit()}>
+              <Button size="small" disabled={saving || !edited.size} onClick={() => void handleSubmit()}>
                 {saving ? "下发中..." : "下发采集配置"}
               </Button>
             </div>
@@ -320,13 +351,14 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
                 data-testid="config-ack-reason"
               />
             )}
+            <span className="muted">常规监控默认每 30 秒采集一次，用于历史记录。实时监控默认每秒更新，额外样本仅保存在内存中。实时周期留空时沿用本机配置。</span>
             <DataTable<ModuleConfigDto>
               rowKey="module_id"
               size="small"
               pagination={false}
               columns={columns}
               dataSource={draft}
-              scroll={{ x: 860 }}
+              scroll={{ x: 1060 }}
             />
           </div>
         )}
@@ -340,7 +372,7 @@ export function ConfigSecurityPage({ csrfToken }: Props) {
               <div className="cell-stack tabular">
                 <span>{`SQLite 体积：${formatBytes(storage.db_size_bytes)}`}</span>
                 {capacity?.retention && (
-                  <span>{`生效保留期：10 秒层 ${capacity.retention.retention_10s_hours} 小时 · 5 分钟层 ${capacity.retention.retention_5m_days} 天 · 1 小时层 ${capacity.retention.retention_1h_days} 天`}</span>
+                  <span>{`生效保留期：30 秒层 ${capacity.retention.retention_10s_hours} 小时 · 5 分钟层 ${capacity.retention.retention_5m_days} 天 · 1 小时层 ${capacity.retention.retention_1h_days} 天`}</span>
                 )}
                 {files && (
                   <>

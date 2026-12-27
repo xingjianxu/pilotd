@@ -214,12 +214,22 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
         "/api/v1/nodes/node-cfg/config",
         Some(&cookie),
         Some(&csrf),
-        Some(r#"{"modules":[{"module_id":"sys","enabled":true,"interval_ms":1000,"topology_every_n":6,"details_allowed":false}]}"#),
+        Some(r#"{"modules":[{"module_id":"sys","enabled":true,"interval_ms":1000,"realtime_interval_ms":2000,"topology_every_n":6,"details_allowed":false}]}"#),
     )
     .await;
     assert_eq!(st1, 200);
     assert_eq!(j1["desired_version"], 1);
     assert_eq!(j1["effective_version"], 1);
+    assert_eq!(j1["desired_modules"][0]["realtime_interval_ms"], 2000);
+    assert_eq!(
+        j1["effective_modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["module_id"] == "sys")
+            .unwrap()["realtime_interval_ms"],
+        4000
+    );
     assert_eq!(j1["last_ack_status"], "clamped");
     assert!(j1["last_ack_reason"].as_str().unwrap().contains("4000"));
     assert_eq!(

@@ -121,6 +121,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         modules: vec![ModuleConfig {
             module_id: "sys".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 1_000,
             topology_every_n: 5,
             details_allowed: false,
@@ -141,6 +142,8 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
     let saved = EffectiveConfigSnapshot::load_from_state_dir(&dir).unwrap();
     assert_eq!(saved.version, 1);
     assert_eq!(saved.modules["sys"].interval_ms, 3_000);
+    assert_eq!(saved.modules["sys"].realtime_interval_ms, 0);
+    assert_eq!(sys_eff.realtime_interval_ms, 3000);
 
     // 3. Duplicate version 1 -> idempotent response (no bump).
     let ack1_dup = sched.apply_config_push(&ConfigPush {
@@ -148,6 +151,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         modules: vec![ModuleConfig {
             module_id: "sys".into(),
             enabled: false,
+            realtime_interval_ms: 0,
             interval_ms: 60_000,
             topology_every_n: 1,
             details_allowed: false,
@@ -170,6 +174,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         ModuleConfig {
             module_id: "ebpf_net".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: false,
@@ -178,6 +183,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         ModuleConfig {
             module_id: "conntrack".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: true,
@@ -186,6 +192,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         ModuleConfig {
             module_id: "probe".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 5_000,
             topology_every_n: 10,
             details_allowed: false,
@@ -213,6 +220,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         modules: vec![ModuleConfig {
             module_id: "sys".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 5_000,
             topology_every_n: 8,
             details_allowed: false,
@@ -260,6 +268,7 @@ async fn config_push_atomic_save_clamping_idempotency_stale_and_policy_rejection
         modules: vec![ModuleConfig {
             module_id: "sys".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 2_000,
             topology_every_n: 10,
             details_allowed: false,
@@ -328,6 +337,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
         "sys".to_string(),
         ModuleSnapshotConfig {
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 1_000,
             topology_every_n: 5,
             details_allowed: false,
@@ -338,6 +348,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
         "conntrack".to_string(),
         ModuleSnapshotConfig {
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 1_000,
             topology_every_n: 10,
             details_allowed: true,
@@ -348,6 +359,7 @@ async fn offline_restart_revalidates_local_limits_and_handles_missing_or_corrupt
         "ebpf_net".to_string(),
         ModuleSnapshotConfig {
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 1_000,
             topology_every_n: 10,
             details_allowed: false,
@@ -481,6 +493,7 @@ async fn all_module_startup_defaults_respect_local_policy_and_saved_settings() {
             "probe".into(),
             ModuleSnapshotConfig {
                 enabled: false,
+                realtime_interval_ms: 0,
                 interval_ms: 15_000,
                 topology_every_n: 10,
                 details_allowed: false,
@@ -497,4 +510,69 @@ async fn all_module_startup_defaults_respect_local_policy_and_saved_settings() {
         assert_eq!(module.enabled, module.module_id != "probe");
     }
     sched.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_subscription_and_release_preserve_regular_deadline_and_coverage() {
+    use pilotd_agent::collector::SysCollector;
+    use pilotd_agent::config::AgentConfig;
+    use pilotd_agent::scheduler::Delivery;
+    use pilotd_proto::v1::BoostLease;
+    use std::time::Duration;
+    let settings: AgentConfig = toml::from_str(
+        r#"
+        [hub]
+        transport = "uds"
+        uds_path = "/run/pilotd/hub.sock"
+        [collector.modules.sys]
+        interval_ms = 4000
+        realtime_interval_ms = 1100
+    "#,
+    )
+    .unwrap();
+    settings.validate(true).unwrap();
+    assert_eq!(settings.effective_default_interval_ms(), 30_000);
+    assert_eq!(settings.collector.realtime_interval("net_if"), 1000);
+    let (scheduler, mut rx) = CollectorScheduler::start(
+        vec![Box::new(SysCollector::new(30_000))],
+        dummy_sources(),
+        SchedulerConfig {
+            collector: settings.collector,
+            ..Default::default()
+        },
+        None,
+    );
+    let handle = scheduler.handle();
+    let first = rx.recv().await.unwrap();
+    assert_eq!(first.delivery, Delivery::Regular);
+    assert_eq!(handle.effective_modules()[0].interval_ms, 4000);
+    let ack = handle.apply_boost_lease(&BoostLease {
+        lease_id: "live".into(),
+        module_id: "sys".into(),
+        interval_ms: 1000,
+        ttl_ms: 15000,
+        include_details: false,
+    });
+    assert_eq!(ack.effective_interval_ms, 1100);
+    for _ in 0..2 {
+        let live = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.delivery, Delivery::RealtimeOnly);
+    }
+    assert!(handle.release_boost_lease("live"));
+    let next = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.delivery, Delivery::HistoryOnly);
+    assert!((3900..4900).contains(&(next.collected_at_ms - first.collected_at_ms)));
+    let cpu = next
+        .samples
+        .iter()
+        .find(|s| s.metric_id == "sys.cpu.utilization")
+        .unwrap();
+    assert!((3900..4900).contains(&cpu.covered_duration_ms.unwrap()));
+    scheduler.shutdown().await;
 }

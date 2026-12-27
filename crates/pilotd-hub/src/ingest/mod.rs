@@ -110,6 +110,7 @@ pub struct IngestHealthSnapshot {
 }
 
 pub enum EnqueueOutcome {
+    Realtime,
     AlreadyAcked(u64),
     PendingCommit(oneshot::Receiver<Result<u64, IngestError>>),
 }
@@ -132,6 +133,7 @@ enum PendingPayload {
         samples: Vec<MetricSample>,
         topologies: Vec<TopologySnapshot>,
         peers: Vec<Arc<pilotd_proto::v1::LanPeerWindow>>,
+        history_only: bool,
     },
     Gap {
         first_seq: u64,
@@ -356,6 +358,57 @@ impl IngestService {
     ) -> Result<EnqueueOutcome, IngestError> {
         validate_telemetry_frame(&frame).map_err(|e| IngestError::InvalidFrame(e.to_string()))?;
 
+        if let Some(TelBody::Realtime(mut batch)) = frame.body {
+            // Connection fencing applies to both paths. Live frames must not
+            // wait for SQLite or allocate any replay/ACK state.
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| IngestError::StorageFailed("ingest lock poisoned".into()))?;
+            if guard.shutting_down {
+                return Err(IngestError::ShuttingDown);
+            }
+            if let Some(cid) = conn_id {
+                if guard
+                    .active_conns
+                    .get(node_id)
+                    .is_none_or(|active| active != cid)
+                {
+                    return Err(IngestError::SessionSuperseded);
+                }
+            }
+            let now = (self.cfg.clock)();
+            batch.samples.retain(|s| {
+                s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                    && !s.labels.iter().any(|label| {
+                        label.key == "cpu"
+                            && pilotd_proto::is_per_core_cpu_metric(&s.metric_id, &label.value)
+                    })
+            });
+            if !batch.peer_windows.is_empty() {
+                let windows: Vec<_> = batch
+                    .peer_windows
+                    .into_iter()
+                    .filter(|w| {
+                        w.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                            && crate::storage::peers::valid(w)
+                    })
+                    .map(|w| (node_id.to_owned(), Arc::new(w)))
+                    .collect();
+                if let Ok(mut peers) = self.db.peers.lock() {
+                    peers.publish(&windows, now);
+                }
+            }
+            // ID zero is reserved for samples that have no write transaction.
+            let event = self
+                .realtime
+                .stage_samples_locked(node_id, &batch.samples, 0, now);
+            drop(guard);
+            if let Some(event) = event {
+                self.realtime.publish_event(event);
+            }
+            return Ok(EnqueueOutcome::Realtime);
+        }
         let encoded_bytes = frame.encoded_len();
         let session_key = SessionKey {
             node_id: node_id.to_string(),
@@ -408,6 +461,9 @@ impl IngestService {
             let staged = progress.staged_seq;
 
             match frame.body {
+                Some(TelBody::Realtime(_)) => {
+                    unreachable!("live frames returned before session lookup")
+                }
                 Some(TelBody::Batch(batch_frame)) => {
                     let seq = batch_frame.seq;
                     if seq <= acked {
@@ -476,21 +532,22 @@ impl IngestService {
                     guard.next_commit_id = guard.next_commit_id.saturating_add(1);
 
                     let (tx, rx) = oneshot::channel();
-                    let valid_rt_samples: Vec<MetricSample> = samples
-                        .iter()
-                        .filter(|s| {
-                            s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
-                        })
-                        .cloned()
-                        .collect();
-                    // Stage while holding `guard` so flush/rollback cannot race with this commit_id.
-                    rt_event = self.realtime.stage_samples_locked(
-                        node_id,
-                        &valid_rt_samples,
-                        commit_id,
-                        now,
-                    );
-
+                    if !batch.history_only {
+                        let valid_rt_samples: Vec<MetricSample> = samples
+                            .iter()
+                            .filter(|s| {
+                                s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                            })
+                            .cloned()
+                            .collect();
+                        // Stage while holding `guard` so flush/rollback cannot race with this commit_id.
+                        rt_event = self.realtime.stage_samples_locked(
+                            node_id,
+                            &valid_rt_samples,
+                            commit_id,
+                            now,
+                        );
+                    }
                     let is_backfill = peers
                         .iter()
                         .any(|w| now.saturating_sub(w.collected_at_ms) >= 5000)
@@ -511,6 +568,7 @@ impl IngestService {
                             samples,
                             topologies,
                             peers,
+                            history_only: batch.history_only,
                         },
                         waiters: vec![tx],
                     });
@@ -829,6 +887,7 @@ impl IngestService {
             BTreeMap::new();
         let mut domain_deltas: BTreeMap<DomainHourlyKey, DomainHourlyDelta> = BTreeMap::new();
         let mut windows = Vec::new();
+        let mut live_windows = Vec::new();
         let mut gaps: Vec<GapRecord> = Vec::new();
         let mut sess_updates: HashMap<SessionKey, SessionCommitUpdate> = HashMap::new();
         let mut latest_sample_by_node: HashMap<String, i64> = HashMap::new();
@@ -857,7 +916,12 @@ impl IngestService {
             upd.acked_seq = upd.acked_seq.max(item.end_seq());
 
             match &item.payload {
-                PendingPayload::Batch { samples, peers, .. } => {
+                PendingPayload::Batch {
+                    samples,
+                    peers,
+                    history_only,
+                    ..
+                } => {
                     for w in peers {
                         if w.collected_at_ms < archive_cutoff {
                             upd.dropped_expired_delta += 1;
@@ -868,6 +932,9 @@ impl IngestService {
                             upd.dropped_anomaly_delta += 1;
                             total_anomaly += 1;
                         } else {
+                            if !history_only {
+                                live_windows.push((item.session.node_id.clone(), w.clone()));
+                            }
                             windows.push((item.session.node_id.clone(), w.clone()));
                         }
                     }
@@ -976,6 +1043,11 @@ impl IngestService {
                     Vec::new()
                 };
 
+                if !live_windows.is_empty() {
+                    if let Ok(mut live) = self.db.peers.lock() {
+                        live.publish(&live_windows, now);
+                    }
+                }
                 self.realtime.mark_committed(&commit_ids, &affected_nodes);
                 for (sk, upd) in &sess_updates {
                     let latest = latest_sample_by_node.get(&sk.node_id).copied();

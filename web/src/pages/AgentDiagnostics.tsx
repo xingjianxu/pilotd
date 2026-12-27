@@ -249,7 +249,7 @@ function Metrics({ items }: { items: Array<[string, ReactNode]> }) {
 const moduleColumns: DataTableColumn<ModuleDiag>[] = [
   { title: "模块", dataIndex: "module_id", render: (name: string) => <code>{name}</code> },
   { title: "状态", render: (_, row) => formatModuleStateLabel(MODULE_STATES[row.state] ?? "") },
-  { title: "周期 · 基准 / 生效", render: (_, row) => `${duration(row.base_interval_ms)} / ${duration(row.interval_ms || null)}` },
+  { title: "周期 · 常规监控 / 当前", render: (_, row) => `${duration(row.base_interval_ms)} / ${duration(row.interval_ms || null)}` },
   { title: "有效租约", render: (_, row) => count(row.active_leases) },
   { title: "上次成功", render: (_, row) => duration(row.timing?.last_success_age_ms) },
   { title: "最近 / p95 / 最大", render: (_, row) => `${ms(row.timing?.latest_ms)} / ${ms(row.timing?.p95_ms)} / ${ms(row.timing?.maximum_ms)}` },
@@ -399,7 +399,7 @@ export function AgentDiagnostics({ nodeId, active, csrfToken, theme = "light" }:
             <Metrics items={[
               ["PID / 版本", `${sample.pid} / ${sample.version} (${sample.git_sha.slice(0, 8)})`],
               ["启动时间 / 运行时长", `${dateTime(sample.started_at_ms)} / ${duration(sample.uptime_ms)}`],
-              ["配置版本 / 活跃提频租约", `${count(sample.config_version)} / ${count(transport.active_leases)}`],
+              ["配置版本 / 实时监控订阅", `${count(sample.config_version)} / ${count(transport.active_leases)}`],
               ["采样时间 / 间隔", `${dateTime(sample.sampled_at_ms)} / ${duration(sample.interval_ms)}`],
               ["本次诊断耗时", ms(sample.sampling_ms)],
               ["CPU · 单核口径", pct(resources.cpu_pct)],

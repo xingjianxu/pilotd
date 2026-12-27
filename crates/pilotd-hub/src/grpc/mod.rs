@@ -476,6 +476,7 @@ impl PilotdService for PilotdGrpcService {
                                     && hello.supports_system_logs,
                                 supports_users: hello.supports_users,
                                 supports_disk: hello.supports_disk,
+                                supports_realtime_metrics: true,
                             })),
                         };
                         if tx.send(Ok(ack)).await.is_err() {
@@ -493,6 +494,7 @@ impl PilotdService for PilotdGrpcService {
                                             .map(|m| ModuleConfig {
                                                 module_id: m.module_id,
                                                 enabled: m.enabled,
+                                                realtime_interval_ms: m.realtime_interval_ms,
                                                 interval_ms: m.interval_ms,
                                                 topology_every_n: m.topology_every_n,
                                                 details_allowed: m.details_allowed,
@@ -562,6 +564,7 @@ impl PilotdService for PilotdGrpcService {
                             .map(|m| crate::storage::StoredModuleConfig {
                                 module_id: m.module_id.clone(),
                                 enabled: m.enabled,
+                                realtime_interval_ms: m.realtime_interval_ms,
                                 interval_ms: m.interval_ms,
                                 topology_every_n: m.topology_every_n,
                                 details_allowed: m.details_allowed,
@@ -694,6 +697,7 @@ impl PilotdService for PilotdGrpcService {
                         };
                         let session_id = frame.session_id.clone();
                         match ingest.enqueue_frame_for_conn(&node_id, &conn_id_for_ingest, frame) {
+                            Ok(EnqueueOutcome::Realtime) => {}
                             Ok(EnqueueOutcome::AlreadyAcked(acked_seq)) => {
                                 if active_wait.is_none() && queued_waits.is_empty() {
                                     if tx.send(Ok(MetricAck { session_id, acked_seq })).await.is_err() {

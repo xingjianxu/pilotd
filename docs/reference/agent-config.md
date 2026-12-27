@@ -105,8 +105,8 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 | 字段 | 类型 | 默认值 | 约束 |
 | :--- | :--- | :--- | :--- |
-| `min_interval_ms` | u64 | `1000` | 必须 `> 0`，钳制静态配置与提频租约最小周期 |
-| `max_boost_ttl_secs` | u64 | `60` | 必须 `> 0`，钳制单条提频租约最大有效期 |
+| `min_interval_ms` | u64 | `1000` | 必须 `> 0`，钳制静态配置与实时监控租约最小周期 |
+| `max_boost_ttl_secs` | u64 | `60` | 必须 `> 0`，钳制单条实时监控租约最大有效期 |
 | `max_flow_entries` | u32 | `2000` | 必须 `> 0`，单次连接快照最大展示条数 |
 
 ## `[probe]`
@@ -136,19 +136,38 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | 字段 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `enable_all_by_default` | bool | `true` | 对有效快照中未记录的模块请求启用，仍须通过本机策略和能力检查 |
-| `default_interval_ms` | u32 \| none | 按档位推导（`basic` `15000` / 其他 `5000`） | 实际生效不低于 `max(limits.min_interval_ms, 1000)` |
+| `default_interval_ms` | u32 | `30000` | 常规监控周期，决定历史采集频率 |
+| `realtime_interval_ms` | u32 | `1000` | 实时监控周期，仅在存在订阅时使用 |
+| `modules.<模块 ID>.interval_ms` | u32 | 继承常规监控周期 | 覆盖单个模块的常规监控周期 |
+| `modules.<模块 ID>.realtime_interval_ms` | u32 | 继承实时监控周期 | 覆盖单个模块的实时监控周期 |
 | `systemd_units` | string[] | `["*.service"]` | 周期采集状态与重启次数的系统服务，支持通配符。设为 `[]` 仅关闭周期采集 |
 | `dbus_socket` | path \| none | `"/run/dbus/system_bus_socket"` | 可选 D-Bus 套接字路径 |
 | `proc_root` | path \| none | `"/proc"` | 可选 procfs 根路径（测试隔离用） |
 | `sys_root` | path \| none | `"/sys"` | 可选 sysfs 根路径（测试隔离用） |
 | `use_netlink` | bool \| none | `true` | 是否使用原生 Netlink 采集 |
 
+周期以毫秒表示，必须为正数。可用的模块 ID 见[采集模块](../guide/overview.md#采集模块与非阻断降级)。例如，保留全局默认值，将主动探测的常规监控周期改为 60 秒，实时监控周期改为 5 秒。
+
+```toml
+[collector]
+default_interval_ms = 30000
+realtime_interval_ms = 1000
+
+[collector.modules.probe]
+interval_ms = 60000
+realtime_interval_ms = 5000
+```
+
+已从 Hub 下发并保存的模块配置优先于本机默认值。升级不会覆盖已有周期。实际周期至少为 `limits.min_interval_ms` 和模块最短周期中的较大值。域名归属最短 3 秒，Conntrack 基础统计最短 5 秒，获准的连接明细最短 1 秒。实时订阅不会降低已有采集频率。
+
+历史采集时间不随订阅变化。实时监控额外发起的探测不计入历史统计。常规周期短于 30 秒时，近期历史将多次采集结果合并进 30 秒时间桶。SQLite 的事务提交间隔独立配置。
+
 ## `[transport]`
 
 | 字段 | 类型 | 默认值 | 约束 |
 | :--- | :--- | :--- | :--- |
 | `flush_window_ms` | u64 | `300` | `>= 10` |
-| `max_samples_per_batch` | usize | `16` | `>= 1` |
+| `max_samples_per_batch` | usize | `16` | `>= 1`，仅用于常规监控。实时监控额外样本按字节上限合批 |
 | `max_batch_bytes` | usize | `32768`（32 KiB） | `>= 1024` |
 | `ring_buffer_bytes` | usize | `4194304`（4 MiB） | `>= 65536` |
 | `max_buffered_batches` | usize | `4096` | `>= 1` |

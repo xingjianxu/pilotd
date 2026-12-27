@@ -22,7 +22,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await click("dev-local");
     await click("域名流量");
     await checkRanking();
-    await click("历史排行");
+    await click("历史查询");
     await click("7天");
     await page.getByRole("heading", { name: "每小时流量与归属覆盖率" }).waitFor();
     await checkRanking();
@@ -39,7 +39,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
         scope: "test", observation_point: "lan", direction: "upload", metering_coverage: "full" }],
     }}));
     await page.getByLabel("筛选观测点").selectOption("lan");
-    await click("实时排行");
+    await click("实时监控");
     await page.getByText("其他域名（合并）").first().waitFor();
     await page.getByText("100.0%", { exact: true }).first().waitFor();
     assert.deepEqual(errors, []);

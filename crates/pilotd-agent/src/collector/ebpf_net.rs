@@ -526,7 +526,12 @@ impl Collector for EbpfNetCollector {
                                         source: TrafficSource::EbpfTc as i32,
                                         observation_point: obs as i32,
                                         direction: dir as i32,
-                                        byte_basis: ByteBasis::L2NoFcs as i32,
+                                        byte_basis: if self.backend.is_layer3(d.key.ifindex) {
+                                            ByteBasis::L3Ip
+                                        } else {
+                                            ByteBasis::L2NoFcs
+                                        }
+                                            as i32,
                                         client_ip: client_ip_bytes,
                                         client_mac: Vec::new(),
                                         fwmark: (d.key.mark != 0).then_some(d.key.mark),

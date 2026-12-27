@@ -402,6 +402,10 @@ pub trait TcAttachmentBackend: Send + 'static {
     fn read_snapshot(&mut self) -> Result<TcMapSnapshot, SourceError>;
     fn detach(&mut self);
     fn is_attached(&self) -> bool;
+    /// True for hooks which see IP packets without a link-layer header.
+    fn is_layer3(&self, _ifindex: u32) -> bool {
+        false
+    }
 }
 
 pub struct UnavailableTcBackend {
@@ -488,6 +492,7 @@ pub mod aya_backend {
         domains: Option<crate::source::domain_live::SharedFeed>,
         bpf: Option<Ebpf>,
         links: Vec<SchedClassifierLink>,
+        ppp_ifindices: Vec<u32>,
         generation: u64,
         entries_max: u32,
         lan_iface: String,
@@ -508,6 +513,7 @@ pub mod aya_backend {
                 domains: None,
                 bpf: None,
                 links: Vec::new(),
+                ppp_ifindices: Vec::new(),
                 generation: 0,
                 entries_max: 0,
                 lan_iface: String::new(),
@@ -552,6 +558,13 @@ pub mod aya_backend {
         ) -> Result<(), SourceError> {
             self.detach();
 
+            if plan.lan_ifaces.is_empty() && plan.wan_ifaces.is_empty() {
+                return Err(SourceError::Unavailable(
+                    "tc_interfaces_unresolved: set tc_lan_ifaces and tc_wan_ifaces in [ebpf]"
+                        .into(),
+                ));
+            }
+
             let obj_path = plan.obj_path.as_deref().ok_or_else(|| {
                 SourceError::Unavailable("ebpf.obj_path is not configured".to_string())
             })?;
@@ -561,12 +574,6 @@ pub mod aya_backend {
                     obj_path.display()
                 ))
             })?;
-
-            if plan.lan_ifaces.is_empty() && plan.wan_ifaces.is_empty() {
-                return Err(SourceError::Unavailable(
-                    "no tc_lan_ifaces or tc_wan_ifaces configured".to_string(),
-                ));
-            }
 
             let paths = u32::from(self.paths);
             let mut bpf = EbpfLoader::new()
@@ -618,11 +625,27 @@ pub mod aya_backend {
                 }
             }
 
+            // Inspect the actual link type for both manual and automatic WANs.
+            // Names can be changed and different WANs can use different framing.
+            let interfaces = if plan.wan_ifaces.is_empty() {
+                Vec::new()
+            } else {
+                crate::source::NetlinkNetSource::new().read_via_netlink()?
+            };
             for iface in &plan.wan_ifaces {
                 let _ = tc::qdisc_add_clsact(iface);
+                let ppp = interfaces
+                    .iter()
+                    .find(|d| d.name == *iface && d.hardware_type == libc::ARPHRD_PPP);
+                let (ingress, egress) = if let Some(link) = ppp {
+                    self.ppp_ifindices.push(link.ifindex);
+                    ("pilotd_tc_ppp_ingress", "pilotd_tc_ppp_egress")
+                } else {
+                    ("pilotd_tc_wan_ingress", "pilotd_tc_wan_egress")
+                };
                 for (prog_name, dir) in [
-                    ("pilotd_tc_wan_ingress", TcAttachType::Ingress),
-                    ("pilotd_tc_wan_egress", TcAttachType::Egress),
+                    (ingress, TcAttachType::Ingress),
+                    (egress, TcAttachType::Egress),
                 ] {
                     let prog: &mut SchedClassifier = bpf
                         .program_mut(prog_name)
@@ -717,7 +740,12 @@ pub mod aya_backend {
                 feed.lock().unwrap().detach();
             }
             self.links.clear();
+            self.ppp_ifindices.clear();
             self.bpf.take();
+        }
+
+        fn is_layer3(&self, ifindex: u32) -> bool {
+            self.ppp_ifindices.contains(&ifindex)
         }
 
         fn is_attached(&self) -> bool {

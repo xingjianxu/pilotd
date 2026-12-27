@@ -16,11 +16,19 @@ curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/in
 
 只安装或更新一个组件时，在命令末尾加 `agent`（采集端）或 `hub`（中心端），例如将末尾改为 `bash -s -- agent`。省略参数或加 `all` 会同时处理两者。
 
-[安装脚本](scripts/install.sh) 校验 SHA-256 后调用 `pacman -U --noconfirm`（非 root 用户需 `sudo`）。首次安装后请按[快速开始](docs/guide/quick-start.md)配置并启动服务，更新后请重启对应服务。
+[安装脚本](scripts/install.sh) 校验 SHA-256 后调用 `pacman -U --noconfirm`（非 root 用户需 `sudo`）。更新已有服务请看[更新步骤](https://xingjianxu.github.io/pilotd/guide/installation#update)。
+
+## 首次配置与启动
+
+1. 在中心主机[准备证书并启动 Hub](https://xingjianxu.github.io/pilotd/guide/quick-start#hub)。Web 密码固定为 `1`，请先限制管理面访问来源。
+2. 在控制台为每台机器[签发节点 Token](https://xingjianxu.github.io/pilotd/guide/quick-start#token)。
+3. 根据位置选择[同机套接字](https://xingjianxu.github.io/pilotd/guide/quick-start#uds)或[远程 TLS](https://xingjianxu.github.io/pilotd/guide/quick-start#tls)，启动 Agent 后在多节点总览确认指标更新。
+
+遇到问题请看[服务管理与排错](https://xingjianxu.github.io/pilotd/guide/troubleshooting)。
 
 ## 核心特性
 
-- 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。
+- 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，Arch 安装包通过 systemd 授予监测所需权限。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。
 - 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。

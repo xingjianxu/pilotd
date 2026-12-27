@@ -14,6 +14,19 @@
 
 所有 `scripts/*.sh` 均自动 source `scripts/lib/env.sh`，设置 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR`、`PILOTD_BUILD_DIR` 并自动探测 `PROTOC`。
 
+## 从源码启动开发环境 {#dev-start}
+
+使用 Arch 安装包时，请改看[首次配置与启动](./quick-start.md)。以下命令在仓库根目录执行，会更新共享开发环境。默认入口为 `https://127.0.0.1:18443`，使用开发证书和固定密码 `1`。
+
+```bash
+./scripts/deploy-dev.sh
+./scripts/dev-ctl.sh status
+./scripts/dev-ctl.sh version
+./scripts/dev-ctl.sh health
+```
+
+脚本串行执行构建、版本和配置检查、替换与失败回滚。日志位于 `/data/pilotd/dev/runtime/logs/`。配置了 Agent 来宾的环境由宿主机运行 Hub，Agent 在来宾中运行。
+
 ## 脚本入口速查
 
 | 脚本 | 作用 |

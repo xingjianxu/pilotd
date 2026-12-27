@@ -1,59 +1,61 @@
-# 为内网生成证书
+# 通过反向代理提供 HTTPS
 
-已有可用的服务器证书、私钥和相应的 CA 证书时，可以直接[安装证书并启动 Hub](./quick-start.md#hub)。本页适用于首次搭建、没有现成证书的内网。
+Hub 默认在 `0.0.0.0:8080` 同时接收 HTTP、WebSocket 和明文 HTTP/2（h2c）。在可信隔离网络中可[直接使用 HTTP](./quick-start.md#hub)。需要加密时，由管理员部署反向代理，代理负责证书、私钥和续期。
 
-示例使用 OpenSSL 创建一个独立的私有证书颁发机构（CA），再为 Hub 签发服务器证书。请在可信的管理机上操作，替换示例 IP。浏览器或 Agent 通过哪个地址连接，证书的主题备用名称（SAN）就要包含哪个地址。
+## 配置 Hub 与代理
 
-## 生成 CA 和服务器证书
+以下示例让代理与 Hub 同机运行。在现有 `/etc/pilotd/hub.toml` 对应节修改这两项，保留 UDS、存储和其他设置。
 
-在新的空目录中一次执行下面的 Bash 命令。只在本机访问时可将 `hub_ip` 改成 `127.0.0.1` 并只保留一个 IP 条目。使用域名时，在 `subjectAltName` 行末添加例如 `,DNS:hub.example.internal`。
+```toml
+[server]
+listen = "127.0.0.1:8080"
 
-```bash
-(
-  set -eu
-  umask 077
-  hub_ip=192.168.1.10
-  mkdir pilotd-pki
-  cd pilotd-pki
-
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
-    -keyout ca.key -out ca.pem -days 3650 -subj "/CN=pilotd local CA" \
-    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign"
-
-  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
-    -keyout server.key -out server.csr -subj "/CN=$hub_ip"
-
-  cat > server.ext <<EXT
-basicConstraints=critical,CA:FALSE
-keyUsage=critical,digitalSignature
-extendedKeyUsage=serverAuth
-subjectAltName=IP:$hub_ip,IP:127.0.0.1,DNS:localhost
-EXT
-
-  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
-    -out server.pem -days 365 -sha256 -extfile server.ext
-  openssl verify -CAfile ca.pem -purpose sslserver -verify_ip "$hub_ip" server.pem
-  openssl x509 -in ca.pem -noout -fingerprint -sha256
-)
+[auth]
+public_https = true
 ```
 
-应看到 `server.pem: OK` 和 CA 的 SHA-256 指纹。若目录已存在，命令会停止，避免覆盖旧密钥。更换 Hub 地址时，可沿用原 CA 重新签发匹配新地址的服务器证书。
+`public_https` 控制浏览器会话 Cookie 的 `Secure` 属性和 WebSocket 同源检查。Hub 始终监听 HTTP，忽略客户端提供的 `X-Forwarded-Proto`。启用此项后请从 HTTPS 入口登录。代理应保留原始 Host（含非默认端口）和 Origin，转发 WebSocket Upgrade，并允许 gRPC 双向长连接。
 
-## 将文件交给对应主机 {#distribute}
+::: warning 先限制入口来源
+Web 密码固定为 `1`。以下示例仅演示协议转发，使用前请通过防火墙或 VPN 限制可信来源。若需向公网开放 Agent 接入，按[路径隔离管理面](./deployment.md#反向代理与管理面隔离)，仅向授权节点放行 gRPC。代理与 Hub 之间仍是明文，请限制后端直连。
+:::
 
-| `pilotd-pki/` 中的文件 | 去向 |
-| --- | --- |
-| `ca.key` | CA 私钥未加密，限制访问并离线保管，续签时使用 |
-| `server.pem`、`server.key` | 通过安全渠道仅交给 Hub，按[首次配置](./quick-start.md#hub)安装 |
-| `ca.pem` | 给管理电脑和每台[远程 Agent](./quick-start.md#tls)，通过可信渠道核对指纹后使用 |
+例如在 Caddyfile 中将域名换为实际入口，按自己的证书策略配置 Caddy。将 gRPC 路径转到 h2c，其他请求通过 HTTP/1.1 转发。
 
-在接收端执行 `openssl x509 -in ca.pem -noout -fingerprint -sha256`，对照生成时的指纹。管理电脑需将核实后的 `ca.pem` 导入浏览器使用的受信任 CA 存储。请注意，信任该 CA 会使客户端接受它签发的其他有效证书。
-
-Hub 启动后，在持有 `ca.pem` 的管理电脑上验证 HTTPS。把地址换成实际监听地址，预期返回的 `status` 为 `ok`。
-
-```bash
-curl --fail --cacert ca.pem https://192.168.1.10:8443/healthz
+```text
+hub.example.com {
+    reverse_proxy /pilotd.v1.PilotdService/* h2c://127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080
+}
 ```
 
-服务器证书有效期为 365 天。到期前用 `openssl x509 -in server.pem -noout -dates` 检查日期，更新证书并[校验、重启 Hub](./troubleshooting.md#services)。
+## Agent 经 HTTPS 连接 {#agent}
+
+修改远端 Agent 的 `[hub]` 节，保留原节点 ID 和 Token。Agent 默认校验系统信任根和 URL 中的主机名。使用私有 CA 时通过可信渠道核对并安装 CA 公共证书，在 `ca_cert` 指定可读路径。证书私钥仅由代理保管。
+
+```toml
+[hub]
+transport = "tls"
+url = "https://hub.example.com"
+token_file = "/etc/pilotd/agent.token"
+# ca_cert = "/etc/pilotd/hub-ca.pem"
+# server_name = "hub.example.com"
+```
+
+## 从内置 TLS 版本升级 {#upgrade}
+
+1. 确认新的监听地址与访问控制。需要保留原有 HTTPS 地址时，让代理接管原域名、端口和证书，另选 HTTP 回源端口。安排维护窗口，避免代理与旧 Hub 抢占端口。
+2. 在 Hub 的 `[server]` 删除 `tls_cert` 和 `tls_key` 并修改 `listen`。保留旧字段会导致配置校验失败。若浏览器经 HTTPS 访问，按上文设置 `public_https`。
+3. 原 HTTPS 入口不变时，Agent 可继续使用 `tls`。改为可信网直连时，先升级 Agent，再显式改为 `transport = "http"`、`url = "http://管理网地址:8080"`，移除 `ca_cert` 与 `server_name`。TLS 失败不会自动改走明文。同机 UDS 配置保持不变。
+4. 分别用 `pilotd-hub --check-config`、`pilotd-agent --check-config` 校验，以对应服务账号执行。重启相关服务，检查代理和节点状态。若同一主机名从 HTTPS 改为 HTTP，请清除旧站点的 Secure Cookie 后重新登录。
+
+## 验证连接 {#distribute}
+
+在 Hub 主机检查回源，再从管理机检查代理。使用私有 CA 时给第二条命令加上 `--cacert /path/to/ca.pem`。
+
+```bash
+curl --fail http://127.0.0.1:8080/healthz
+curl --fail https://hub.example.com/healthz
+```
+
+登录代理入口后检查浏览器的 WebSocket 请求使用 `wss://` 且握手返回 `101`。按[节点检查步骤](./quick-start.md#verify)确认 Agent 已连接、确认序号增长。健康检查只覆盖 Web 请求。

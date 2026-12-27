@@ -25,12 +25,8 @@ use pilotd_hub::node::NodeRegistry;
 use pilotd_hub::realtime::{LeaseConfig, LeaseDemand, LeaseManager, RealtimeStore};
 use pilotd_hub::start_server;
 use pilotd_proto::v1::{BoostLease, CoverageState, HelloReq, ModuleCapability, ModuleState};
-use rcgen::generate_simple_self_signed;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
-use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_util::sync::CancellationToken;
@@ -42,28 +38,9 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn tls_client(ca_pem: &[u8]) -> ClientConfig {
-    let mut roots = RootCertStore::empty();
-    for c in rustls_pemfile::certs(&mut &ca_pem[..]).map(|r| r.unwrap()) {
-        roots.add(c).unwrap();
-    }
-    #[allow(deprecated)]
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
-async fn login_cookie(addr: std::net::SocketAddr, ca_pem: &[u8]) -> String {
+async fn login_cookie(addr: std::net::SocketAddr) -> String {
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
-    let tls = connector
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap();
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
         .await
         .unwrap();
     tokio::spawn(async move {
@@ -94,25 +71,17 @@ async fn login_cookie(addr: std::net::SocketAddr, ca_pem: &[u8]) -> String {
 
 async fn connect_ws(
     addr: std::net::SocketAddr,
-    ca_pem: &[u8],
     cookie: &str,
-) -> tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>> {
+) -> tokio_tungstenite::WebSocketStream<TcpStream> {
     let tcp = TcpStream::connect(addr).await.unwrap();
-    let connector = TlsConnector::from(Arc::new(tls_client(ca_pem)));
-    let tls = connector
-        .connect(ServerName::try_from("localhost").unwrap(), tcp)
-        .await
-        .unwrap();
-    let uri = format!("wss://127.0.0.1:{}/api/v1/ws", addr.port());
+    let uri = format!("ws://127.0.0.1:{}/api/v1/ws", addr.port());
     let mut req = uri.into_client_request().unwrap();
     req.headers_mut().insert("cookie", cookie.parse().unwrap());
     req.headers_mut().insert(
         "origin",
-        format!("https://127.0.0.1:{}", addr.port())
-            .parse()
-            .unwrap(),
+        format!("http://127.0.0.1:{}", addr.port()).parse().unwrap(),
     );
-    let (ws, _) = tokio_tungstenite::client_async(req, tls).await.unwrap();
+    let (ws, _) = tokio_tungstenite::client_async(req, tcp).await.unwrap();
     ws
 }
 
@@ -352,23 +321,14 @@ async fn lease_coalescing_monotonic_expiry_policy_and_no_concurrent_collect() {
 #[tokio::test]
 async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
     let dir = temp_dir("e2e");
-    let cert = generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
-    let cert_pem = cert.cert.pem();
-    let key_pem = cert.key_pair.serialize_pem();
-    let cert_path = dir.join("server.pem");
-    let key_path = dir.join("server.key");
     let uds_path = dir.join("hub.sock");
     let tok_path = dir.join("agent.token");
-    std::fs::write(&cert_path, &cert_pem).unwrap();
-    std::fs::write(&key_path, &key_pem).unwrap();
 
     let (hub, hub_task) = start_server(HubConfig {
         server: ServerConfig {
             listen: "127.0.0.1:0".into(),
             uds_path: Some(uds_path.clone()),
             uds_mode: "0660".into(),
-            tls_cert: cert_path,
-            tls_key: key_path,
             ..ServerConfig::default()
         },
         storage: StorageConfig {
@@ -467,8 +427,8 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
     }
     assert!(runner.status().connected);
 
-    let cookie = login_cookie(hub.listen_addr, cert_pem.as_bytes()).await;
-    let mut ws = connect_ws(hub.listen_addr, cert_pem.as_bytes(), &cookie).await;
+    let cookie = login_cookie(hub.listen_addr).await;
+    let mut ws = connect_ws(hub.listen_addr, &cookie).await;
 
     let sub_detail = serde_json::json!({
         "type": "subscribe",
@@ -522,7 +482,7 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
     ws.close(None).await.ok();
 
     // Slow WS client test: subscribe to details and NEVER read while flooding large snapshots.
-    let mut slow_ws = connect_ws(hub.listen_addr, cert_pem.as_bytes(), &cookie).await;
+    let mut slow_ws = connect_ws(hub.listen_addr, &cookie).await;
     slow_ws
         .send(WsMsg::Text(sub_detail.to_string().into()))
         .await
@@ -554,7 +514,7 @@ async fn end_to_end_boost_flow_history_disconnect_and_slow_client_protection() {
     drop(slow_ws);
 
     // Agent disconnect clears leases immediately on both sides.
-    let mut ws2 = connect_ws(hub.listen_addr, cert_pem.as_bytes(), &cookie).await;
+    let mut ws2 = connect_ws(hub.listen_addr, &cookie).await;
     ws2.send(WsMsg::Text(sub_detail.to_string().into()))
         .await
         .unwrap();

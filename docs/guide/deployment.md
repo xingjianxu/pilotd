@@ -92,28 +92,9 @@ AmbientCapabilities=
 CapabilityBoundingSet=
 ```
 
-## 远端 Agent TLS 1.3 接入
+## 远端 Agent 接入
 
-远端主机或跨公网 VPS 上的 `pilotd-agent` 使用 TLS 1.3 连接 Hub：
-
-```toml
-[node]
-node_id = "vps-edge-01"
-state_dir = "/var/lib/pilotd/agent"
-
-[hub]
-transport = "tls"
-url = "https://hub.example.internal:8443"
-ca_cert = "/etc/pilotd/hub-ca.pem"
-server_name = "hub.example.internal"
-token_file = "/etc/pilotd/agent.token"
-http2_keepalive_secs = 20
-http2_keepalive_timeout_secs = 45
-```
-
-- `url` 必须以 `https://` 开头，拒绝明文 `http://`。
-- 如需自定义信任根，设置 `ca_cert` 并在 `server_name` 中匹配证书 SAN。
-- 无需在远端 Agent 上放行任何入站端口，仅需允许出站访问 Hub 端口。
+可信管理网支持[明文 HTTP/2 直连](./quick-start.md#tls)。跨公网请配置 [HTTPS 反向代理](./certificates.md)，让 Agent 使用 `transport = "tls"` 和代理的 `https://` 地址。Agent 仅需出站连接。
 
 ## 反向代理与管理面隔离
 
@@ -124,7 +105,7 @@ http2_keepalive_timeout_secs = 45
    - `/pilotd.v1.PilotdService/`：允许远端 Agent 来源访问（仍由每条 RPC 的节点 Token 鉴权）。
    - `/`、`/api/v1/`：仅放行可信管理网段或 VPN 来源。
 3. 使用主机防火墙阻止绕过代理直连 Hub 监听端口。
-4. 若通过反向代理改变了浏览器可见 `Origin`，请在 `hub.toml` 的 `[auth].trusted_origins` 中显式列出受信来源，否则 `/api/v1/ws` 握手会因 Origin 不匹配返回 `403`。
+4. HTTPS 入口设置 `auth.public_https = true` 并透传原始 Host 和 Origin。若外部 Origin 与后端收到的 Host 不匹配，请在 `hub.toml` 的 `[auth].trusted_origins` 中显式列出受信来源，否则 `/api/v1/ws` 握手会因 Origin 不匹配返回 `403`。
 
 ## 版本与许可证说明
 

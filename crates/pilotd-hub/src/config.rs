@@ -78,10 +78,6 @@ pub struct ServerConfig {
     pub uds_path: Option<PathBuf>,
     #[serde(default = "default_uds_mode")]
     pub uds_mode: String,
-    #[serde(default)]
-    pub tls_cert: PathBuf,
-    #[serde(default)]
-    pub tls_key: PathBuf,
     #[serde(default = "default_keepalive_secs")]
     pub http2_keepalive_secs: u64,
     #[serde(default = "default_keepalive_timeout_secs")]
@@ -94,8 +90,6 @@ impl Default for ServerConfig {
             listen: default_listen(),
             uds_path: None,
             uds_mode: default_uds_mode(),
-            tls_cert: PathBuf::new(),
-            tls_key: PathBuf::new(),
             http2_keepalive_secs: default_keepalive_secs(),
             http2_keepalive_timeout_secs: default_keepalive_timeout_secs(),
         }
@@ -196,6 +190,8 @@ pub struct AuthConfig {
     #[serde(default = "default_login_rate_limit")]
     pub login_rate_limit_per_min: u32,
     #[serde(default)]
+    pub public_https: bool,
+    #[serde(default)]
     pub trusted_origins: Vec<String>,
 }
 
@@ -206,6 +202,7 @@ impl Default for AuthConfig {
             terminals: Default::default(),
             session_ttl_secs: default_session_ttl_secs(),
             login_rate_limit_per_min: default_login_rate_limit(),
+            public_https: false,
             trusted_origins: Vec::new(),
         }
     }
@@ -221,7 +218,7 @@ pub struct RuntimeConfig {
 }
 
 fn default_listen() -> String {
-    "0.0.0.0:8443".to_string()
+    "0.0.0.0:8080".to_string()
 }
 fn default_uds_mode() -> String {
     "0660".to_string()
@@ -303,7 +300,7 @@ impl HubConfig {
             .unwrap_or_else(|| self.storage.data_dir.join("pilotd.db"))
     }
 
-    pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+    pub fn validate(&self, _syntax_only: bool) -> Result<(), ConfigError> {
         if self
             .auth
             .shell_nodes
@@ -339,30 +336,6 @@ impl HubConfig {
         self.listen_addr()?;
         self.uds_mode_octal()?;
 
-        if self.server.tls_cert.as_os_str().is_empty() {
-            return Err(ConfigError::Invalid(
-                "server.tls_cert must be non-empty (plaintext HTTP fallback is forbidden)".into(),
-            ));
-        }
-        if self.server.tls_key.as_os_str().is_empty() {
-            return Err(ConfigError::Invalid(
-                "server.tls_key must be non-empty (plaintext HTTP fallback is forbidden)".into(),
-            ));
-        }
-        if !syntax_only {
-            if !self.server.tls_cert.is_file() {
-                return Err(ConfigError::Invalid(format!(
-                    "server.tls_cert does not exist: {}",
-                    self.server.tls_cert.display()
-                )));
-            }
-            if !self.server.tls_key.is_file() {
-                return Err(ConfigError::Invalid(format!(
-                    "server.tls_key does not exist: {}",
-                    self.server.tls_key.display()
-                )));
-            }
-        }
         if self.storage.data_dir.as_os_str().is_empty() {
             return Err(ConfigError::Invalid(
                 "storage.data_dir must be non-empty".into(),
@@ -434,8 +407,7 @@ mod tests {
 
     #[test]
     fn terminal_requires_explicit_account_and_pin() {
-        let mut cfg: HubConfig =
-            toml::from_str("[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'").unwrap();
+        let mut cfg: HubConfig = toml::from_str("[server]").unwrap();
         assert!(cfg.auth.terminals.is_empty());
         assert!(cfg.auth.shell_nodes.is_none());
         let denied: AuthConfig = toml::from_str("shell_nodes = []").unwrap();
@@ -467,7 +439,7 @@ mod tests {
 
     #[test]
     fn storage_retention_defaults_independently_and_rejects_invalid_windows() {
-        let server = "[server]\ntls_cert = 'server.pem'\ntls_key = 'server.key'\n";
+        let server = "[server]\n";
         let legacy: HubConfig = toml::from_str(server).unwrap();
         legacy.validate(true).unwrap();
         assert_eq!(
@@ -515,23 +487,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_tls_paths() {
-        let raw = r#"
-[server]
-listen = "127.0.0.1:8443"
-"#;
-        let cfg: HubConfig = toml::from_str(raw).unwrap();
-        assert!(cfg.validate(true).is_err());
+    fn http_defaults_and_legacy_tls_config_is_rejected() {
+        let cfg: HubConfig = toml::from_str("").unwrap();
+        cfg.validate(false).unwrap();
+        assert_eq!(cfg.server.listen, "0.0.0.0:8080");
+        assert!(!cfg.auth.public_https);
+        for name in ["tls_cert", "tls_key"] {
+            assert!(toml::from_str::<HubConfig>(&format!("[server]\n{name} = 'legacy'")).is_err());
+        }
     }
 
     #[test]
     fn rejects_invalid_sync_mode_and_uds_mode() {
         let raw = r#"
 [server]
-listen = "127.0.0.1:8443"
+listen = "127.0.0.1:8080"
 uds_mode = "0999"
-tls_cert = "/etc/pilotd/certs/server.pem"
-tls_key = "/etc/pilotd/certs/server.key"
 [storage]
 sqlite_synchronous = "OFF"
 "#;
@@ -543,11 +514,9 @@ sqlite_synchronous = "OFF"
     fn accepts_valid_syntax_only_config() {
         let raw = r#"
 [server]
-listen = "0.0.0.0:8443"
+listen = "0.0.0.0:8080"
 uds_path = "/run/pilotd/hub.sock"
 uds_mode = "0660"
-tls_cert = "/etc/pilotd/certs/server.pem"
-tls_key = "/etc/pilotd/certs/server.key"
 [storage]
 data_dir = "/var/lib/pilotd/hub"
 sqlite_synchronous = "NORMAL"

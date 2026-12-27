@@ -10,18 +10,18 @@
 
 ## 固定密码 `1` 与 `0.0.0.0` 监听风险
 
-- `pilotd-hub` 默认绑定 `0.0.0.0`（全部 IPv4 接口），并在单端口上同时提供 TLS 1.3 Web/REST、WebSocket 与 Agent gRPC。
+- `pilotd-hub` 默认绑定 `0.0.0.0:8080`（全部 IPv4 接口），并在单端口上同时提供 HTTP Web/REST、WebSocket 与 Agent gRPC。
 - 按设计要求，Web 管理面为单用户模式，登录密码固定为 `1`，不强制改密且不显示改密提醒。
-- **暴露风险**：任何可访问 Hub Web 监听地址且知晓固定密码 `1` 的来源均可查看监控数据、变更采集配置，以及签发、轮换或吊销节点 Token。TLS 1.3 与按 IP 登录限速均**不能**阻止知晓密码的访问者登录。
+- **暴露风险**：任何可访问 Hub Web 监听地址且知晓固定密码 `1` 的来源均可查看监控数据、变更采集配置，以及签发、轮换或吊销节点 Token。代理 TLS 与按 IP 登录限速均**不能**阻止知晓密码的访问者登录。
 - **缓解措施**：
   - 使用主机防火墙或网络 ACL 将管理端口限制在可信网段或管理主机。
   - 当需要面向公网接入远端 Agent 时，可将 Hub 置于支持 HTTP/2 gRPC 双向流与 WebSocket Upgrade 的反向代理后，按路径分别限制 `/pilotd.v1.PilotdService/` 与 Web 管理路径的访问来源，并阻止绕过代理的直连。
 
 ## 凭据与传输边界
 
-- **强制 TLS 1.3**：证书或私钥缺失、不可读或校验失败时，`pilotd-hub` 拒绝启动，绝不回退至明文 HTTP。
-- **Web 会话与 CSRF**：登录成功发放 256 位随机 `pilotd_session` Cookie（`Secure`、`HttpOnly`、`SameSite=Strict`、`Path=/`）与 `csrf_token`；所有 Web 写操作（含登出、Token 签发/轮换/吊销）校验 `X-CSRF-Token`；登出或会话过期立即关闭关联 WebSocket。
-- **WebSocket Origin 校验**：`/api/v1/ws` 校验有效会话及 `Origin` 头（须匹配 `https://<Host>` 或 `auth.trusted_origins`），拒绝缺失或非受信来源。
+- **传输保护**：Hub 只监听 HTTP。明文链路上的会话、节点 Token、SSH 登录口令和 Shell 内容可能被读取或篡改。直连限可信隔离网络。跨公网、远程终端和 Shell 请使用 HTTPS 反向代理，仅允许可信代理访问后端。代理与 Hub 建议同机部署，避免明文回源跨越不可信网络。
+- **Web 会话与 CSRF**：登录成功发放 256 位随机 `pilotd_session` Cookie（HTTPS 代理应设 `auth.public_https = true` 以添加 `Secure`，始终设置 `HttpOnly`、`SameSite=Strict`、`Path=/`）与 `csrf_token`；所有 Web 写操作（含登出、Token 签发/轮换/吊销）校验 `X-CSRF-Token`；登出或会话过期立即关闭关联 WebSocket。
+- **WebSocket Origin 校验**：`/api/v1/ws` 校验有效会话及 `Origin` 头（须匹配入口协议和 Host，或显式列入 `auth.trusted_origins`），拒绝缺失或非受信来源。
 - **节点 Token 生命周期**：每节点独立随机 Token（`plt_...`），明文仅在签发或轮换响应中返回一次；SQLite 仅保存 32 字节 SHA-256 摘要（`node_tokens.token_hash`）。轮换支持短期并存宽限窗口；吊销后立即拒绝新 RPC 并主动关闭该 Token 绑定的存量 `ControlStream`、`TelemetryStream`、`FlowStream`。
 - **本机 UDS**：`/run/pilotd/hub.sock` 置于 `2750 pilotd-hub:pilotd-ipc` 目录并以 `0660` 创建，隔离跨用户访问且仍对每条 RPC 校验节点 ID、Token 与 `x-conn-id`。
 - **日志脱敏**：服务日志不记录密码、会话 Cookie、`csrf_token`、Token 明文或私钥内容。

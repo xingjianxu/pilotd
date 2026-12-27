@@ -1,6 +1,6 @@
 # pilotd
 
-面向 Arch Linux 软路由与多节点 Linux 主机的轻量级分布式性能监控系统，由中心汇总节点 `pilotd-hub`（单端口 TLS 1.3 gRPC + REST + WebSocket + 内嵌 Web 前端）与轻量采集节点 `pilotd-agent`（零监听端口、零外部进程派生）组成。
+面向 Arch Linux 软路由与多节点 Linux 主机的轻量级分布式性能监控系统，由中心汇总节点 `pilotd-hub`（单端口 HTTP/2 gRPC + REST + WebSocket + 内嵌 Web 前端）与轻量采集节点 `pilotd-agent`（零监听端口、零外部进程派生）组成。
 
 - **在线文档**：[https://xingjianxu.github.io/pilotd/](https://xingjianxu.github.io/pilotd/)
 - **系统架构基线**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/in
 
 ## 首次配置与启动
 
-1. 在中心主机[准备证书并启动 Hub](https://xingjianxu.github.io/pilotd/guide/quick-start#hub)。Web 密码固定为 `1`，请先限制管理面访问来源。
+1. 在中心主机[配置并启动 Hub](https://xingjianxu.github.io/pilotd/guide/quick-start#hub)。Web 密码固定为 `1`，请先限制管理面访问来源。
 2. 在控制台为每台机器[签发节点 Token](https://xingjianxu.github.io/pilotd/guide/quick-start#token)。
 3. 根据位置选择[同机套接字](https://xingjianxu.github.io/pilotd/guide/quick-start#uds)或[远程 TLS](https://xingjianxu.github.io/pilotd/guide/quick-start#tls)，启动 Agent 后在多节点总览确认指标更新。
 
@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/in
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。
 - 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。
 - gRPC 控制、指标、连接、逐核及服务管理流分离，有界断网缓冲与累计 ACK 幂等补传。
-- 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 TLS 1.3 节点共享统一数据模型。
+- 本机同驻通过 `/run/pilotd/hub.sock` UDS 与远端 HTTP/2 节点共享统一数据模型。Hub 默认只监听 HTTP（`0.0.0.0:8080`），需要 HTTPS 时请配置[反向代理](docs/guide/certificates.md)。
 - 单二进制通过 `rust-embed` 内嵌预压缩 React + `@bixlab/mtone` + `uPlot` 前端静态产物。
 - 提供 `pilotd-hub` 与 `pilotd-agent` 拆分 Arch Linux `pacman` 安装包。
 

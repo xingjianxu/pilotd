@@ -4,7 +4,7 @@
 
 ## 登录与导航
 
-- **登录**：访问 Hub HTTPS 地址后输入固定密码 `1` 登录（会话通过 `Secure`、`HttpOnly`、`SameSite=Strict` Cookie 维持，所有写操作携带 `X-CSRF-Token`）。
+- **登录**：访问 Hub 的 HTTP 地址或代理的 HTTPS 地址后输入固定密码 `1` 登录（会话通过 `HttpOnly`、`SameSite=Strict` Cookie 维持，启用 `auth.public_https` 后附加 `Secure`，所有写操作携带 `X-CSRF-Token`）。
 - **页面链接** 可复制地址栏中的链接或保存为书签。总览位于 `/`，节点配置和 Token 管理分别位于 `/config` 和 `/tokens`。例如，`/nodes/dev-local/memory` 打开 `dev-local` 的内存页。刷新、前进和后退会恢复对应页面。未登录时先登录，再进入目标页面。页面内的筛选条件和时间范围不写入链接。
 - **切换节点**：打开左侧导航顶部的选择器，输入节点 ID 搜索设备，或选择第一项 **多节点总览** 返回全局节点列表。从 Hub 根地址登录后显示总览。
 - **全局管理**：在总览下，选择器下方的 **节点配置** 用于管理各节点的期望配置与实际生效配置，**节点 Token** 用于签发、轮换与吊销 Token。尚未接入节点时也可以使用这两个入口。

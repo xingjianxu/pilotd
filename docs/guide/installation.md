@@ -34,13 +34,13 @@ pacman -Q | grep -E '^pilotd-(hub|agent) '
 
 | 已安装的组件 | 配置文件 | 接下来做什么 |
 | --- | --- | --- |
-| Hub 或两者 | `/etc/pilotd/hub.toml` | [准备证书，启动 Hub](./quick-start.md#hub) |
+| Hub 或两者 | `/etc/pilotd/hub.toml` | [配置并启动 Hub](./quick-start.md#hub) |
 | 仅 Agent | `/etc/pilotd/agent.toml` | 请 Hub 管理员[签发节点 Token](./quick-start.md#token)，再[配置远程连接](./quick-start.md#tls) |
 
 ## 更新已运行的服务 {#update}
 
 1. 在每台主机上重新执行对应的安装命令。只更新 Agent 时保留末尾的 `agent`。
-2. 检查 `/etc/pilotd/` 中的 `.pacnew`，将需要的新设置合入现有文件。保留节点 ID、Token 和证书，复核本机授权。无需重新初始化。
+2. 检查 `/etc/pilotd/` 中的 `.pacnew`，将需要的新设置合入现有文件。保留节点 ID、Token 和证书，复核本机授权。旧版内置 TLS 用户请先按[升级步骤](./certificates.md#upgrade)迁移 Hub 与远端 Agent。无需重新初始化。
 3. 只执行已安装组件对应的命令。配置校验成功后再重启。
 
 ```bash

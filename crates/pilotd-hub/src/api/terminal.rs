@@ -139,7 +139,7 @@ pub(super) async fn upgrade<const SHELL: bool>(
     ws: WebSocketUpgrade,
 ) -> Result<Response, Response> {
     let (sid, _) = require_session(&state, &headers)?;
-    if !is_origin_allowed(&headers, &uri, &state.trusted_origins) {
+    if !is_origin_allowed(&headers, &uri, &state) {
         return Err(json_error(StatusCode::FORBIDDEN, "untrusted origin"));
     }
     let (endpoint, conn, handshakes) = if SHELL {

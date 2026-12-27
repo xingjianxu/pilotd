@@ -13,26 +13,17 @@
 ## 1. 在中心主机启动 Hub {#hub}
 
 ::: warning 先限制管理面的访问范围
-安装包默认监听 `0.0.0.0:8443`，Web 登录密码固定为 **`1`**。登录者可以签发 Token，并在 Agent 授权范围内管理系统服务。启动前请用防火墙或 ACL 限制来源，避免直接暴露到公网。需要分开控制 Web 与 Agent 的访问时，参阅[反向代理与管理面隔离](./deployment.md#反向代理与管理面隔离)。
+安装包默认监听 `0.0.0.0:8080`，Web 登录密码固定为 **`1`**。登录者可以签发 Token，并在 Agent 授权范围内管理系统服务。启动前请用防火墙或 ACL 限制来源，避免直接暴露到公网。需要分开控制 Web 与 Agent 的访问时，参阅[反向代理与管理面隔离](./deployment.md#反向代理与管理面隔离)。
 :::
 
 ### 选择监听地址
 
 运行 `sudoedit /etc/pilotd/hub.toml`，修改现有 `[server]` 中的 `listen`，保留其他字段。
 
-- **只在本机打开浏览器，Agent 也在本机**，设为 `listen = "127.0.0.1:8443"`。
-- **从其他机器访问**，设为 Hub 的管理网地址，例如 `listen = "192.168.1.10:8443"`。请换成实际的本机地址，并确保管理电脑和远程 Agent 能访问该端口。
+- **只在本机打开浏览器，Agent 也在本机**，设为 `listen = "127.0.0.1:8080"`。
+- **从其他机器访问**，设为 Hub 的管理网地址，例如 `listen = "192.168.1.10:8080"`。请换成实际的本机地址，并确保管理电脑和远程 Agent 能访问该端口。
 
-### 安装证书
-
-即使同机 Agent 使用 Unix 套接字，Web 控制台仍需 TLS 证书。没有证书时，先按[为内网生成证书](./certificates.md)准备文件。已有证书时，确认其 SAN 包含浏览器和 Agent 使用的域名或 IP。
-
-在存有服务端证书链 `server.pem` 和对应私钥 `server.key` 的目录中执行以下首次安装命令。证书链以服务器证书开头，私钥需支持服务无人值守启动。
-
-```bash
-sudo install -d -m 0750 -o root -g pilotd-hub /etc/pilotd/certs
-sudo install -m 0640 -o root -g pilotd-hub server.pem server.key /etc/pilotd/certs/
-```
+Hub 只提供明文 HTTP，直连限可信网络。需要 HTTPS 时，请按[反向代理指南](./certificates.md)设置入口并限制后端直连。旧版配置中的 `tls_cert`、`tls_key` 必须移除。
 
 ### 校验并启动
 
@@ -41,7 +32,7 @@ sudo -u pilotd-hub pilotd-hub --check-config && sudo systemctl enable --now pilo
 systemctl is-active pilotd-hub
 ```
 
-看到 `config ok` 和 `active` 后，打开 `https://127.0.0.1:8443` 或实际的 Hub HTTPS 地址，例如 `https://192.168.1.10:8443`。使用内网 CA 时先在管理电脑上信任已核实的 CA 证书。若校验或访问失败，查看[Hub 排错步骤](./troubleshooting.md#hub)。
+看到 `config ok` 和 `active` 后，打开 `http://127.0.0.1:8080` 或实际的管理网地址，例如 `http://192.168.1.10:8080`。若校验或访问失败，查看[Hub 排错步骤](./troubleshooting.md#hub)。
 
 ## 2. 在 Web 控制台签发节点 Token {#token}
 
@@ -77,15 +68,9 @@ token_file = "/etc/pilotd/agent.token"
 
 保存后直接[启动 Agent](#start-agent)。
 
-### 远程接入 · TLS {#tls}
+### 远程接入 {#tls}
 
-在另一台机器上运行 Agent 时，将签发 Hub 证书的 CA 公共证书 `ca.pem` 安全复制到这台机器，核对指纹后安装。**不要复制任何私钥。**
-
-```bash
-sudo install -m 0640 -o root -g pilotd-agent ca.pem /etc/pilotd/hub-ca.pem
-```
-
-下面的示例与[内网证书](./certificates.md)配套。将两处 IP 改成实际 Hub 地址。若证书签给域名，使用可解析的域名替换两处 IP，`server_name` 中不带协议或端口。Agent 只需能主动连接 Hub。
+在可信的隔离网络中，Agent 可直接连接 Hub 的 HTTP 端口。将 IP 换成实际监听地址。跨公网时使用[代理的 HTTPS 地址](./certificates.md#agent)，避免传输明文 Token。
 
 ```toml
 [node]
@@ -93,10 +78,8 @@ node_id = "router-main"
 state_dir = "/var/lib/pilotd/agent"
 
 [hub]
-transport = "tls"
-url = "https://192.168.1.10:8443"
-server_name = "192.168.1.10"
-ca_cert = "/etc/pilotd/hub-ca.pem"
+transport = "http"
+url = "http://192.168.1.10:8080"
 token_file = "/etc/pilotd/agent.token"
 ```
 

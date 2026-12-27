@@ -69,6 +69,7 @@ pub struct WebState {
     pub realtime: RealtimeStore,
     pub leases: LeaseManager,
     pub nodes: NodeRegistry,
+    pub public_https: bool,
     pub trusted_origins: Vec<String>,
     pub ws_max_pending_bytes: usize,
     pub ws_slow_timeout: Duration,
@@ -350,24 +351,15 @@ fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-fn session_cookie_header(value: &str, max_age_secs: u64) -> HeaderValue {
+fn session_cookie_header(value: &str, max_age_secs: u64, public_https: bool) -> HeaderValue {
+    let secure = if public_https { "; Secure" } else { "" };
     let raw = format!(
-        "{SESSION_COOKIE_NAME}={value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={max_age_secs}"
+        "{SESSION_COOKIE_NAME}={value}; Path=/; HttpOnly{secure}; SameSite=Strict; Max-Age={max_age_secs}"
     );
     HeaderValue::from_str(&raw).expect("valid cookie header")
 }
 
-fn clear_cookie_header() -> HeaderValue {
-    HeaderValue::from_static(
-        "pilotd_session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0",
-    )
-}
-
-fn is_origin_allowed(
-    headers: &HeaderMap,
-    uri: &axum::http::Uri,
-    trusted_origins: &[String],
-) -> bool {
+fn is_origin_allowed(headers: &HeaderMap, uri: &axum::http::Uri, state: &WebState) -> bool {
     let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -375,7 +367,11 @@ fn is_origin_allowed(
     if origin.is_empty() {
         return false;
     }
-    if trusted_origins.iter().any(|allowed| allowed == origin) {
+    if state
+        .trusted_origins
+        .iter()
+        .any(|allowed| allowed == origin)
+    {
         return true;
     }
     if let Some(host) = headers
@@ -383,7 +379,8 @@ fn is_origin_allowed(
         .and_then(|v| v.to_str().ok())
         .or_else(|| uri.authority().map(|a| a.as_str()))
     {
-        if origin == format!("https://{host}") {
+        let scheme = if state.public_https { "https" } else { "http" };
+        if origin == format!("{scheme}://{host}") {
             return true;
         }
     }
@@ -433,7 +430,7 @@ async fn login(
         .into_response();
     resp.headers_mut().insert(
         SET_COOKIE,
-        session_cookie_header(&created.session_id, created.ttl_secs),
+        session_cookie_header(&created.session_id, created.ttl_secs, state.public_https),
     );
     resp
 }
@@ -461,7 +458,8 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     state.sessions.logout(&sid);
     info!("web session logged out");
     let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    resp.headers_mut().insert(SET_COOKIE, clear_cookie_header());
+    resp.headers_mut()
+        .insert(SET_COOKIE, session_cookie_header("", 0, state.public_https));
     resp
 }
 
@@ -1458,7 +1456,7 @@ async fn ws_upgrade(
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    if !is_origin_allowed(&headers, &uri, &state.trusted_origins) {
+    if !is_origin_allowed(&headers, &uri, &state) {
         warn!("websocket upgrade rejected: untrusted or missing Origin");
         return json_error(StatusCode::FORBIDDEN, "untrusted origin");
     }

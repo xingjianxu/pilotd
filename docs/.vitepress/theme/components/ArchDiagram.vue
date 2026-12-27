@@ -48,21 +48,21 @@
       <text x="34" y="234" font-size="11.5" fill="var(--vp-c-text-1)">主动外连 · 本地最小权限策略</text>
       <text x="34" y="254" font-size="10.5" fill="var(--vp-c-text-2)">可选 Aya eBPF TC / cgroup_skb</text>
       <text x="34" y="272" font-size="10.5" fill="var(--vp-c-text-2)">域名归属（单独授权）</text>
-      <text x="34" y="290" font-size="10.5" fill="var(--vp-c-text-2)">TLS 1.3 + 有界断网缓冲补传</text>
+      <text x="34" y="290" font-size="10.5" fill="var(--vp-c-text-2)">HTTP/2 + 有界断网缓冲补传</text>
 
       <!-- Arrows: Agents -> Hub -->
       <path d="M235 93 H338" stroke="var(--vp-c-brand-1)" stroke-width="1.8" marker-end="url(#pilotd-arrow)" />
       <text x="286" y="84" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">UDS gRPC</text>
 
       <path d="M235 247 H338" stroke="var(--vp-c-brand-1)" stroke-width="1.8" marker-end="url(#pilotd-arrow)" />
-      <text x="286" y="228" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">HTTP/2 TLS 1.3</text>
+      <text x="286" y="228" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">gRPC / h2c</text>
       <text x="286" y="264" text-anchor="middle" font-size="9.5" fill="var(--vp-c-text-2)">Control · Telemetry · Flow</text>
 
       <!-- Center: Hub -->
       <rect x="342" y="34" width="268" height="272" rx="12" fill="var(--vp-c-bg)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
       <rect x="342" y="34" width="268" height="34" rx="12" fill="var(--vp-c-brand-soft)" />
       <rect x="342" y="54" width="268" height="14" fill="var(--vp-c-brand-soft)" />
-      <text x="476" y="56" text-anchor="middle" font-size="13" font-weight="600" fill="var(--vp-c-brand-1)">pilotd-hub（单端口复用 0.0.0.0:8443）</text>
+      <text x="476" y="56" text-anchor="middle" font-size="13" font-weight="600" fill="var(--vp-c-brand-1)">pilotd-hub（单端口复用 0.0.0.0:8080）</text>
 
       <rect x="360" y="84" width="232" height="58" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
       <text x="374" y="106" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Tonic gRPC · pilotd.v1</text>
@@ -104,7 +104,7 @@
       <text x="704" y="290" font-size="10.5" fill="var(--vp-c-text-2)">按可见页面驱动 BoostLease 提频</text>
     </svg>
     <figcaption class="pilotd-diagram-caption">
-      Agent 全部主动外连（本机 UDS / 远端 TLS 1.3），Hub 单端口按 ALPN 与媒体类型分流 gRPC、REST、WebSocket 与内嵌前端。
+      Agent 全部主动外连（本机 UDS / 远端 h2c 或 HTTPS 代理），Hub 单端口按请求路径 与媒体类型分流 gRPC、REST、WebSocket 与内嵌前端。
     </figcaption>
   </figure>
 </template>

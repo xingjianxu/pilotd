@@ -23,7 +23,7 @@ features:
   - title: 极低资源占用与零 fork
     details: 直接读取 /proc、/sys、Netlink、systemd D-Bus 与 Socket，禁止周期性派生外部命令。基础模式默认清空 Capabilities 且零监听端口。
   - title: 单端口复用与 UDS 一致化
-    details: pilotd-hub 在 0.0.0.0:8443 同时复用 TLS 1.3 Web/REST、WebSocket 与 HTTP/2 gRPC；同机采集通过 /run/pilotd/hub.sock 共享同一数据模型。
+    details: pilotd-hub 在 0.0.0.0:8080 同时复用 HTTP Web/REST、WebSocket 与 HTTP/2 gRPC；同机采集通过 /run/pilotd/hub.sock 共享同一数据模型。
   - title: 独立逻辑流与有界断网补传
     details: ControlStream、TelemetryStream 与 FlowStream 分离；断网期间在有界内存环内缓存并按序补传，溢出显式登记 SequenceGap，累计 ACK 幂等防重。
   - title: 系统服务与本地最小权限策略

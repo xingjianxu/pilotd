@@ -14,8 +14,8 @@ pilotd-hub [--version | --version-json] [--config <path>]
 | `--version` | 输出人类可读版本、Git SHA、脏状态与构建时间 |
 | `--version-json` | 以 JSON 格式输出构建版本信息 |
 | `--config <path>` | 指定 TOML 配置文件路径（默认 `/etc/pilotd/hub.toml`） |
-| `--check-config` | 校验配置文件与 TLS 证书/私钥可加载性后退出 |
-| `--syntax-only` | 仅配合 `--check-config` 使用，跳过证书文件存在性检查 |
+| `--check-config` | 校验配置文件后退出 |
+| `--syntax-only` | 兼容参数，与 `--check-config` 一起使用时结果相同 |
 | `--storage-info` | 只读输出当前数据库是否已采用序列字典，以及迁移备份的位置和状态 |
 | `--prepare-storage` | 在离线部署期间初始化或迁移数据库，完成后退出 |
 | `--restore-storage-backup` | 将已停止的数据库恢复为升级前的快照，供匹配的旧 Hub 版本使用 |
@@ -23,13 +23,13 @@ pilotd-hub [--version | --version-json] [--config <path>]
 
 ## `[server]`
 
+仅提供明文 HTTP。旧配置中的 `tls_cert`、`tls_key` 会触发未知字段错误，请先[迁移至代理](../guide/certificates.md#upgrade)。
+
 | 字段 | 类型 | 默认值 | 校验约束与说明 |
 | :--- | :--- | :--- | :--- |
-| `listen` | string | `"0.0.0.0:8443"` | 须为合法 `SocketAddr`；默认覆盖所有 IPv4 接口，详见 [安全模型](/SECURITY) |
+| `listen` | string | `"0.0.0.0:8080"` | 须为合法 `SocketAddr`；默认覆盖所有 IPv4 接口，详见 [安全模型](/SECURITY) |
 | `uds_path` | string \| none | 无 | 可选本机 Unix Domain Socket 路径（示例 `/run/pilotd/hub.sock`） |
 | `uds_mode` | string | `"0660"` | 八进制权限字符串，范围 `0000..=0777` |
-| `tls_cert` | path | 空（必填） | **不可为空**；禁止降级明文 HTTP |
-| `tls_key` | path | 空（必填） | **不可为空**；非 `--syntax-only` 时文件必须存在且可读 |
 | `http2_keepalive_secs` | u64 | `20` | 必须 `> 0`，HTTP/2 保活探测间隔（秒） |
 | `http2_keepalive_timeout_secs` | u64 | `45` | 必须 `> 0`，HTTP/2 保活超时（秒） |
 
@@ -64,7 +64,8 @@ pilotd-hub [--version | --version-json] [--config <path>]
 | :--- | :--- | :--- | :--- |
 | `session_ttl_secs` | u64 | `28800` | 必须 `> 0`，Web 会话有效期（默认 8 小时） |
 | `login_rate_limit_per_min` | u32 | `10` | 必须 `> 0`，单 IP 每分钟登录请求上限 |
-| `trusted_origins` | string[] | `[]` | 监控和终端 WebSocket 握手除 `https://<Host>` 外额外允许的 `Origin` 列表 |
+| `public_https` | bool | `false` | 浏览器通过 HTTPS 代理访问时设为 `true`，启用 Secure Cookie 并按 HTTPS 校验同源。Hub 仍监听 HTTP |
+| `trusted_origins` | string[] | `[]` | 监控和终端 WebSocket 握手除与入口协议和 Host 匹配的来源外额外允许的 `Origin` 列表 |
 | `shell_nodes` | string[] | 省略时允许所有本机已启用的节点 | 限制 Web 登录用户能打开 [Shell](../guide/shell.md) 的节点 ID，`[]` 禁用全部，仅限可信网络 |
 | `terminals` | 按节点 ID 索引的表 | 空 | [远程终端](../guide/remote-terminal.md) 的 `user` 和 `host_key_sha256`。账号限 1–32 位小写字母、数字、下划线、连字符，以小写字母或下划线开头，拒绝 root 和 pilotd 服务账号 |
 
@@ -90,11 +91,9 @@ pilotd-hub [--version | --version-json] [--config <path>]
 
 ```toml
 [server]
-listen = "0.0.0.0:8443"
+listen = "0.0.0.0:8080"
 uds_path = "/run/pilotd/hub.sock"
 uds_mode = "0660"
-tls_cert = "/etc/pilotd/certs/server.pem"
-tls_key = "/etc/pilotd/certs/server.key"
 http2_keepalive_secs = 20
 http2_keepalive_timeout_secs = 45
 
@@ -106,6 +105,7 @@ sqlite_synchronous = "NORMAL"
 [auth]
 session_ttl_secs = 28800
 login_rate_limit_per_min = 10
+public_https = false
 trusted_origins = []
 
 [runtime]

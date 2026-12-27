@@ -10,9 +10,13 @@ state_dir = "/var/lib/pilotd/agent"
 [hub]
 transport = "uds"
 uds_path = "/run/pilotd/hub.sock"
-# For remote TLS 1.3 connection instead of UDS:
+# Replace the UDS settings with ONE of the following for remote access.
+# Trusted private network only (unencrypted HTTP/2):
+# transport = "http"
+# url = "http://hub.example.internal:8080"
+# HTTPS reverse proxy (system trust roots by default):
 # transport = "tls"
-# url = "https://hub.example.internal:8443"
+# url = "https://hub.example.internal"
 # ca_cert = "/etc/pilotd/certs/ca.pem"
 # server_name = "hub.example.internal"
 token_file = "/etc/pilotd/agent.token"

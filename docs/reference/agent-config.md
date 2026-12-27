@@ -32,10 +32,10 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 | 字段 | 类型 | 默认值 | 校验约束与说明 |
 | :--- | :--- | :--- | :--- |
-| `transport` | string | 必填 | 仅允许 `"uds"` 或 `"tls"` |
+| `transport` | string | 必填 | 本机 `"uds"`、明文直连 `"http"` 或 HTTPS 代理 `"tls"` |
 | `uds_path` | path \| none | 无 | `transport = "uds"` 时必填 |
-| `url` | string \| none | 无 | `transport = "tls"` 时必填，必须以 `"https://"` 开头且含主机名 |
-| `ca_cert` | path \| none | 无 | 可选信任根证书路径；非 `--syntax-only` 时须存在 |
+| `url` | string \| none | 无 | 远程必填。`http` 对应 `http://主机[:端口]`，`tls` 对应 `https://主机[:端口]`，不支持路径前缀 |
+| `ca_cert` | path \| none | 无 | HTTPS 代理可指定信任根，默认使用系统根证书。HTTP 直连时移除此项和 `server_name`。非 `--syntax-only` 时须存在 |
 | `server_name` | string \| none | 无 | 可选 TLS 证书校验域名 |
 | `token_file` | path \| none | 无 | 节点 Token 文件路径；非 `--syntax-only` 时须存在 |
 | `http2_keepalive_secs` | u64 | `20` | HTTP/2 保活探测间隔（秒） |

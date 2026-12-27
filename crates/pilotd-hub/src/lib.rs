@@ -17,20 +17,15 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::service::TowerToHyperService;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::version::TLS13;
-use rustls::ServerConfig as TlsServerConfig;
 use serde::Serialize;
 use thiserror::Error;
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::watch;
-use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::service::Routes;
 use tracing::{info, warn};
@@ -52,8 +47,6 @@ pub enum HubError {
     Config(#[from] config::ConfigError),
     #[error(transparent)]
     Storage(#[from] StorageError),
-    #[error("TLS configuration failed (refusing plaintext fallback): {0}")]
-    Tls(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
@@ -87,38 +80,6 @@ struct StatusSnapshot<'a> {
     data_dir: &'a Path,
     listen: &'a str,
     uds_path: Option<&'a Path>,
-}
-
-pub fn load_tls_config(cert_path: &Path, key_path: &Path) -> Result<TlsServerConfig, HubError> {
-    let cert_bytes = fs::read(cert_path)
-        .map_err(|e| HubError::Tls(format!("cannot read cert {}: {e}", cert_path.display())))?;
-    let key_bytes = fs::read(key_path)
-        .map_err(|e| HubError::Tls(format!("cannot read key {}: {e}", key_path.display())))?;
-
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_bytes.as_slice())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| HubError::Tls(format!("invalid cert PEM: {e}")))?;
-    if certs.is_empty() {
-        return Err(HubError::Tls(format!(
-            "no certificates found in {}",
-            cert_path.display()
-        )));
-    }
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_bytes.as_slice())
-        .map_err(|e| HubError::Tls(format!("invalid private key PEM: {e}")))?
-        .ok_or_else(|| HubError::Tls(format!("no private key found in {}", key_path.display())))?;
-
-    // Keep `ring` as the crypto provider to avoid pulling `aws-lc-sys` into embedded router/VM builds.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut cfg = TlsServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&TLS13])
-        .map_err(|e| HubError::Tls(format!("TLS 1.3 setup failed: {e}")))?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| HubError::Tls(format!("certificate/key mismatch: {e}")))?;
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(cfg)
 }
 
 fn ensure_dir_0750(dir: &Path) -> Result<(), HubError> {
@@ -165,7 +126,6 @@ pub async fn start_server(
     let listen_addr = cfg.listen_addr()?;
     let uds_mode = cfg.uds_mode_octal()?;
     let retention = cfg.storage.history_retention()?;
-    let tls_cfg = load_tls_config(&cfg.server.tls_cert, &cfg.server.tls_key)?;
     ensure_dir_0750(&cfg.storage.data_dir)?;
 
     let db = HubDb::open(&cfg.effective_db_path(), &cfg.storage.sqlite_synchronous)?;
@@ -195,7 +155,6 @@ pub async fn start_server(
     };
     let ingest = IngestService::start(db.clone(), realtime.clone(), nodes.clone(), ingest_cfg);
 
-    let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
     let tcp = TcpListener::bind(listen_addr).await?;
     let bound_addr = tcp.local_addr()?;
 
@@ -254,6 +213,7 @@ pub async fn start_server(
         realtime: realtime.clone(),
         leases: leases.clone(),
         nodes: nodes.clone(),
+        public_https: cfg.auth.public_https,
         trusted_origins: cfg.auth.trusted_origins.clone(),
         ws_max_pending_bytes: cfg.ws.max_client_pending_bytes,
         ws_slow_timeout: Duration::from_millis(cfg.ws.slow_client_write_timeout_ms),
@@ -328,20 +288,14 @@ pub async fn start_server(
                         }
                     };
                     let _ = stream.set_nodelay(true);
-                    let acceptor = acceptor.clone();
                     let mux = ConnMuxService::new(http_router.clone(), grpc_router.clone(), peer);
                     tokio::spawn(async move {
-                        let tls_stream = match tokio::time::timeout(
-                            Duration::from_secs(10),
-                            acceptor.accept(stream),
-                        )
-                        .await
-                        {
-                            Ok(Ok(s)) => s,
-                            _ => return,
-                        };
-                        let io = TokioIo::new(tls_stream);
+                        let io = TokioIo::new(stream);
                         let mut builder = AutoBuilder::new(TokioExecutor::new());
+                        builder
+                            .http1()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(10));
                         builder
                             .http2()
                             .timer(TokioTimer::new())

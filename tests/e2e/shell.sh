@@ -23,9 +23,9 @@ mkdir -p "$root"/{etc,home/work,r,cache}
 touch "$root/etc/agent-vms.ssh-config"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 ./scripts/deploy-dev.sh --runtime-dir "$root" --prebuilt-bin-dir "$bin" --hub-listen "127.0.0.1:$port"
-url="https://127.0.0.1:$port"
+url="http://127.0.0.1:$port"
 api() {
-  curl -sS --max-time 12 --noproxy '*' --cacert "$root/etc/certs/ca.pem" \
+  curl -sS --max-time 12 --noproxy '*' \
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 login() {

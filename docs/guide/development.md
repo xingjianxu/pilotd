@@ -16,7 +16,7 @@
 
 ## 从源码启动开发环境 {#dev-start}
 
-使用 Arch 安装包时，请改看[首次配置与启动](./quick-start.md)。以下命令在仓库根目录执行，会更新共享开发环境。默认入口为 `https://127.0.0.1:18443`，使用开发证书和固定密码 `1`。
+使用 Arch 安装包时，请改看[首次配置与启动](./quick-start.md)。以下命令在仓库根目录执行，会更新共享开发环境。新建环境默认入口为 `http://127.0.0.1:18080`，已有环境以 `runtime/etc/hub.toml` 为准，使用固定密码 `1`。
 
 ```bash
 ./scripts/deploy-dev.sh
@@ -37,7 +37,7 @@
 | `./scripts/build-ebpf.sh` | 独立构建可选 CO-RE eBPF 字节码（需 `nightly`、`rust-src` 与 `bpf-linker`） |
 | `./scripts/check-web-types.sh` | 校验 `ts-rs` 生成的 `web/src/generated/` 与 Hub `api/` DTO 是否一致 |
 | `./scripts/check.sh` | 标准全仓检查：元数据锁、`rustfmt`、`clippy -D warnings`、`ts-rs`、Web/Docs 构建、单测、部署与 `PKGBUILD` 校验、工作树卫生检查 |
-| `./scripts/test-e2e.sh` | 运行 `tests/e2e/` 下的跨组件端到端测试 |
+| `./scripts/test-e2e.sh` | 运行 `tests/e2e/` 下的跨组件端到端测试。构建调试版本并安装 Caddy、Python 3、curl 后可设 `PILOTD_TEST_PROXY=1` 测试 HTTPS、WSS 和 gRPC 代理 |
 | `./scripts/build-pacman.sh` | 本地或容器化构建 Arch Linux `pacman` 拆分包至 `/data/pilotd/dev/packages/archlinux/` |
 | `./scripts/deploy-dev.sh` | 串行部署至 `/data/pilotd/dev/runtime/`（含互斥锁、防回退、原子替换与失败回滚） |
 | `./scripts/dev-ctl.sh` | 独立管理开发实例：`{start|stop|restart} [hub|agent|all]`、`status`、`version`、`health` |

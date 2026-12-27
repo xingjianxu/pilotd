@@ -391,6 +391,7 @@ async fn idempotency_coverage_formula_cardinality_cap_retention_and_rest() {
         realtime,
         leases: leases.clone(),
         nodes,
+        public_https: false,
         trusted_origins: vec![],
         ws_max_pending_bytes: 1024 * 1024,
         ws_slow_timeout: Duration::from_secs(5),

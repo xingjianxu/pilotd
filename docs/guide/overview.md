@@ -2,8 +2,8 @@
 
 `pilotd` 是一套面向 **Arch Linux 软路由与多节点 Linux 主机** 的轻量级分布式性能监控 Web 系统，由两个独立二进制组成：
 
-- **`pilotd-hub`**：中心汇总节点，提供单端口 TLS 1.3 复用服务（Agent gRPC、Web REST、WebSocket）、SQLite WAL 分层降采样存储，以及通过 `rust-embed` 内嵌的预压缩 Web 前端。
-- **`pilotd-agent`**：轻量级常驻采集节点（Tokio `current-thread` 运行时），主动向 Hub 发起 UDS 或 TLS 1.3 连接，不在本机监听任何网络端口。
+- **`pilotd-hub`**：中心汇总节点，提供单端口 HTTP 复用服务（Agent gRPC、Web REST、WebSocket）、SQLite WAL 分层降采样存储，以及通过 `rust-embed` 内嵌的预压缩 Web 前端。
+- **`pilotd-agent`**：轻量级常驻采集节点（Tokio `current-thread` 运行时），主动向 Hub 发起 UDS 或明文 HTTP/2 连接，也可通过 HTTPS 反向代理接入，不在本机监听任何网络端口。
 
 初次使用请先[安装组件](./installation.md)，再[启动 Hub 并接入 Agent](./quick-start.md)。完整权威设计见 [系统架构设计](/ARCHITECTURE)。
 

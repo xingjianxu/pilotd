@@ -6,6 +6,18 @@
 - **系统架构基线**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **安全模型与暴露边界**：[docs/SECURITY.md](docs/SECURITY.md)
 
+## 一行安装或更新（Arch Linux）
+
+在装有 `curl` 的 Arch Linux 主机上运行以下命令，默认从 [最新 GitHub Release](https://github.com/xingjianxu/pilotd/releases/latest) 下载并安装或更新 Hub 和 Agent。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/install.sh | bash -s --
+```
+
+只安装或更新一个组件时，在命令末尾加 `agent`（采集端）或 `hub`（中心端），例如将末尾改为 `bash -s -- agent`。省略参数或加 `all` 会同时处理两者。
+
+[安装脚本](scripts/install.sh) 校验 SHA-256 后调用 `pacman -U --noconfirm`（非 root 用户需 `sudo`）。首次安装后请按[快速开始](docs/guide/quick-start.md)配置并启动服务，更新后请重启对应服务。
+
 ## 核心特性
 
 - 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，默认清空 Linux Capabilities。

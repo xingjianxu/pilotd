@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::config::{read_hostname, AgentConfig};
+use crate::config::{read_hostname, AgentConfig, TransportBufferConfig};
 use crate::scheduler::{CollectedBatch, Delivery, FlowLeaseTarget, SchedulerHandle};
 use crate::source::conntrack::{dump_conntrack_flows, FlowScanBudget};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
@@ -176,6 +176,40 @@ fn jittered_backoff(base: Duration, min: Duration, max: Duration) -> Duration {
     let factor: f64 = rand::rng().random_range(0.8..=1.2);
     let ms = ((clamped.as_millis() as f64) * factor).round() as u64;
     Duration::from_millis(ms.max(min.as_millis() as u64).min(max.as_millis() as u64))
+}
+
+// Keep at most one unsent collection per module, scoped to this connection.
+// Let gRPC drain between chunks without blocking regular data, ACKs or leases.
+#[derive(Default)]
+struct LiveQueue(VecDeque<(String, std::vec::IntoIter<pilotd_proto::v1::MetricBatch>)>);
+
+impl LiveQueue {
+    fn push(&mut self, cfg: &TransportBufferConfig, batch: CollectedBatch) {
+        if self.0.iter().any(|(id, _)| *id == batch.module_id) {
+            return;
+        }
+        // Live collections are already sealed by the tick. Only the byte
+        // budget applies, and all parts of a peer window go first.
+        let mut live = BatchAggregator::new(&TransportBufferConfig {
+            max_samples_per_batch: usize::MAX,
+            ..cfg.clone()
+        });
+        let mut frames = live.push_peers(batch.peer_windows);
+        frames.extend(live.push_collected(batch.samples, vec![], tokio::time::Instant::now()));
+        frames.extend(live.flush_now());
+        if !frames.is_empty() {
+            self.0.push_back((batch.module_id, frames.into_iter()));
+        }
+    }
+
+    fn pop(&mut self) -> Option<pilotd_proto::v1::MetricBatch> {
+        let (_, frames) = self.0.front_mut()?;
+        let batch = frames.next();
+        if frames.len() == 0 {
+            self.0.pop_front();
+        }
+        batch
+    }
 }
 
 fn ingest_collected_batch(
@@ -511,6 +545,7 @@ async fn run_transport_loop(
         });
 
         let mut traffic = TrafficObservation::default();
+        let mut live_queue = LiveQueue::default();
         'connected: loop {
             let observe = scheduler
                 .as_ref()
@@ -725,27 +760,22 @@ async fn run_transport_loop(
                         }
                     }
                 }
+                permit = tel_tx.reserve(), if !live_queue.0.is_empty() => {
+                    let Ok(permit) = permit else { break 'connected; };
+                    if let Some(batch) = live_queue.pop() {
+                        permit.send(pilotd_proto::v1::TelemetryFrame {
+                            session_id: session_id.to_vec(),
+                            body: Some(pilotd_proto::v1::telemetry_frame::Body::Realtime(batch)),
+                        });
+                    }
+                }
                 maybe_batch = sample_rx.recv() => {
                     let Some(collected) = maybe_batch else {
                         break 'connected;
                     };
                     if collected.delivery == Delivery::RealtimeOnly {
                         if hello_ack.supports_realtime_metrics {
-                            let mut live = BatchAggregator::new(&cfg.transport);
-                            let mut frames = live.push_collected(
-                                collected.samples, vec![], tokio::time::Instant::now(),
-                            );
-                            frames.extend(live.push_peers(collected.peer_windows));
-                            frames.extend(live.flush_now());
-                            for batch in frames {
-                                let frame = pilotd_proto::v1::TelemetryFrame {
-                                    session_id: session_id.to_vec(),
-                                    body: Some(pilotd_proto::v1::telemetry_frame::Body::Realtime(batch)),
-                                };
-                                if tel_tx.try_send(frame).is_err() {
-                                    break;
-                                }
-                            }
+                            live_queue.push(&cfg.transport, collected);
                         }
                         continue;
                     }
@@ -1026,6 +1056,45 @@ fn update_status(
 #[cfg(test)]
 mod diagnostics_tests {
     use super::*;
+
+    #[test]
+    fn large_live_collection_keeps_peers_and_drains_past_channel_capacity() {
+        use pilotd_proto::v1::{LanPeerWindow, MetricSample};
+        let mut queue = LiveQueue::default();
+        let cfg = TransportBufferConfig {
+            max_batch_bytes: 1024,
+            ..Default::default()
+        };
+        let collection = || CollectedBatch {
+            delivery: Delivery::RealtimeOnly,
+            module_id: "lan_clients".into(),
+            collected_at_ms: 1000,
+            samples: vec![
+                MetricSample {
+                    metric_id: "x".repeat(64),
+                    ..Default::default()
+                };
+                4096
+            ],
+            peer_windows: vec![LanPeerWindow {
+                scope: "lan".into(),
+                ..Default::default()
+            }],
+            topologies: vec![],
+        };
+        queue.push(&cfg, collection());
+        queue.push(&cfg, collection());
+        assert_eq!(queue.pop().unwrap().peer_windows[0].scope, "lan");
+        let mut samples = 0;
+        let mut count = 0;
+        while let Some(batch) = queue.pop() {
+            assert!(batch.encoded_len() <= cfg.max_batch_bytes);
+            samples += batch.samples.len();
+            count += 1;
+        }
+        assert!(count > 64);
+        assert_eq!(samples, 4096);
+    }
 
     #[test]
     fn cumulative_ack_separates_normal_and_backfill_timings() {

@@ -51,6 +51,11 @@ fn contiguous(previous: i64, end: i64, duration: u64) -> bool {
 }
 
 fn interval_value(s: &MetricSample) -> bool {
+    // A probe describes one completed attempt, not a counter accumulated
+    // between ticks. Additional attempts serve only the live view.
+    if s.metric_id.starts_with("probe.") {
+        return false;
+    }
     matches!(
         s.kind(),
         MetricKind::Rate | MetricKind::CounterDelta | MetricKind::TrafficDelta | MetricKind::Ratio
@@ -193,8 +198,11 @@ impl RegularWindow {
             if totals.duration > 0
                 && (!contiguous(totals.end, window.collected_at_ms, window.duration_ms)
                     || totals.duration.saturating_add(window.duration_ms) > 3_600_000
-                    || (totals.end - 1).div_euclid(60_000)
-                        != (window.collected_at_ms - 1).div_euclid(60_000))
+                    || totals
+                        .end
+                        .saturating_sub(totals.duration as i64)
+                        .div_euclid(60_000)
+                        != window.collected_at_ms.saturating_sub(1).div_euclid(60_000))
             {
                 if self.completed_peers.len() >= 1024 {
                     dropped += 1;
@@ -253,6 +261,41 @@ mod tests {
             topologies: vec![],
             samples,
             peer_windows: vec![],
+        }
+    }
+
+    #[test]
+    fn only_regular_probes_count_and_cross_minute_peer_data_stays_separate() {
+        let mut window = RegularWindow::default();
+        for (time, duration, upload) in [(61000, 3000, 0), (62000, 1000, 400)] {
+            let mut batch = tick(
+                time,
+                vec![MetricSample {
+                    metric_id: "probe.sent".into(),
+                    kind: MetricKind::CounterDelta as i32,
+                    value: Some(Value::CounterDelta(1)),
+                    collected_at_ms: time,
+                    ..Default::default()
+                }],
+            );
+            batch.peer_windows.push(LanPeerWindow {
+                scope: "lan".into(),
+                collected_at_ms: time,
+                duration_ms: duration,
+                rows: vec![LanPeerDelta {
+                    upload,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            assert_eq!(window.add(&mut batch, time == 62000, 4000), 0);
+            if time == 62000 {
+                assert_eq!(batch.samples.len(), 1);
+                assert_eq!(batch.samples[0].collected_at_ms, 62000);
+                assert_eq!(batch.samples[0].value, Some(Value::CounterDelta(1)));
+                assert_eq!(batch.peer_windows.len(), 2);
+                assert_eq!(batch.peer_windows[1].rows[0].upload, 400);
+            }
         }
     }
 

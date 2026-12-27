@@ -1,0 +1,34 @@
+.journal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.journal-view .journal-entry-meta {
+  display: grid;
+  grid-template-columns: 4em minmax(10rem, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  justify-items: start;
+}
+
+.journal-entry-meta > .mt-tag {
+  justify-self: stretch;
+  text-align: center;
+}
+
+.journal-source {
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  .journal-view .journal-entry-meta {
+    grid-template-columns: 4em minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .journal-source {
+    grid-column: 2;
+  }
+}

@@ -50,6 +50,15 @@ async function run() {
       assert.equal(await probe("override"), "invalid");
       await click("Shell");
       await page.getByText(/节点没有安装 Zellij/).waitFor();
+      // A node can install Zellij without disconnecting its Agent. Rechecking
+      // must retry both the access check and the actual Shell connection.
+      const retryInfo = page.waitForResponse(res => res.url().endsWith("/dev-local/shell"));
+      const retrySocket = page.waitForEvent("websocket", ws => ws.url().endsWith("/dev-local/shell/ws"));
+      await click("重新检查");
+      assert.equal((await retryInfo).status(), 200);
+      await retrySocket;
+      await page.getByText(/节点没有安装 Zellij/).waitFor();
+      assert.deepEqual(errors, []);
       return;
     }
     assert.equal(fonts.length, 0);

@@ -101,6 +101,11 @@ start_agent() {
 # Authentication and CSRF are required even when the node is offline.
 test "$(http -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 401
 test "$(http -b "$root/cookies" -d "$list" -o /dev/null -w '%{http_code}' "$endpoint")" = 403
+# The default 30-second system interval exceeds the diagnostics wait loop.
+# A short interval gives the diagnostics query a timing sample on its own.
+if [[ "${PILOTD_TEST_PROCESS_DIAGNOSTICS:-}" == 1 ]]; then
+  printf '\n[collector]\ndefault_interval_ms = 1000\n' >>"$root/etc/agent.toml"
+fi
 cp "$root/etc/agent.toml" "$root/default-agent.toml"
 printf '\n[process]\nallow_list = false\n' >>"$root/etc/agent.toml"
 start_agent "$root/bin/pilotd-agent"

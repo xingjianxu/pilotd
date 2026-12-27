@@ -34,6 +34,15 @@ async function run() {
     assert.equal(auto.status(), 200);
     assert.ok(methods.length >= 3 && methods.every((m) => m === "GET"));
     const snapshot = await auto.json();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const lease = panel.getByRole("listitem").filter({ hasText: name });
+    await lease.getByText(ip, { exact: true }).waitFor();
+    await lease.getByText(/^(剩余 |永久租约$|已到期$)/).waitFor();
+    await lease.getByText(mac, { exact: true }).waitFor({ state: "hidden" });
+    await lease.getByText("详情", { exact: true }).click();
+    await lease.getByText(mac, { exact: true }).waitFor();
+    await lease.getByText(client, { exact: true }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 900 });
     // Legacy Agent error codes and successful empty snapshots share a neutral empty state.
     for (const [error, label] of [
       ["unconfigured", "暂无 DHCP 租约数据"],

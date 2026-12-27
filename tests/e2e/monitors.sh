@@ -35,6 +35,9 @@ api() {
     -b "$root/cookies" -H 'Content-Type: application/json' "$@"
 }
 csrf="$(api -c "$root/cookies" -d '{"password":"1"}' "$url/auth/login" | jq -er .csrf_token)"
+if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
+  node tests/e2e/empty-overview-browser.cjs "http://127.0.0.1:$port"
+fi
 api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$url/tokens" |
   jq -er .token >"$root/etc/agent.token"
 disk="$root/sys/block/vda"
@@ -98,6 +101,7 @@ wait_for_result monitors/hardware 'any(.series[]; .metric_id == "sys.hwmon.fan_r
 wait_for_result "${history}sys.hwmon.alarm" 'any(.series[].points[]; .max_val == 1 and .covered_duration_ms == 0)'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   node tests/e2e/monitors-browser.cjs "http://127.0.0.1:$port"
+  node tests/e2e/flows-browser.cjs "http://127.0.0.1:$port"
   # Exercise node switching with independent credentials and local state.
   second_id="second.router+with-a-long-node-id-for-layout-checks"
   api -H "X-CSRF-Token: $csrf" -d "$(jq -nc --arg id "$second_id" '{node_id:$id,label:"isolated"}')" "$url/tokens" |
@@ -108,5 +112,6 @@ if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   "$root/bin/pilotd-agent" --config "$root/etc/second.toml" >>"$root/logs/second.log" 2>&1 &
   second=$!
   node tests/e2e/layout-browser.cjs "http://127.0.0.1:$port" "$second_id"
+  node tests/e2e/admin-browser.cjs "http://127.0.0.1:$port" "$second_id"
 fi
 echo "System monitors E2E passed"

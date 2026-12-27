@@ -1,6 +1,7 @@
 import { DeviceAddress } from "../components/DeviceAddress";
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { CompactDetails, CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
 import { ApiError, fetchDhcpLeases } from "../api/client";
 import type { DhcpLeaseDto, DhcpResponseDto } from "../generated";
 import { formatDurationSecs } from "../stores/overviewStore";
@@ -48,7 +49,17 @@ function formatLeaseTime(seconds: number) {
   return Number.isNaN(time.getTime()) ? "—" : time.toLocaleString();
 }
 
+function leaseStatus(lease: DhcpLeaseDto, collectedAt: number) {
+  if (!lease.expires_at_secs) return <Tag>永久租约</Tag>;
+  const remain = lease.expires_at_secs - collectedAt;
+  if (remain <= 0) return <Tag tone="warning">已到期</Tag>;
+  return <span className="tabular" title="按 Agent 采集时间计算">剩余 {formatDurationSecs(remain)}</span>;
+}
+
+const leaseKey = ({ ip, mac, client_id }: DhcpLeaseDto) => `${ip}/${mac}/${client_id}`;
+
 export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
+  const compact = useCompactLayout();
   const [snapshot, setSnapshot] = useState<DhcpResponseDto | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const [tablePage, setTablePage] = useState(1);
@@ -137,23 +148,18 @@ export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
       title: "剩余租期",
       key: "remaining",
       width: 120,
-      render: (_value, lease) => (
-        <span className="tabular" title="按 Agent 采集时间计算">
-          {lease.expires_at_secs === 0 ? "无限" : formatDurationSecs(
-            Math.max(0, lease.expires_at_secs - (snapshot?.collected_at_secs ?? 0)),
-          )}
-        </span>
-      ),
+      render: (_value, lease) => leaseStatus(lease, snapshot?.collected_at_secs ?? 0),
     },
   ];
 
   return (
     <section className="dhcp-stack" aria-label="节点 DHCP 租约">
-      <div className="topbar">
+      <div className="topbar ops-lookup">
         <div className="topbar-group">
           <Input
+            className="ops-search"
             aria-label="搜索 DHCP 租约"
-            placeholder="搜索 IP、MAC、主机名或客户端 ID"
+            placeholder="搜索设备名、IP 或 MAC"
             value={searchValue}
             onChange={(event) => {
               setSearchValue(event.target.value);
@@ -187,8 +193,21 @@ export function DhcpLeases({ nodeId, online, pageHidden }: Props) {
         <Alert tone="warning" title={`跳过了 ${snapshot.malformed_lines} 行无法解析的租约数据。`} />
       )}
       {online && !error && (
-        <DataTable<DhcpLeaseDto>
-          rowKey={(lease) => `${lease.ip}/${lease.mac}/${lease.client_id}`}
+        compact ? (
+          <CompactList rows={visible} rowKey={leaseKey} page={tablePage} onPageChange={setTablePage}
+            pageSize={PAGE_SIZE} emptyText={emptyText}
+            render={(lease) => (
+              <CompactRow label={lease.hostname || lease.ip} badge={leaseStatus(lease, snapshot?.collected_at_secs ?? 0)}
+                details={<CompactDetails fields={[
+                  ["MAC 地址", <code>{lease.mac}</code>],
+                  ["客户端 ID", <code>{lease.client_id || "—"}</code>],
+                  ["到期时间", lease.expires_at_secs ? formatLeaseTime(lease.expires_at_secs) : "永久"],
+                ]} />}>
+                {lease.hostname && <code className="muted">{lease.ip}</code>}
+              </CompactRow>
+            )} />
+        ) : <DataTable<DhcpLeaseDto>
+          rowKey={leaseKey}
           size="small"
           columns={columns}
           dataSource={visible}

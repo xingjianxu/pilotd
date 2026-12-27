@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, DataTable, Input, Progress, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { CompactDetails, CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
 import { ApiError, fetchDiskSnapshot } from "../api/client";
 import type { DiskDeviceDto, DiskFilesystemDto, DiskResponseDto, DiskSubvolumeDto } from "../generated";
 import { formatBytes } from "../stores/overviewStore";
@@ -135,6 +136,36 @@ function devicePaths(names: string[]) {
   return paths(names.map((name) => `/dev/${name}`));
 }
 
+function mountStatus(state: DeviceRow["mountState"]) {
+  return (
+    <Tag tone={state === "mounted" ? "success" : state === "unknown" ? "warning" : undefined}>
+      {MOUNT_LABELS[state]}
+    </Tag>
+  );
+}
+
+function usageBar(filesystem: DiskFilesystemDto) {
+  const percent = usagePercent(filesystem);
+  if (percent === null) return <span className="muted">使用率不可用</span>;
+  const level = percent >= 90 ? "danger" : percent >= 80 ? "warning" : "normal";
+  return (
+    <Progress data-level={level}
+      color={level === "danger" ? "var(--mt-accent-red)" : level === "warning" ? "var(--mt-accent-orange)" : undefined}
+      label="文件系统使用率"
+      aria-valuetext={`${percent}%${level === "danger" ? "，空间紧张" : level === "warning" ? "，空间告警" : ""}`}
+      value={percent} showInfo />
+  );
+}
+
+function quotaStatus(status: string) {
+  return (
+    <Tag tone={status === "inconsistent" || status === "permission_denied" ? "warning" : undefined}
+      title={status === "simple" ? "简单配额按最初分配空间的子卷记账" : undefined}>
+      {QUOTA_LABELS.get(status) ?? "配额统计不可用"}
+    </Tag>
+  );
+}
+
 const DEVICE_COLUMNS: DataTableColumn<DeviceRow>[] = [
   {
     title: "设备",
@@ -160,11 +191,7 @@ const DEVICE_COLUMNS: DataTableColumn<DeviceRow>[] = [
     title: "挂载状态",
     dataIndex: "mountState",
     width: 140,
-    render: (state: DeviceRow["mountState"]) => (
-      <Tag tone={state === "mounted" ? "success" : state === "unknown" ? "warning" : undefined}>
-        {MOUNT_LABELS[state]}
-      </Tag>
-    ),
+    render: mountStatus,
   },
 ];
 
@@ -198,21 +225,7 @@ const FILESYSTEM_COLUMNS: DataTableColumn<DiskFilesystemDto>[] = [
     key: "usage",
     width: 165,
     sorter: (a, b) => (usagePercent(a) ?? -1) - (usagePercent(b) ?? -1),
-    render: (_value, filesystem) => {
-      const percent = usagePercent(filesystem);
-      if (percent === null) return <span title="使用率不可用">—</span>;
-      const level = percent >= 90 ? "danger" : percent >= 80 ? "warning" : "normal";
-      return (
-        <Progress
-          data-level={level}
-          color={level === "danger" ? "var(--mt-accent-red)" : level === "warning" ? "var(--mt-accent-orange)" : undefined}
-          label="文件系统使用率"
-          aria-valuetext={`${percent}%${level === "danger" ? "，空间紧张" : level === "warning" ? "，空间告警" : ""}`}
-          value={percent}
-          showInfo
-        />
-      );
-    },
+    render: (_value, filesystem) => usageBar(filesystem),
   },
 ];
 
@@ -260,18 +273,12 @@ const SUBVOLUME_COLUMNS: DataTableColumn<SubvolumeRow>[] = [
     title: "配额状态",
     dataIndex: "quota_status",
     width: 155,
-    render: (status: string) => (
-      <Tag
-        tone={status === "inconsistent" || status === "permission_denied" ? "warning" : undefined}
-        title={status === "simple" ? "简单配额按最初分配空间的子卷记账" : undefined}
-      >
-        {QUOTA_LABELS.get(status) ?? "配额统计不可用"}
-      </Tag>
-    ),
+    render: quotaStatus,
   },
 ];
 
 export function DiskUsage({ nodeId, online, pageHidden }: Props) {
+  const compact = useCompactLayout();
   const [snapshot, setSnapshot] = useState<DiskResponseDto | null>(null);
   const [search, setSearch] = useState("");
   const [pages, setPages] = useState(FIRST_PAGES);
@@ -351,13 +358,21 @@ export function DiskUsage({ nodeId, online, pageHidden }: Props) {
     size: "sm" as const,
   });
 
-  const emptyText = (label: string) => ({ emptyText: query ? "没有匹配的结果" : label });
+  const emptyText = (label: string) => query ? "没有匹配的结果" : label;
+  const emptyDevices = emptyText("没有可显示的本地设备");
+  const emptyFilesystems = emptyText("没有可显示的本地文件系统");
+  const busiestFilesystems = useMemo(
+    () => [...filesystems].sort((a, b) => (usagePercent(b) ?? -1) - (usagePercent(a) ?? -1)),
+    [filesystems],
+  );
+  const emptySubvolumes = emptyText("没有可显示的已挂载 Btrfs 子卷");
+  const subvolumeKey = (row: SubvolumeRow) => `${row.filesystem_id}/${row.subvol_id}`;
 
   return (
     <section className="disk-stack" aria-label="节点磁盘">
-      <div className="topbar">
+      <div className="topbar ops-lookup">
         <Input
-          className="disk-search"
+          className="disk-search ops-search"
           aria-label="搜索磁盘"
           placeholder="搜索设备、文件系统、挂载点或子卷"
           value={search}
@@ -387,47 +402,87 @@ export function DiskUsage({ nodeId, online, pageHidden }: Props) {
         <>
           {snapshot.partial && <Alert tone="warning" title="部分磁盘信息无法获取，结果可能不完整。" />}
           {snapshot.truncated && <Alert tone="warning" title="磁盘快照达到查询上限，表格仅显示已返回的数据。" />}
-          <section className="disk-table-section" aria-labelledby="disk-devices-title">
-            <h3 id="disk-devices-title" className="section-title">硬盘与分区</h3>
-            <DataTable<DeviceRow>
-              rowKey="name"
-              size="small"
-              className="tabular"
-              columns={DEVICE_COLUMNS}
-              dataSource={devices}
-              pagination={pagination("devices", devices.length)}
-              locale={emptyText("没有可显示的本地设备")}
-              scroll={{ x: 840 }}
-            />
-          </section>
           <section className="disk-table-section" aria-labelledby="disk-filesystems-title">
             <h3 id="disk-filesystems-title" className="section-title">文件系统</h3>
-            <DataTable<DiskFilesystemDto>
+            {compact ? (
+              <CompactList rows={busiestFilesystems} rowKey={(row) => row.id} page={pages.filesystems}
+                onPageChange={(page) => setPages((current) => ({ ...current, filesystems: page }))}
+                pageSize={PAGE_SIZE} emptyText={emptyFilesystems}
+                render={(row) => (
+                  <CompactRow label={paths(row.mount_points)} badge={<Tag>{row.fs_type}</Tag>}
+                    details={<CompactDetails fields={[
+                      ["设备", devicePaths(row.devices)], ["已用", capacity(row.used_bytes)],
+                    ]} />}>
+                    {usageBar(row)}
+                    <span className="muted tabular">可用 {capacity(row.available_bytes)} · 总容量 {capacity(row.total_bytes)}</span>
+                  </CompactRow>
+                )} />
+            ) : <DataTable<DiskFilesystemDto>
               rowKey="id"
               size="small"
               className="tabular"
               columns={FILESYSTEM_COLUMNS}
               dataSource={filesystems}
               pagination={pagination("filesystems", filesystems.length)}
-              locale={emptyText("没有可显示的本地文件系统")}
+              locale={{ emptyText: emptyFilesystems }}
               scroll={{ x: 925 }}
-            />
+            />}
+          </section>
+          <section className="disk-table-section" aria-labelledby="disk-devices-title">
+            <h3 id="disk-devices-title" className="section-title">硬盘与分区</h3>
+            {compact ? (
+              <CompactList rows={devices} rowKey={(row) => row.name} page={pages.devices}
+                onPageChange={(page) => setPages((current) => ({ ...current, devices: page }))}
+                pageSize={PAGE_SIZE} emptyText={emptyDevices}
+                render={(row) => (
+                  <CompactRow label={<code>/dev/{row.name}</code>} badge={mountStatus(row.mountState)}
+                    details={<CompactDetails fields={[
+                      ["类型", DEVICE_KINDS.get(row.kind) ?? row.kind], ["型号", row.model], ["上级设备", devicePaths(row.parents)],
+                    ]} />}>
+                    <span className="muted tabular">容量 {capacity(row.size_bytes)}</span>
+                  </CompactRow>
+                )} />
+            ) : <DataTable<DeviceRow>
+              rowKey="name"
+              size="small"
+              className="tabular"
+              columns={DEVICE_COLUMNS}
+              dataSource={devices}
+              pagination={pagination("devices", devices.length)}
+              locale={{ emptyText: emptyDevices }}
+              scroll={{ x: 840 }}
+            />}
           </section>
           <section className="disk-table-section" aria-labelledby="disk-subvolumes-title">
             <div className="disk-section-heading">
               <h3 id="disk-subvolumes-title" className="section-title">Btrfs 子卷</h3>
               {snapshot.subvolumes.length > 0 && <span className="muted">同一文件系统的子卷共享容量</span>}
             </div>
-            <DataTable<SubvolumeRow>
-              rowKey={(row) => `${row.filesystem_id}/${row.subvol_id}`}
+            {compact ? (
+              <CompactList rows={subvolumes} rowKey={subvolumeKey} page={pages.subvolumes}
+                onPageChange={(page) => setPages((current) => ({ ...current, subvolumes: page }))}
+                pageSize={PAGE_SIZE} emptyText={emptySubvolumes}
+                render={(row) => (
+                  <CompactRow label={<code>{row.path}</code>}
+                    details={<CompactDetails fields={[
+                      ["子卷 ID", row.subvol_id], ["配额状态", quotaStatus(row.quota_status)],
+                      ["所属文件系统", row.devices.length ? devicePaths(row.devices) : row.filesystem_id],
+                      ["引用空间", capacity(row.referenced_bytes)], ["独占空间", capacity(row.exclusive_bytes)],
+                    ]} />}>
+                    <span className="muted">挂载点</span>
+                    {paths(row.mount_points)}
+                  </CompactRow>
+                )} />
+            ) : <DataTable<SubvolumeRow>
+              rowKey={subvolumeKey}
               size="small"
               className="tabular"
               columns={SUBVOLUME_COLUMNS}
               dataSource={subvolumes}
               pagination={pagination("subvolumes", subvolumes.length)}
-              locale={emptyText("没有可显示的已挂载 Btrfs 子卷")}
+              locale={{ emptyText: emptySubvolumes }}
               scroll={{ x: 1060 }}
-            />
+            />}
           </section>
         </>
       )}

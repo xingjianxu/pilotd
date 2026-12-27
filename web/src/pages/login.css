@@ -1,0 +1,53 @@
+.pilotd-login {
+  min-block-size: 100dvh;
+  background: radial-gradient(ellipse at 44% 32%,
+    color-mix(in srgb, var(--mt-accent-teal) 9%, var(--mt-bg)) 0%,
+    var(--mt-bg) 62%);
+}
+
+.pilotd-login .login-card {
+  --mt-card-body-padding: clamp(18px, 5vw, 28px);
+  max-inline-size: 420px;
+  box-shadow: 0 16px 44px color-mix(in srgb, var(--mt-fg-text) 7%, transparent);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.login-brand img { flex: 0 0 auto; }
+
+.login-brand h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.login-brand p {
+  margin: 4px 0 0;
+  color: var(--mt-fg-secondary);
+}
+
+.login-form,
+.login-field {
+  display: grid;
+  gap: 6px;
+}
+
+.login-form { gap: 14px; }
+
+.login-field label {
+  font-weight: 550;
+}
+
+.login-form button[type="submit"] {
+  min-block-size: 40px;
+}
+
+.login-form .error-text {
+  color: var(--mt-status-error-text, #dc2626);
+}

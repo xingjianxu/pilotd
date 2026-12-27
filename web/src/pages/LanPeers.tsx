@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Input, Tag } from "@bixlab/mtone";
 import { requestJson } from "../api/client";
 import type { LanPeerRowDto as Row, LanPeersDto } from "../generated";
 import { formatBytes, formatSpeed as rate } from "../bytes";
 import { DeviceAddress } from "../components/DeviceAddress";
-import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
+import { ChartPanel } from "../components/charts/ChartPanel";
 import type uPlot from "uplot";
 
-type Props = { nodeId: string; days: number; hidden: boolean; theme: string; tcReason?: string };
+type Props = { nodeId: string; days: number; hidden: boolean; theme: "light" | "dark"; tcReason?: string };
 
 const keyOf = (r: Row) => JSON.stringify([r.scope, r.ip, r.mac, r.peer]);
 
@@ -36,29 +36,18 @@ function usePeers(url: string | null, { days, hidden }: Props) {
   return result?.url === url ? result : undefined;
 }
 
-function Trend({ data, theme, peer }: { data: LanPeersDto; theme: string; peer: string }) {
-  const chart = useRef<ChartHandle>(null);
-  const [cursor, setCursor] = useState("");
+function Trend({ data, theme, peer, history }: {
+  data: LanPeersDto; theme: Props["theme"]; peer: string; history: boolean;
+}) {
   const { points } = data;
   const aligned = useMemo<uPlot.AlignedData>(() => [
     points.map(p => p.ts / 1000), points.map(p => p.up_bps),
     points.map(p => p.down_bps),
   ], [points]);
-  useEffect(() => { chart.current?.setData(aligned); }, [aligned]);
   if (!points.length) return <span className="muted">所选区间暂无采样</span>;
-  return <div>
-    <div className="module-badges tabular">
-      <span style={{ color: "var(--mt-accent-blue)" }}>↑ 发送</span>
-      <span style={{ color: "var(--mt-accent-teal)" }}>↓ 接收</span>
-      <span className="muted">{cursor || "移动指针查看收发速率"}</span>
-    </div>
-    <DeviceAddress ip={peer} reverse />
-    <UPlotBridge ref={chart} title="" themeKey={theme} syncKey="lan-peer"
-      height={220} labels={["发送", "接收"]} unit="B/s" initialData={aligned}
-      onCursorReadout={(ts, up, down) => setCursor(ts == null ? "" :
-        new Date(ts * 1000).toLocaleString() + "   ↑ " + rate(up)
-        + "   ↓ " + rate(down))} />
-  </div>;
+  return <ChartPanel title="对端通信速率" context={peer} theme={theme} syncKey="lan-peer"
+    height={220} labels={["↑ 设备发送", "↓ 设备接收"]} unit="B/s" data={aligned}
+    timeMode={history ? "range" : "latest"} />;
 }
 
 export function LanPeers(props: Props) {
@@ -131,7 +120,7 @@ export function LanPeers(props: Props) {
       title="未确定内网观测接口。请检查网络是否就绪。软路由可在 agent.toml 的 [ebpf] 中指定 tc_lan_ifaces 和 tc_wan_ifaces，然后重启 Agent。" />}
     {result?.error && <Alert tone="error" title={result.error} />}
     {trend?.error && <Alert tone="error" title={trend.error} />}
-    {peer && trend?.data && <Trend key={peer} data={trend.data} peer={peer} theme={theme} />}
+    {peer && trend?.data && <Trend history={days > 0} key={peer} data={trend.data} peer={peer} theme={theme} />}
     {!result && <span className="muted">正在读取通信数据…</span>}
     {data && !data.total && !missingInterfaces && <span className="muted">{search ? "没有匹配的对端" :
       data.last_ms ? "所选区间没有观测到通信" : "暂无通信数据，请检查 Agent 版本、LAN 观测点和采集授权。"}</span>}

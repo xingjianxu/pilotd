@@ -1,110 +1,137 @@
 <template>
-  <figure class="pilotd-diagram-frame">
-    <svg
-      viewBox="0 0 920 340"
-      xmlns="http://www.w3.org/2000/svg"
-      role="img"
-      aria-label="pilotd 总体架构与数据流拓扑图"
-    >
-      <defs>
-        <marker
-          id="pilotd-arrow"
-          viewBox="0 0 10 10"
-          refX="8.5"
-          refY="5"
-          markerWidth="7"
-          markerHeight="7"
-          orient="auto-start-reverse"
-        >
-          <path d="M0 1.5L9 5L0 8.5Z" fill="var(--vp-c-brand-1)" />
-        </marker>
-        <marker
-          id="pilotd-arrow-muted"
-          viewBox="0 0 10 10"
-          refX="8.5"
-          refY="5"
-          markerWidth="7"
-          markerHeight="7"
-          orient="auto-start-reverse"
-        >
-          <path d="M0 1.5L9 5L0 8.5Z" fill="var(--vp-c-text-2)" />
-        </marker>
-      </defs>
-
-      <!-- Left column: Agents -->
-      <rect x="20" y="34" width="215" height="118" rx="10" fill="var(--vp-c-bg)" stroke="var(--vp-c-divider)" stroke-width="1.5" />
-      <rect x="20" y="34" width="215" height="28" rx="10" fill="var(--vp-c-brand-soft)" />
-      <rect x="20" y="50" width="215" height="12" fill="var(--vp-c-brand-soft)" />
-      <text x="34" y="53" font-size="12" font-weight="600" fill="var(--vp-c-brand-1)">本机 pilotd-agent</text>
-      <text x="34" y="80" font-size="11.5" fill="var(--vp-c-text-1)">basic / router / router-ebpf</text>
-      <text x="34" y="100" font-size="10.5" fill="var(--vp-c-text-2)">sys · net_if · conntrack · probe</text>
-      <text x="34" y="118" font-size="10.5" fill="var(--vp-c-text-2)">UDS /run/pilotd/hub.sock (0660)</text>
-      <text x="34" y="136" font-size="10.5" fill="var(--vp-c-text-2)">零监听端口 · Bearer Token</text>
-
-      <rect x="20" y="188" width="215" height="118" rx="10" fill="var(--vp-c-bg)" stroke="var(--vp-c-divider)" stroke-width="1.5" />
-      <rect x="20" y="188" width="215" height="28" rx="10" fill="var(--vp-c-brand-soft)" />
-      <rect x="20" y="204" width="215" height="12" fill="var(--vp-c-brand-soft)" />
-      <text x="34" y="207" font-size="12" font-weight="600" fill="var(--vp-c-brand-1)">远端 / 软路由 pilotd-agent</text>
-      <text x="34" y="234" font-size="11.5" fill="var(--vp-c-text-1)">主动外连 · 本地最小权限策略</text>
-      <text x="34" y="254" font-size="10.5" fill="var(--vp-c-text-2)">可选 Aya eBPF TC / cgroup_skb</text>
-      <text x="34" y="272" font-size="10.5" fill="var(--vp-c-text-2)">域名归属（单独授权）</text>
-      <text x="34" y="290" font-size="10.5" fill="var(--vp-c-text-2)">HTTP/2 + 有界断网缓冲补传</text>
-
-      <!-- Arrows: Agents -> Hub -->
-      <path d="M235 93 H338" stroke="var(--vp-c-brand-1)" stroke-width="1.8" marker-end="url(#pilotd-arrow)" />
-      <text x="286" y="84" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">UDS gRPC</text>
-
-      <path d="M235 247 H338" stroke="var(--vp-c-brand-1)" stroke-width="1.8" marker-end="url(#pilotd-arrow)" />
-      <text x="286" y="228" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">gRPC / h2c</text>
-      <text x="286" y="264" text-anchor="middle" font-size="9.5" fill="var(--vp-c-text-2)">Control · Telemetry · Flow</text>
-
-      <!-- Center: Hub -->
-      <rect x="342" y="34" width="268" height="272" rx="12" fill="var(--vp-c-bg)" stroke="var(--vp-c-brand-1)" stroke-width="2" />
-      <rect x="342" y="34" width="268" height="34" rx="12" fill="var(--vp-c-brand-soft)" />
-      <rect x="342" y="54" width="268" height="14" fill="var(--vp-c-brand-soft)" />
-      <text x="476" y="56" text-anchor="middle" font-size="13" font-weight="600" fill="var(--vp-c-brand-1)">pilotd-hub（单端口复用 0.0.0.0:8080）</text>
-
-      <rect x="360" y="84" width="232" height="58" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
-      <text x="374" y="106" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Tonic gRPC · pilotd.v1</text>
-      <text x="374" y="125" font-size="10" fill="var(--vp-c-text-2)">控制 · 指标 · 连接快照 · 逐核 CPU 明细</text>
-
-      <rect x="360" y="156" width="232" height="58" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
-      <text x="374" y="178" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Ingest · 幂等确认与租约调度</text>
-      <text x="374" y="197" font-size="10" fill="var(--vp-c-text-2)">累计 MetricAck · SequenceGap · BoostLease</text>
-
-      <rect x="360" y="228" width="232" height="60" rx="8" fill="var(--vp-c-bg-soft)" stroke="var(--vp-c-divider)" stroke-width="1" />
-      <text x="374" y="250" font-size="11.5" font-weight="600" fill="var(--vp-c-text-1)">Axum REST + WS + rust-embed</text>
-      <text x="374" y="269" font-size="10" fill="var(--vp-c-text-2)">会话 Cookie / CSRF / Origin · 预压缩前端资源</text>
-
-      <!-- Arrows: Hub -> Storage & Browser -->
-      <path d="M610 112 H686" stroke="var(--vp-c-text-2)" stroke-width="1.6" marker-end="url(#pilotd-arrow-muted)" />
-      <text x="648" y="103" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">批量事务</text>
-
-      <path d="M610 258 H686" stroke="var(--vp-c-brand-1)" stroke-width="1.8" marker-end="url(#pilotd-arrow)" />
-      <text x="648" y="249" text-anchor="middle" font-size="10" fill="var(--vp-c-text-2)">REST + WS</text>
-
-      <!-- Right top: SQLite -->
-      <rect x="690" y="34" width="210" height="128" rx="10" fill="var(--vp-c-bg)" stroke="var(--vp-c-divider)" stroke-width="1.5" />
-      <rect x="690" y="34" width="210" height="28" rx="10" fill="var(--vp-c-bg-soft)" />
-      <rect x="690" y="50" width="210" height="12" fill="var(--vp-c-bg-soft)" />
-      <text x="704" y="53" font-size="12" font-weight="600" fill="var(--vp-c-text-1)">SQLite WAL 分层存储</text>
-      <text x="704" y="81" font-size="10.5" fill="var(--vp-c-text-2)">metrics_10s · 保留 24 小时</text>
-      <text x="704" y="100" font-size="10.5" fill="var(--vp-c-text-2)">metrics_5m · 保留 30 天</text>
-      <text x="704" y="119" font-size="10.5" fill="var(--vp-c-text-2)">metrics_1h · 保留 1 年</text>
-      <text x="704" y="138" font-size="10.5" fill="var(--vp-c-text-2)">终端 / 域名小时表 · 30 天</text>
-
-      <!-- Right bottom: Web UI -->
-      <rect x="690" y="188" width="210" height="118" rx="10" fill="var(--vp-c-bg)" stroke="var(--vp-c-divider)" stroke-width="1.5" />
-      <rect x="690" y="188" width="210" height="28" rx="10" fill="var(--vp-c-bg-soft)" />
-      <rect x="690" y="204" width="210" height="12" fill="var(--vp-c-bg-soft)" />
-      <text x="704" y="207" font-size="12" font-weight="600" fill="var(--vp-c-text-1)">Web 监控台（浏览器）</text>
-      <text x="704" y="234" font-size="10.5" fill="var(--vp-c-text-2)">React + @bixlab/mtone + uPlot</text>
-      <text x="704" y="254" font-size="10.5" fill="var(--vp-c-text-2)">总览 · 详情 · 连接流 · 终端 · 域名</text>
-      <text x="704" y="272" font-size="10.5" fill="var(--vp-c-text-2)">连接明细仅驻留内存，永不落盘</text>
-      <text x="704" y="290" font-size="10.5" fill="var(--vp-c-text-2)">按可见页面驱动 BoostLease 提频</text>
-    </svg>
-    <figcaption class="pilotd-diagram-caption">
-      Agent 全部主动外连（本机 UDS / 远端 h2c 或 HTTPS 代理），Hub 单端口按请求路径 与媒体类型分流 gRPC、REST、WebSocket 与内嵌前端。
+  <figure class="pilotd-diagram">
+    <div class="pilotd-diagram-grid">
+      <div class="pilotd-diagram-side">
+        <section class="pilotd-diagram-card">
+          <h3>本机 Agent</h3>
+          <p>通过 Unix Socket 连接 Hub，并校验节点 Token。</p>
+          <code>/run/pilotd/hub.sock</code>
+        </section>
+        <section class="pilotd-diagram-card">
+          <h3>远端 / 软路由 Agent</h3>
+          <p>使用 HTTP/2 gRPC 主动连接，按本机授权采集，断网时有界缓冲。</p>
+          <span class="pilotd-diagram-technology">h2c 或 HTTPS 代理</span>
+        </section>
+      </div>
+      <div class="pilotd-diagram-arrow" aria-hidden="true" />
+      <section class="pilotd-diagram-card pilotd-diagram-hub">
+        <h3>pilotd-hub</h3>
+        <p>在一个端口上提供 gRPC、REST、WebSocket 和内嵌控制台。</p>
+        <ul>
+          <li>注册节点，分发配置和实时订阅</li>
+          <li>批量写入常规采样并按时间桶聚合</li>
+          <li>将实时指标与连接快照送往浏览器</li>
+        </ul>
+        <code>0.0.0.0:8080</code>
+      </section>
+      <div class="pilotd-diagram-arrow" aria-hidden="true" />
+      <div class="pilotd-diagram-side">
+        <section class="pilotd-diagram-card">
+          <h3>SQLite WAL</h3>
+          <p>批量保存常规监控数据。指标按三层精度保留 24 小时、30 天和 1 年。</p>
+        </section>
+        <section class="pilotd-diagram-card">
+          <h3>浏览器 · Web 监控台</h3>
+          <p>通过 REST 查询历史，通过 WebSocket 查看实时数据。</p>
+        </section>
+      </div>
+    </div>
+    <figcaption>
+      被监控节点无需开放入站端口。连接明细只保留在内存中，最后一个订阅结束后释放。
     </figcaption>
   </figure>
 </template>
+
+<style scoped>
+.pilotd-diagram {
+  margin: 20px 0 0;
+  padding: clamp(12px, 2.4vw, 28px);
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 16px;
+}
+.pilotd-diagram-grid,
+.pilotd-diagram-side {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.pilotd-diagram-side {
+  align-content: start;
+}
+.pilotd-diagram-card {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+}
+.pilotd-diagram-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.pilotd-diagram-card p,
+.pilotd-diagram-card li,
+figcaption {
+  color: var(--vp-c-text-2);
+  font-size: 0.875rem;
+}
+.pilotd-diagram-card p,
+.pilotd-diagram-card ul {
+  margin: 0;
+}
+.pilotd-diagram-card ul {
+  padding-inline-start: 1.15em;
+  list-style: disc;
+}
+.pilotd-diagram-card li + li {
+  margin-top: 4px;
+}
+.pilotd-diagram-card code,
+.pilotd-diagram-technology {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  background: var(--vp-c-bg-soft);
+  border-radius: 4px;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.pilotd-diagram-hub {
+  border-color: var(--vp-c-brand-1);
+  align-content: center;
+}
+.pilotd-diagram-hub h3 {
+  color: var(--vp-c-brand-1);
+}
+.pilotd-diagram-arrow {
+  width: 8px;
+  height: 8px;
+  margin: 2px auto;
+  border: solid var(--vp-c-brand-1);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+figcaption {
+  margin-top: 14px;
+}
+@media (min-width: 680px) and (max-width: 959px) {
+  .pilotd-diagram-side {
+    grid-template: auto / 1fr 1fr;
+  }
+}
+@media (min-width: 960px) {
+  .pilotd-diagram-grid {
+    grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1.15fr) 16px minmax(0, 1fr);
+  }
+  .pilotd-diagram-arrow {
+    align-self: center;
+    transform: rotate(-45deg);
+  }
+}
+</style>

@@ -26,6 +26,8 @@ async function run() {
     await page.getByRole("button", { name: "内存", exact: true }).waitFor();
     assert.equal(ranges.length, 0);
     assert.equal(liveRequests, 0);
+    await click("历史查询");
+    await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "history");
     await click("内存");
     const panel = page.getByRole("region", { name: "节点内存" });
     const charts = panel.locator(".u-over");
@@ -52,13 +54,26 @@ async function run() {
     await charts.nth(3).waitFor();
     assert.deepEqual(ranges.at(-1), ranges[0]);
 
-    // The memory panel is independent of the main chart mode.
-    await click("历史查询");
-    await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "history");
-    await click("实时内存");
+    // Memory owns its switch even when opened from a historical node overview.
+    assert.equal(await page.getByRole("button", { name: "历史查询", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "实时监控", exact: true }).count(), 0);
+    const historyMode = panel.getByRole("button", { name: "历史四图", exact: true });
+    const liveMode = panel.getByRole("button", { name: "实时内存", exact: true });
+    assert.equal(await historyMode.getAttribute("aria-pressed"), "true");
+    assert.equal(await liveMode.getAttribute("aria-pressed"), "false");
     await page.waitForFunction(() => {
-      const requests = window.__PILOTD_APP__.getSubscription()?.requests;
-      return requests?.length === 1 && requests[0].module_id === "sys" && !requests[0].include_details;
+      const sub = window.__PILOTD_APP__.getSubscription();
+      return sub?.view === "history" && sub.requests.length === 0;
+    });
+    assert.equal(liveRequests, 0);
+    await liveMode.click();
+    assert.equal(await historyMode.getAttribute("aria-pressed"), "false");
+    assert.equal(await liveMode.getAttribute("aria-pressed"), "true");
+    await page.waitForFunction(() => {
+      const sub = window.__PILOTD_APP__.getSubscription();
+      const requests = sub?.requests;
+      return sub?.view === "detail" && requests.length === 1 &&
+        requests[0].module_id === "sys" && !requests[0].include_details;
     });
     await panel.getByRole("button", { name: "应用及其他" }).waitFor();
     assert.equal(await charts.count(), 1);

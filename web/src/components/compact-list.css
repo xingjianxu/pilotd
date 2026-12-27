@@ -1,0 +1,99 @@
+.compact-list {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+  list-style: none;
+}
+
+.compact-row {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 12px;
+}
+
+.compact-row + .compact-row {
+  border-top: 1px solid var(--mt-border);
+}
+
+.compact-row-heading {
+  display: flex;
+  gap: 6px 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.compact-row-heading > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compact-row-heading > .mt-tag {
+  flex-shrink: 0;
+}
+
+.compact-details > summary {
+  width: fit-content;
+  min-height: 1.75rem;
+  cursor: pointer;
+  color: var(--mt-fg-secondary);
+}
+
+.compact-details[open] > summary {
+  margin-block-end: 6px;
+  color: var(--mt-fg-text);
+}
+
+.compact-details > .form-row {
+  margin-block-start: 8px;
+}
+
+.compact-fields {
+  display: grid;
+  gap: 5px 12px;
+  margin: 0;
+}
+
+.compact-fields > div {
+  display: grid;
+  grid-template-columns: minmax(5rem, 0.75fr) minmax(0, 1.25fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.compact-fields dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.compact-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 10px;
+}
+
+.compact-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+}
+
+@media (max-width: 760px) {
+  .ops-lookup > .topbar-group:first-child,
+  .ops-lookup .ops-search {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.users-accounts-table .compact-fields > div {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}

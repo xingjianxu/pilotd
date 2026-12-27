@@ -1,8 +1,8 @@
+import { DetailTable, type DetailColumn } from "../components/DetailTable";
 import { DeviceAddress, NetworkNames } from "../components/DeviceAddress";
-import { formatSpeed } from "../bytes";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type uPlot from "uplot";
-import { Alert, Button, Card, DataTable, Input, PageLayout, Tag, Toolbar, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, Card, PageLayout, Tag, Toolbar } from "@bixlab/mtone";
 import {
   fetchNodeConntrack,
   fetchNodeDetailSeries,
@@ -14,24 +14,17 @@ import {
   fetchNodeProbes,
 } from "../api/client";
 import type { FollowJournal, WsConnectionState } from "../api/ws";
-import { UPlotBridge, type ChartHandle } from "../components/charts/UPlotBridge";
+import { ChartPanel } from "../components/charts/ChartPanel";
 import type {
   ActiveLeaseDto,
   ConntrackSummaryDto,
-  DomainHourlyBucketDto,
-  DomainLiveRankDto,
-  DomainObsCoverageDto,
-  DomainRankDto,
-  FlowEntryDto,
   FlowSnapshotDto,
   HistoryPointDto,
   HistoryQueryResponseDto,
-  InterfaceInfoDto,
   LanClientHourlyRankDto,
   LanClientPolicyRankDto,
   LanClientRankDto,
   ModuleHealthDto,
-  NeighborEntryDto,
   NodeDetailSeriesDto,
   NodeDomainsHistoryResponseDto,
   NodeDomainsResponseDto,
@@ -39,19 +32,14 @@ import type {
   NodeLanClientsResponseDto,
   NodeTopologyDto,
   ProbeTargetSummaryDto,
-  RouteEntryDto,
-  WireGuardPeerDto,
 } from "../generated";
 import {
   buildAlignedPair,
   buildAlignedSeries,
-  formatAttributionRatio,
   formatBytes,
   formatCountDatum,
   formatCoverageLabel,
   formatDataAge,
-  formatDirectionLabel,
-  formatDomainEvidenceLabel,
   formatDurationSecs,
   formatLossPpmDatum,
   formatModuleStateLabel,
@@ -60,6 +48,9 @@ import {
   type OverviewState,
 } from "../stores/overviewStore";
 import { Users } from "./Users";
+import { DomainsPanel } from "./DomainsPanel";
+import { FlowPanel } from "./FlowPanel";
+import { TopologyPanel } from "./TopologyPanel";
 import { LanPeers } from "./LanPeers";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
@@ -73,9 +64,26 @@ import { SystemLogs } from "../components/SystemdJournal";
 import { SystemdServices } from "./SystemdServices";
 
 const SYNC_KEY = "pilotd-detail-sync";
-const MAX_RENDER_FLOWS = 500;
+type Days = 1 | 7 | 30;
 
-type DomainRow = DomainRankDto | DomainLiveRankDto;
+function TrafficRange({ history, days, onHistory, onDays }: {
+  history: boolean; days: Days; onHistory: (history: boolean) => void; onDays: (days: Days) => void;
+}) {
+  return <div className="topbar-group">
+    <div className="mode-switch" role="group" aria-label="流量模式">
+      <Button size="small" aria-pressed={!history} onClick={() => onHistory(false)}>实时监控</Button>
+      <Button size="small" aria-pressed={history} onClick={() => onHistory(true)}>历史查询</Button>
+    </div>
+    {history && (
+      <div className="mode-switch" role="group" aria-label="历史天数">
+        {([1, 7, 30] as const).map(value => (
+          <Button size="small" key={value} aria-pressed={days === value}
+            onClick={() => onDays(value)}>{value}天</Button>
+        ))}
+      </div>
+    )}
+  </div>;
+}
 
 function deviceIdentitySource(value: string): string {
   switch (value) {
@@ -106,18 +114,6 @@ function deviceField(value: string): string {
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
 
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
-
-function formatNeighborState(state: number): string {
-  if (state & 0x80) return "PERMANENT";
-  if (state & 0x02) return "REACHABLE";
-  if (state & 0x04) return "STALE";
-  if (state & 0x08) return "DELAY";
-  if (state & 0x10) return "PROBE";
-  if (state & 0x01) return "INCOMPLETE";
-  if (state & 0x20) return "FAILED";
-  if (state & 0x40) return "NOARP";
-  return String(state);
-}
 
 const RANGE_OPTIONS: { key: RangePreset; label: string; spanMs: number }[] = [
   { key: "1h", label: "1小时", spanMs: 3_600_000 },
@@ -246,33 +242,21 @@ export function NodeDetailPage({
   const [lanClients, setLanClients] = useState<NodeLanClientsResponseDto | null>(null);
   const [lanClientsHistory, setLanClientsHistory] =
     useState<NodeLanClientsHistoryResponseDto | null>(null);
-  const [lanClientsRangeDays, setLanClientsRangeDays] = useState<1 | 7 | 30>(30);
+  const [lanClientsRangeDays, setLanClientsRangeDays] = useState<Days>(30);
   const [lanClientsHistoryErr, setLanClientsHistoryErr] = useState<string | null>(null);
   const [domainsLive, setDomainsLive] = useState<NodeDomainsResponseDto | null>(null);
   const [domainsHistory, setDomainsHistory] = useState<NodeDomainsHistoryResponseDto | null>(null);
-  const [domainsRangeDays, setDomainsRangeDays] = useState<1 | 7 | 30>(30);
+  const [domainsRangeDays, setDomainsRangeDays] = useState<Days>(30);
   const [domainsObsFilter, setDomainsObsFilter] = useState<string>("");
   const [domainsDirFilter, setDomainsDirFilter] = useState<string>("");
   const [domainsKnownObs, setDomainsKnownObs] = useState<string[]>([]);
   const [domainsErr, setDomainsErr] = useState<string | null>(null);
-  const [cpuReadout, setCpuReadout] = useState("游标：—");
-  const [softirqRateReadout, setSoftirqRateReadout] = useState("游标：—");
-  const [netReadout, setNetReadout] = useState("游标：—");
-  const [ppsReadout, setPpsReadout] = useState("游标：—");
-  const [flowFilter, setFlowFilter] = useState("");
-  const [routeFilter, setRouteFilter] = useState("");
-  const [frozenFlow, setFrozenFlow] = useState<FlowSnapshotDto | null>(null);
   const [rangePreset, setRangePreset] = useState<RangePreset>("live");
   const [customRange, setCustomRange] = useState<{ startMs: number; endMs: number } | null>(null);
   const [historyData, setHistoryData] = useState<HistoryQueryResponseDto | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const showOverview = subTab === "metrics";
-  const cpuChartRef = useRef<ChartHandle | null>(null);
-  const softirqRateChartRef = useRef<ChartHandle | null>(null);
-  const netChartRef = useRef<ChartHandle | null>(null);
-  const ppsChartRef = useRef<ChartHandle | null>(null);
-
   useEffect(() => {
     setSelectedCpu("total");
     setSelectedIface("");
@@ -288,7 +272,6 @@ export function NodeDetailPage({
     setDomainsObsFilter("");
     setDomainsDirFilter("");
     setDomainsErr(null);
-    setFrozenFlow(null);
     setHistoryData(null);
     setHistoryError(null);
     setCustomRange(null);
@@ -395,6 +378,7 @@ export function NodeDetailPage({
     if (!showPolicies || pageHidden || subTab !== "clients" || !clientsHistoryMode) return;
     let alive = true;
     setLanClientsHistoryErr(null);
+    setLanClientsHistory(null);
     const endMs = Date.now();
     const startMs = endMs - lanClientsRangeDays * 24 * 3_600_000;
     fetchNodeLanClientsHistory(nodeId, { startMs, endMs, limit: 200 })
@@ -410,6 +394,12 @@ export function NodeDetailPage({
       alive = false;
     };
   }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, lanClientsRangeDays]);
+
+  useEffect(() => {
+    setDomainsLive(null);
+    setDomainsHistory(null);
+    setDomainsErr(null);
+  }, [subTab, domainsHistoryMode, domainsRangeDays, domainsObsFilter, domainsDirFilter]);
 
   useEffect(() => {
     if (pageHidden || subTab !== "domains" || domainsHistoryMode) return;
@@ -448,7 +438,7 @@ export function NodeDetailPage({
   ]);
 
   useEffect(() => {
-    if (subTab !== "domains" || !domainsHistoryMode) return;
+    if (pageHidden || subTab !== "domains" || !domainsHistoryMode) return;
     let alive = true;
     setDomainsErr(null);
     const endMs = Date.now() + 3_600_000;
@@ -477,7 +467,7 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, domainsHistoryMode, domainsRangeDays, domainsObsFilter, domainsDirFilter]);
+  }, [nodeId, subTab, pageHidden, domainsHistoryMode, domainsRangeDays, domainsObsFilter, domainsDirFilter]);
 
   useEffect(() => {
     if (!showOverview || pageHidden) return;
@@ -500,6 +490,7 @@ export function NodeDetailPage({
   const loadHistory = useCallback(
     async (startMs: number, endMs: number, signal: AbortSignal) => {
       setHistoryError(null);
+      setHistoryData(null);
       try {
         const res = await fetchNodeHistory(nodeId, {
           metricIds: [
@@ -553,12 +544,12 @@ export function NodeDetailPage({
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
       const s1 = findHistorySeriesByLabel(historyData, "sys.softirq.net_rx_rate", "cpu", activeCpu);
       const s2 = findHistorySeriesByLabel(historyData, "sys.softirq.net_tx_rate", "cpu", activeCpu);
-      return buildHistoryPair(s1, s2, "effective_rate_per_sec", 1, historyData.granularity_ms);
+      return buildHistoryPair(s2, s1, "effective_rate_per_sec", 1, historyData.granularity_ms);
     }
     if (detailSeries && detailSeries.node_id === nodeId && detailSeries.cpu === activeCpu) {
       return buildAlignedPair(
-        detailSeries.softirq_net_rx_rate,
         detailSeries.softirq_net_tx_rate,
+        detailSeries.softirq_net_rx_rate,
         1,
       );
     }
@@ -570,13 +561,13 @@ export function NodeDetailPage({
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
       const rx = findHistorySeriesByLabel(historyData, "net_if.rx_bytes_rate", "iface", activeIface);
       const tx = findHistorySeriesByLabel(historyData, "net_if.tx_bytes_rate", "iface", activeIface);
-      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1, historyData.granularity_ms);
+      return buildHistoryPair(tx, rx, "effective_rate_per_sec", 1, historyData.granularity_ms);
     }
     if (detailSeries && detailSeries.node_id === nodeId && detailSeries.iface === activeIface) {
-      return buildAlignedPair(detailSeries.if_rx_bytes_rate, detailSeries.if_tx_bytes_rate, 1);
+      return buildAlignedPair(detailSeries.if_tx_bytes_rate, detailSeries.if_rx_bytes_rate, 1);
     }
-    if (!selectedOverviewSeries) return [[], [], []] as [number[], number[], number[]];
-    return buildAlignedPair(selectedOverviewSeries.net_rx, selectedOverviewSeries.net_tx, 1);
+    if (!selectedOverviewSeries || selectedOverviewSeries.primary_iface !== activeIface) return [[], [], []] as [number[], number[], number[]];
+    return buildAlignedPair(selectedOverviewSeries.net_tx, selectedOverviewSeries.net_rx, 1);
   }, [historyMode, historyData, detailSeries, nodeId, activeIface, selectedOverviewSeries]);
 
   const ppsChartData = useMemo(() => {
@@ -584,26 +575,13 @@ export function NodeDetailPage({
       if (!historyData) return [[], [], []] as [number[], number[], number[]];
       const rx = findHistorySeriesByLabel(historyData, "net_if.rx_packets_rate", "iface", activeIface);
       const tx = findHistorySeriesByLabel(historyData, "net_if.tx_packets_rate", "iface", activeIface);
-      return buildHistoryPair(rx, tx, "effective_rate_per_sec", 1, historyData.granularity_ms);
+      return buildHistoryPair(tx, rx, "effective_rate_per_sec", 1, historyData.granularity_ms);
     }
     if (detailSeries && detailSeries.node_id === nodeId && detailSeries.iface === activeIface) {
-      return buildAlignedPair(detailSeries.if_rx_pps, detailSeries.if_tx_pps, 1);
+      return buildAlignedPair(detailSeries.if_tx_pps, detailSeries.if_rx_pps, 1);
     }
     return [[], [], []] as [number[], number[], number[]];
   }, [historyMode, historyData, detailSeries, nodeId, activeIface]);
-
-  useEffect(() => {
-    cpuChartRef.current?.setData(cpuChartData);
-  }, [cpuChartData]);
-  useEffect(() => {
-    softirqRateChartRef.current?.setData(softirqRateChartData);
-  }, [softirqRateChartData]);
-  useEffect(() => {
-    netChartRef.current?.setData(netChartData);
-  }, [netChartData]);
-  useEffect(() => {
-    ppsChartRef.current?.setData(ppsChartData);
-  }, [ppsChartData]);
 
   const handleSelectRange = (preset: RangePreset) => {
     setCustomRange(null);
@@ -620,156 +598,18 @@ export function NodeDetailPage({
     [onHistoryModeChange],
   );
 
-  const onCpuCursor = useCallback((ts: number | null, v1: number | null, v2: number | null, v3?: number | null) => {
-    if (ts == null) {
-      setCpuReadout("游标：—");
-      return;
-    }
-    const label = new Date(ts * 1000).toLocaleTimeString();
-    setCpuReadout(
-      `${label} · CPU ${v1 !== null ? `${v1.toFixed(1)}%` : "无数据"} · SoftIRQ 时间占比 ${v2 !== null ? `${v2.toFixed(1)}%` : "无数据"} · IOwait ${v3 != null ? `${v3.toFixed(1)}%` : "无数据"}`,
-    );
-  }, []);
-
-  const onSoftirqRateCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
-    if (ts == null) {
-      setSoftirqRateReadout("游标：—");
-      return;
-    }
-    const label = new Date(ts * 1000).toLocaleTimeString();
-    setSoftirqRateReadout(
-      `${label} · NET_RX ${v1 !== null ? `${v1.toFixed(1)} 次/s` : "无数据"} · NET_TX ${v2 !== null ? `${v2.toFixed(1)} 次/s` : "无数据"}`,
-    );
-  }, []);
-
-  const onNetCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
-    if (ts == null) {
-      setNetReadout("游标：—");
-      return;
-    }
-    const label = new Date(ts * 1000).toLocaleTimeString();
-    setNetReadout(
-      `${label} · RX ${v1 !== null ? formatSpeed(v1) : "无数据"} · TX ${v2 !== null ? formatSpeed(v2) : "无数据"}`,
-    );
-  }, []);
-
-  const onPpsCursor = useCallback((ts: number | null, v1: number | null, v2: number | null) => {
-    if (ts == null) {
-      setPpsReadout("游标：—");
-      return;
-    }
-    const label = new Date(ts * 1000).toLocaleTimeString();
-    setPpsReadout(
-      `${label} · RX ${v1 !== null ? `${v1.toFixed(1)} pkt/s` : "无数据"} · TX ${v2 !== null ? `${v2.toFixed(1)} pkt/s` : "无数据"}`,
-    );
-  }, []);
-
-  const displayedFlow = flowPaused ? frozenFlow : liveFlow;
-
-  const handleTogglePause = () => {
-    if (!flowPaused) {
-      setFrozenFlow(liveFlow);
-      onFlowPausedChange(true);
-    } else {
-      setFrozenFlow(null);
-      onFlowPausedChange(false);
-    }
-  };
-
-  const filteredEntries = useMemo(() => {
-    const entries = displayedFlow?.entries ?? [];
-    const q = flowFilter.trim().toLowerCase();
-    const matched = q
-      ? entries.filter((e) => {
-          const isSnat = Boolean(e.nat_src_ip);
-          const isDnat = Boolean(e.nat_dst_ip);
-          const natTag = `${isSnat ? "snat nat" : ""} ${isDnat ? "dnat nat" : ""}`;
-          const natSrc = e.nat_src_ip ? `${e.nat_src_ip}:${e.nat_src_port}` : "";
-          const natDst = e.nat_dst_ip ? `${e.nat_dst_ip}:${e.nat_dst_port}` : "";
-          const text =
-            `${e.src_ip}:${e.src_port} ${e.dst_ip}:${e.dst_port} ${natSrc} ${natDst} ${natTag} ${e.tcp_state} ${e.proto}`.toLowerCase();
-          return text.includes(q);
-        })
-      : entries;
-    return matched.slice(0, MAX_RENDER_FLOWS);
-  }, [displayedFlow, flowFilter]);
-
-  const flowColumns: DataTableColumn<FlowEntryDto>[] = useMemo(
+  const probeColumns: DetailColumn<ProbeTargetSummaryDto>[] = useMemo(
     () => [
+      { key: "target", compact: "label", title: "目标", dataIndex: "target", width: 200 },
       {
-        key: "src",
-        title: "源地址",
-        dataIndex: "src_ip",
-        width: 170,
-        render: (_v, row) => <DeviceAddress reverse ip={row.src_ip} port={row.src_port} />,
-      },
-      {
-        key: "dst",
-        title: "目的地址",
-        dataIndex: "dst_ip",
-        width: 170,
-        render: (_v, row) => <DeviceAddress reverse ip={row.dst_ip} port={row.dst_port} />,
-      },
-      {
-        key: "nat",
-        title: "NAT 映射",
-        dataIndex: "nat_src_ip",
-        width: 220,
-        render: (_v, row) => <>
-          {row.nat_src_ip && <div>SNAT <DeviceAddress reverse ip={row.nat_src_ip} port={row.nat_src_port} /></div>}
-          {row.nat_dst_ip && <div>DNAT <DeviceAddress reverse ip={row.nat_dst_ip} port={row.nat_dst_port} /></div>}
-          {!row.nat_src_ip && !row.nat_dst_ip && "—"}
-        </>,
-      },
-      {
-        key: "proto",
-        title: "协议/状态",
-        dataIndex: "tcp_state",
-        width: 140,
-        render: (_v, row) => (
-          <Tag>{`${row.proto === 6 ? "TCP" : row.proto === 17 ? "UDP" : row.proto} · ${row.tcp_state || "-"}`}</Tag>
-        ),
-      },
-      {
-        key: "pkts",
-        title: "报文 (去/回)",
-        dataIndex: "packets_orig",
-        width: 130,
-        render: (_v, row) => (
-          <span className="tabular">
-            {row.acct_available ? `${row.packets_orig} / ${row.packets_reply}` : "无计数"}
-          </span>
-        ),
-      },
-      {
-        key: "bytes",
-        title: "字节 (去/回)",
-        dataIndex: "bytes_orig",
-        width: 165,
-        render: (_v, row) => (
-          <span className="tabular">
-            {row.acct_available
-              ? `${formatBytes(row.bytes_orig)} / ${formatBytes(row.bytes_reply)}`
-              : "无计数"}
-          </span>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const probeColumns: DataTableColumn<ProbeTargetSummaryDto>[] = useMemo(
-    () => [
-      { key: "target", title: "目标", dataIndex: "target", width: 200 },
-      {
-        key: "protocol",
+        key: "protocol", compact: "summary",
         title: "协议",
         dataIndex: "protocol",
         width: 90,
         render: (_v, r) => <Tag>{r.protocol.toUpperCase()}</Tag>,
       },
       {
-        key: "rtt",
+        key: "rtt", compact: "badge",
         title: "RTT",
         dataIndex: "rtt_ms",
         width: 100,
@@ -783,7 +623,7 @@ export function NodeDetailPage({
         render: (_v, r) => <span className="tabular">{formatMsDatum(r.jitter_ms)}</span>,
       },
       {
-        key: "loss",
+        key: "loss", compact: "summary",
         title: "丢包率",
         dataIndex: "loss_ppm",
         width: 100,
@@ -809,11 +649,11 @@ export function NodeDetailPage({
     [],
   );
 
-  const lanClientColumns: DataTableColumn<LanClientRankDto>[] = useMemo(
+  const lanClientColumns: DetailColumn<LanClientRankDto>[] = useMemo(
     () => [
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
       {
-        key: "ip",
+        key: "ip", compact: "label",
         title: "设备",
         dataIndex: "ip",
         width: 155,
@@ -834,7 +674,7 @@ export function NodeDetailPage({
         render: (_v, r) => <Tag>{deviceIdentitySource(r.evidence)}</Tag>,
       },
       {
-        key: "policy",
+        key: "policy", compact: "summary",
         title: "策略标记",
         dataIndex: "policy",
         width: 105,
@@ -855,7 +695,7 @@ export function NodeDetailPage({
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
-        key: "total",
+        key: "total", compact: "badge",
         title: "总流量",
         dataIndex: "total_bytes",
         width: 110,
@@ -865,12 +705,12 @@ export function NodeDetailPage({
     [],
   );
 
-  const lanClientHistoryColumns: DataTableColumn<LanClientHourlyRankDto>[] = useMemo(
+  const lanClientHistoryColumns: DetailColumn<LanClientHourlyRankDto>[] = useMemo(
     () => [
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 95 },
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 105 },
       {
-        key: "ip",
+        key: "ip", compact: "label",
         title: "设备",
         dataIndex: "ip",
         width: 150,
@@ -891,7 +731,7 @@ export function NodeDetailPage({
         render: (_v, r) => <Tag>{deviceIdentitySource(r.evidence)}</Tag>,
       },
       {
-        key: "policy",
+        key: "policy", compact: "summary",
         title: "策略标记",
         dataIndex: "policy",
         width: 100,
@@ -912,7 +752,7 @@ export function NodeDetailPage({
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
-        key: "total",
+        key: "total", compact: "badge",
         title: "总流量",
         dataIndex: "total_bytes",
         width: 105,
@@ -931,19 +771,19 @@ export function NodeDetailPage({
     [],
   );
 
-  const lanPolicyColumns: DataTableColumn<LanClientPolicyRankDto>[] = useMemo(
+  const lanPolicyColumns: DetailColumn<LanClientPolicyRankDto>[] = useMemo(
     () => [
       { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
       { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
       {
-        key: "policy",
+        key: "policy", compact: "label",
         title: "策略标记",
         dataIndex: "policy",
         width: 120,
         render: (_v, r) => <Tag>{deviceField(r.policy)}</Tag>,
       },
       {
-        key: "client_count",
+        key: "client_count", compact: "summary",
         title: "IP/MAC 组合数",
         dataIndex: "client_count",
         width: 130,
@@ -964,7 +804,7 @@ export function NodeDetailPage({
         render: (_v, r) => <span className="tabular">{formatBytes(r.download_bytes)}</span>,
       },
       {
-        key: "total",
+        key: "total", compact: "badge",
         title: "总流量",
         dataIndex: "total_bytes",
         width: 110,
@@ -974,216 +814,18 @@ export function NodeDetailPage({
     [],
   );
 
-  const domainCoverageColumns: DataTableColumn<DomainObsCoverageDto>[] = useMemo(
+  const moduleColumns: DetailColumn<ModuleHealthDto>[] = useMemo(
     () => [
-      { key: "scope", title: "网络范围", dataIndex: "scope", width: 100 },
-      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 115 },
+      { key: "module_id", compact: "label", title: "模块", dataIndex: "module_id", width: 130 },
       {
-        key: "observed",
-        title: "观测流量",
-        dataIndex: "observed_bytes",
-        width: 115,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.observed_bytes)}</span>,
-      },
-      {
-        key: "attributed",
-        title: "已归属流量",
-        dataIndex: "attributed_bytes",
-        width: 135,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.attributed_bytes)}</span>,
-      },
-      {
-        key: "other",
-        title: "其他域名流量",
-        dataIndex: "other_bytes",
-        width: 115,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.other_bytes)}</span>,
-      },
-      {
-        key: "unknown",
-        title: "未归属",
-        dataIndex: "unknown_bytes",
-        width: 130,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.unknown_bytes)}</span>,
-      },
-      {
-        key: "attr_cov",
-        title: "归属覆盖率",
-        dataIndex: "attribution_coverage_ratio",
-        width: 110,
-        render: (_v, r) => (
-          <Tag>{formatAttributionRatio(r.attribution_coverage_ratio)}</Tag>
-        ),
-      },
-      {
-        key: "meter_cov",
-        title: "计量覆盖状态",
-        dataIndex: "metering_coverage",
-        width: 115,
-        render: (_v, r) => <Tag>{formatCoverageLabel(r.metering_coverage)}</Tag>,
-      },
-      {
-        key: "estimated",
-        title: "统计方式",
-        dataIndex: "estimated",
-        width: 90,
-        render: (_v, r) => <Tag>{r.estimated ? "含估算" : "直接统计"}</Tag>,
-      },
-    ],
-    [],
-  );
-
-  const domainColumns: DataTableColumn<DomainRow>[] = useMemo(
-    () => [
-      { key: "scope", title: "网络范围", dataIndex: "scope", width: 95 },
-      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
-      {
-        key: "direction",
-        title: "方向",
-        dataIndex: "direction",
-        width: 110,
-        render: (_v, r) => <Tag>{formatDirectionLabel(r.direction)}</Tag>,
-      },
-      {
-        key: "domain",
-        title: "域名 / 分类",
-        dataIndex: "domain",
-        width: 210,
-        render: (_v, r) => (
-          <span className="tabular">
-            {r.domain === "other"
-              ? "其他域名（合并）"
-              : r.domain === "unknown"
-                ? "未归属"
-                : r.domain}
-          </span>
-        ),
-      },
-      {
-        key: "evidence",
-        title: "识别依据 / 未归属原因",
-        dataIndex: "evidence",
-        width: 180,
-        render: (_v, r) => <Tag>{formatDomainEvidenceLabel(r.evidence)}</Tag>,
-      },
-      {
-        key: "metering_coverage",
-        title: "计量覆盖",
-        dataIndex: "metering_coverage",
-        width: 100,
-        render: (_v, r) => <Tag>{formatCoverageLabel(r.metering_coverage)}</Tag>,
-      },
-      {
-        key: "bytes",
-        title: "流量",
-        dataIndex: "bytes",
-        width: 110,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.bytes)}</span>,
-      },
-      {
-        key: "attr",
-        title: "归属状态",
-        dataIndex: "is_estimated",
-        width: 95,
-        render: (_v, r) => (
-          <Tag>
-            {r.domain === "unknown" ? "未归属"
-              : r.is_estimated || r.domain === "other" ? "估算" : "已识别"}
-          </Tag>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const domainHourlyColumns: DataTableColumn<DomainHourlyBucketDto>[] = useMemo(
-    () => [
-      {
-        key: "bucket",
-        title: "起始时间（UTC）",
-        dataIndex: "bucket_start_ms",
-        width: 170,
-        render: (_v, r) => (
-          <span className="tabular">
-            {new Date(r.bucket_start_ms).toISOString().slice(0, 16).replace("T", " ")}
-          </span>
-        ),
-      },
-      { key: "scope", title: "网络范围", dataIndex: "scope", width: 90 },
-      { key: "obs", title: "观测点", dataIndex: "observation_point", width: 110 },
-      {
-        key: "observed",
-        title: "观测流量",
-        dataIndex: "observed_bytes",
-        width: 100,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.observed_bytes)}</span>,
-      },
-      {
-        key: "attributed",
-        title: "已归属流量",
-        dataIndex: "attributed_bytes",
-        width: 100,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.attributed_bytes)}</span>,
-      },
-      {
-        key: "other",
-        title: "其他域名流量",
-        dataIndex: "other_bytes",
-        width: 130,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.other_bytes)}</span>,
-      },
-      {
-        key: "unknown",
-        title: "未归属",
-        dataIndex: "unknown_bytes",
-        width: 95,
-        render: (_v, r) => <span className="tabular">{formatBytes(r.unknown_bytes)}</span>,
-      },
-      {
-        key: "attr_cov",
-        title: "归属覆盖率",
-        dataIndex: "attribution_coverage_ratio",
-        width: 105,
-        render: (_v, r) => <Tag>{formatAttributionRatio(r.attribution_coverage_ratio)}</Tag>,
-      },
-      {
-        key: "meter_cov",
-        title: "计量覆盖",
-        dataIndex: "metering_coverage",
-        width: 100,
-        render: (_v, r) => <Tag>{formatCoverageLabel(r.metering_coverage)}</Tag>,
-      },
-      {
-        key: "merged",
-        title: "统计方式 / 节点合并量",
-        dataIndex: "merged_rows",
-        width: 150,
-        render: (_v, r) => (
-          <Tag>
-            {r.merged_rows > 0
-              ? `合并 ${r.merged_rows} 条 (${formatBytes(r.merged_bytes)})`
-              : r.estimated
-                ? "含估算"
-                : "直接统计"}
-          </Tag>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const moduleColumns: DataTableColumn<ModuleHealthDto>[] = useMemo(
-    () => [
-      { key: "module_id", title: "模块", dataIndex: "module_id", width: 130 },
-      {
-        key: "state",
+        key: "state", compact: "badge",
         title: "状态",
         dataIndex: "state",
         width: 120,
-        render: (_v, m) => <Tag>{formatModuleStateLabel(m.state)}</Tag>,
+        render: (_v, m) => <Tag tone={m.state === "ok" ? "success" : m.state === "error" ? "error" : m.state === "degraded" ? "warning" : "neutral"}>{formatModuleStateLabel(m.state)}</Tag>,
       },
       {
-        key: "coverage",
+        key: "coverage", compact: "summary",
         title: "覆盖",
         dataIndex: "coverage",
         width: 110,
@@ -1204,7 +846,7 @@ export function NodeDetailPage({
         render: (_v, m) => <span className="tabular">{String(m.samples_emitted)}</span>,
       },
       {
-        key: "errors",
+        key: "errors", compact: "summary",
         title: "错误 / 丢弃",
         dataIndex: "errors",
         width: 115,
@@ -1216,180 +858,6 @@ export function NodeDetailPage({
         dataIndex: "reason",
         width: 260,
         render: (_v, m) => <span className="muted">{m.reason || "—"}</span>,
-      },
-    ],
-    [],
-  );
-
-  const filteredRoutes = useMemo(() => {
-    const routes = topology?.routes ?? [];
-    const q = routeFilter.trim().toLowerCase();
-    return q
-      ? routes.filter((r) =>
-          `${r.dst_ip}/${r.prefix_len} ${r.gateway_ip} ${r.out_iface} ${r.table_id}`
-            .toLowerCase()
-            .includes(q),
-        )
-      : routes;
-  }, [topology, routeFilter]);
-
-  const ifaceColumns: DataTableColumn<InterfaceInfoDto>[] = useMemo(
-    () => [
-      { key: "name", title: "接口", dataIndex: "name", width: 130 },
-      { key: "ifindex", title: "ifindex", dataIndex: "ifindex", width: 70 },
-      {
-        key: "kind",
-        title: "类型",
-        dataIndex: "kind",
-        width: 100,
-        render: (_v, r) => r.kind || "-",
-      },
-      {
-        key: "parent",
-        title: "父接口",
-        dataIndex: "parent_iface",
-        width: 110,
-        render: (_v, r) => r.parent_iface || "-",
-      },
-      {
-        key: "vlan",
-        title: "VLAN",
-        dataIndex: "vlan_id",
-        width: 75,
-        render: (_v, r) => (r.vlan_id > 0 ? String(r.vlan_id) : "-"),
-      },
-      {
-        key: "mtu",
-        title: "MTU",
-        dataIndex: "mtu",
-        width: 70,
-        render: (_v, r) => (r.mtu > 0 ? String(r.mtu) : "-"),
-      },
-      {
-        key: "state",
-        title: "状态",
-        dataIndex: "operstate",
-        width: 90,
-        render: (_v, r) => <Tag>{r.operstate || "unknown"}</Tag>,
-      },
-      {
-        key: "pppoe",
-        title: "PPPoE 在线",
-        dataIndex: "pppoe_uptime_secs",
-        width: 110,
-        render: (_v, r) => formatDurationSecs(r.pppoe_uptime_secs),
-      },
-      {
-        key: "mac",
-        title: "MAC",
-        dataIndex: "mac",
-        width: 150,
-        render: (_v, r) => <span className="tabular">{r.mac || "-"}</span>,
-      },
-    ],
-    [],
-  );
-
-  const wgColumns: DataTableColumn<WireGuardPeerDto>[] = useMemo(
-    () => [
-      { key: "iface", title: "接口", dataIndex: "iface", width: 90 },
-      {
-        key: "pubkey",
-        title: "公钥",
-        dataIndex: "public_key_b64",
-        width: 340,
-        render: (_v, r) => (
-          <span className="tabular" style={{ wordBreak: "break-all" }}>
-            {r.public_key_b64}
-          </span>
-        ),
-      },
-      {
-        key: "endpoint",
-        title: "端点",
-        dataIndex: "endpoint_ip",
-        width: 170,
-        render: (_v, r) => (
-          <span className="tabular">
-            {r.endpoint_ip ? `${r.endpoint_ip}:${r.endpoint_port}` : "-"}
-          </span>
-        ),
-      },
-      {
-        key: "handshake",
-        title: "最近握手",
-        dataIndex: "latest_handshake_sec",
-        width: 155,
-        render: (_v, r) =>
-          r.latest_handshake_sec > 0
-            ? new Date(r.latest_handshake_sec * 1000).toLocaleString()
-            : "从未",
-      },
-      {
-        key: "bytes",
-        title: "RX / TX",
-        dataIndex: "rx_bytes",
-        width: 155,
-        render: (_v, r) => (
-          <span className="tabular">{`${formatBytes(r.rx_bytes)} / ${formatBytes(r.tx_bytes)}`}</span>
-        ),
-      },
-    ],
-    [],
-  );
-
-  const routeColumns: DataTableColumn<RouteEntryDto>[] = useMemo(
-    () => [
-      {
-        key: "dst",
-        title: "目的网段",
-        dataIndex: "dst_ip",
-        width: 175,
-        render: (_v, r) => <span className="tabular">{`${r.dst_ip}/${r.prefix_len}`}</span>,
-      },
-      {
-        key: "gw",
-        title: "网关",
-        dataIndex: "gateway_ip",
-        width: 145,
-        render: (_v, r) => r.gateway_ip ? <DeviceAddress ip={r.gateway_ip} scope={r.out_iface} /> : "—",
-      },
-      {
-        key: "iface",
-        title: "出口",
-        dataIndex: "out_iface",
-        width: 110,
-        render: (_v, r) => r.out_iface || "-",
-      },
-      { key: "metric", title: "Metric", dataIndex: "metric", width: 85 },
-      { key: "table", title: "表ID", dataIndex: "table_id", width: 75 },
-    ],
-    [],
-  );
-
-  const neighborColumns: DataTableColumn<NeighborEntryDto>[] = useMemo(
-    () => [
-      {
-        key: "ip",
-        title: "设备 / IP",
-        dataIndex: "ip",
-        width: 160,
-        render: (_v, r) => <DeviceAddress ip={r.ip} scope={r.iface} mac={r.mac} />,
-      },
-      {
-        key: "mac",
-        title: "MAC",
-        dataIndex: "mac",
-        width: 160,
-        render: (_v, r) => <span className="tabular">{r.mac || "-"}</span>,
-      },
-      { key: "iface", title: "接口", dataIndex: "iface", width: 110 },
-      {
-        key: "state",
-        title: "状态",
-        dataIndex: "state",
-        width: 120,
-        render: (_v, r) => <Tag>{formatNeighborState(r.state)}</Tag>,
       },
     ],
     [],
@@ -1408,25 +876,36 @@ export function NodeDetailPage({
     : "无样本";
   const isStale =
     !node?.online ||
-    node.backfilling ||
     (node.last_sample_at_ms !== null && estimatedServerNowMs - node.last_sample_at_ms > Math.max(30_000, 2 * (node.modules.find((m) => m.module_id === "sys")?.active_interval_ms ?? 0)));
   const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
   const showRange = showOverview || !!monitor;
-  const showMode = showRange || ["memory", "flows", "processes", "agent"].includes(subTab);
+  const showNames = !pageHidden && node?.online && (subTab === "flows" || subTab === "topology"
+    || (subTab === "clients" && !clientsHistoryMode));
+  const realtimeOnly = subTab === "processes" || subTab === "flows" || subTab === "agent";
+  const issues = node?.modules.filter(m => ["degraded", "error", "permission_denied"].includes(m.state)) ?? [];
+  const domains = domainsHistoryMode ? domainsHistory : domainsLive;
+  const sharedChart = {
+    theme, syncKey: SYNC_KEY, onZoomRange: handleZoomRange,
+    timeMode: historyMode ? "range" as const : "latest" as const,
+  };
+  const cpuContext = activeCpu === "total" ? "整机" : activeCpu;
+  const ifaceContext = activeIface || "无接口";
 
   return (
-    <NetworkNames node={!pageHidden && node?.online && (subTab === "flows" || subTab === "topology" || (subTab === "clients" && !clientsHistoryMode)) ? nodeId : undefined}>
+    <NetworkNames node={showNames ? nodeId : undefined}>
     <PageLayout
       title={detailLocation(subTab).title}
       actions={
         <div className="topbar-group node-actions">
-          <strong>{nodeId}</strong>
+          <strong title={nodeId}>{nodeId}</strong>
           <Tag tone={node?.online ? "success" : "warning"}>{node?.online ? "在线" : "离线"}</Tag>
           {isStale && node?.last_sample_at_ms != null && (
             <Tag tone="warning">{`历史快照 · ${sampleTimestampText}`}</Tag>
           )}
-          {showMode && <>
+          {node?.backfilling && <Tag tone="warning">补传中</Tag>}
+          {realtimeOnly && <Tag>仅实时</Tag>}
+          {showRange && <div className="mode-switch" role="group" aria-label="图表模式">
             <Button
               size="small"
               tone={!historyMode ? "accent" : "neutral"}
@@ -1443,76 +922,37 @@ export function NodeDetailPage({
             >
               历史查询
             </Button>
-          </>}
+          </div>}
         </div>
       }
     >
       <div className="page-stack">
-        {showOverview && <>
-          <div className="summary-kv-grid tabular">
-            <div className="summary-kv">
-              <span className="muted">主机 / 架构</span>
-              <span>{`${node?.hostname || "-"} · ${node?.arch || "-"}`}</span>
-            </div>
-            <div className="summary-kv">
-              <span className="muted">内核 / Agent 版本</span>
-              <span>{`${node?.kernel_release || "-"} · v${node?.agent_version || "-"}`}</span>
-            </div>
-            <div className="summary-kv">
-              <span className="muted">PPPoE 在线时长</span>
-              <span>{pppoeUptime !== null ? formatDurationSecs(pppoeUptime) : "无 PPPoE 接口"}</span>
-            </div>
-            <div className="summary-kv">
-              <span className="muted">数据年龄 / 采集时间</span>
-              <span>{`${formatDataAge(node?.last_sample_at_ms ?? null, estimatedServerNowMs)} · ${sampleTimestampText}`}</span>
-            </div>
-            <div className="summary-kv">
-              <span className="muted">CPU / SoftIRQ 时间占比</span>
-              <span>
-                {node
-                  ? `${formatPercentDatum(node.cpu_utilization)} / ${formatPercentDatum(node.softirq_pct)}`
-                  : "无数据"}
-              </span>
-            </div>
-            <div className="summary-kv">
-              <span className="muted">Conntrack 使用率</span>
-              <span>
-                {conntrack?.capacity_available
-                  ? `${formatPercentDatum(conntrack.utilization_pct)} (${formatCountDatum(conntrack.count)}/${formatCountDatum(conntrack.max)})`
-                  : conntrack
-                    ? formatModuleStateLabel(conntrack.module_state)
-                    : "无数据"}
-              </span>
-            </div>
+        {showOverview && (
+          <div className="node-vitals tabular">
+            <span>CPU <b>{node ? formatPercentDatum(node.cpu_utilization) : "—"}</b></span>
+            <span>SoftIRQ <b>{node ? formatPercentDatum(node.softirq_pct) : "—"}</b></span>
+            <span>Conntrack <b>{conntrack?.capacity_available ? formatPercentDatum(conntrack.utilization_pct)
+              : conntrack ? formatModuleStateLabel(conntrack.module_state) : "—"}</b></span>
+            <span title={sampleTimestampText}>采样 <b>{formatDataAge(node?.last_sample_at_ms ?? null, estimatedServerNowMs)}</b></span>
+            {pppoeUptime !== null && <span>PPPoE <b>{formatDurationSecs(pppoeUptime)}</b></span>}
+            {issues.length > 0 && <a href="#module-health">需关注的模块 {issues.length}</a>}
           </div>
-
-          <div className="module-badges tabular">
-            <span className="muted">内核能力：</span>
-            {(node?.capabilities ?? []).length === 0 ? (
-              <span className="muted">无上报</span>
-            ) : (
-              (node?.capabilities ?? []).map((c) => (
-                <Tag key={`cap-${c.module_id}`} title={c.reason || undefined}>
-                  {`${c.module_id}:${formatModuleStateLabel(c.state)}${c.supports_details ? "·明细" : ""}`}
-                </Tag>
-              ))
-            )}
-          </div>
-        </>}
-
+        )}
         {showRange && <Toolbar aria-label="图表时间与指标" start={
-          <div className="module-badges tabular">
-            {RANGE_OPTIONS.map((opt) => (
-              <Button
-                key={opt.key}
-                size="small"
-                tone={!customRange && rangePreset === opt.key ? "accent" : "neutral"}
-                aria-pressed={!customRange && rangePreset === opt.key}
-                onClick={() => handleSelectRange(opt.key)}
-              >
-                {opt.label}
-              </Button>
-            ))}
+          <div className="module-badges tabular range-controls">
+            <div className="mode-switch" role="group" aria-label="历史时间范围">
+              {RANGE_OPTIONS.map((opt) => (
+                <Button
+                  key={opt.key}
+                  size="small"
+                  tone={!customRange && rangePreset === opt.key ? "accent" : "neutral"}
+                  aria-pressed={!customRange && rangePreset === opt.key}
+                  onClick={() => handleSelectRange(opt.key)}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
             {customRange && (
               <Button size="small" onClick={() => setCustomRange(null)}>
                 重置缩放
@@ -1559,17 +999,6 @@ export function NodeDetailPage({
                 ))
               )}
             </select>}
-            {effectiveLeases.length === 0 ? (
-              <span className="muted">常规监控</span>
-            ) : (
-              effectiveLeases.map((l) => (
-                <Tag key={l.lease_id}>
-                  {l.accepted
-                    ? `实时监控 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
-                    : `拒绝 ${l.module_id}: ${l.reason || "受限"}`}
-                </Tag>
-              ))
-            )}
             {!monitor && historyMode && historyData && (
               <>
                 <Tag>{`数据源 ${historyData.source_tier}`}</Tag>
@@ -1578,95 +1007,65 @@ export function NodeDetailPage({
                 {historyData.gaps.length > 0 && <Tag>{`缺口 ${historyData.gaps.length}`}</Tag>}
               </>
             )}
-            {memStats && (
-              <Tag>
-                {`Hub 内存 ${formatBytes(memStats.realtime_memory_bytes)} / 峰值 ${formatBytes(memStats.realtime_peak_memory_bytes)}`}
-              </Tag>
-            )}
-            {memStats && memStats.slow_client_disconnects > 0 && (
-              <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
-            )}
           </div>
         } />}
+        {showRange && (
+          <details className="node-diagnostics">
+            <summary>节点信息与采集诊断</summary>
+            <div className="node-facts tabular">
+              <span>主机 {node?.hostname || "—"} · {node?.arch || "—"}</span>
+              <span>内核 {node?.kernel_release || "—"}</span>
+              <span>Agent {node?.agent_version || "—"}</span>
+              <span>采集于 {sampleTimestampText}</span>
+              <span>{pppoeUptime !== null ? `PPPoE 在线 ${formatDurationSecs(pppoeUptime)}` : "无 PPPoE 接口"}</span>
+            </div>
+            <div className="module-badges">
+              <span className="muted">内核能力：</span>
+              {(node?.capabilities ?? []).length === 0 ? (
+                <span className="muted">无上报</span>
+              ) : (
+                (node?.capabilities ?? []).map((c) => (
+                  <Tag key={`cap-${c.module_id}`} title={c.reason || undefined}>
+                    {`${c.module_id}:${formatModuleStateLabel(c.state)}${c.supports_details ? "·明细" : ""}`}
+                  </Tag>
+                ))
+              )}
+            </div>
+            <div className="module-badges tabular">
+              {effectiveLeases.length === 0 ? (
+                <span className="muted">常规监控</span>
+              ) : (
+                effectiveLeases.map((l) => (
+                  <Tag key={l.lease_id}>
+                    {l.accepted
+                      ? `实时监控 ${l.module_id} ${l.effective_interval_ms}ms (x${l.subscriber_count}${l.effective_include_details ? " · 明细" : ""})`
+                      : `拒绝 ${l.module_id}: ${l.reason || "受限"}`}
+                  </Tag>
+                ))
+              )}
+              {memStats && (
+                <Tag>
+                  {`Hub 内存 ${formatBytes(memStats.realtime_memory_bytes)} / 峰值 ${formatBytes(memStats.realtime_peak_memory_bytes)}`}
+                </Tag>
+              )}
+              {memStats && memStats.slow_client_disconnects > 0 && (
+                <Tag>{`慢客户端断开 ${memStats.slow_client_disconnects}`}</Tag>
+              )}
+            </div>
+          </details>
+        )}
         {showOverview && historyMode && historyError && <Alert tone="error" title={historyError} />}
 
         {showOverview && <>
           <div className="charts-grid">
-            <Card>
-              <div className="cursor-bar tabular">
-                <span>
-                  {historyMode && historyData
-                    ? `历史趋势 · ${activeCpu}（${historyData.source_tier} · ${Math.round(historyData.granularity_ms / 1000)}s）`
-                    : `实时监控 · ${activeCpu}`}
-                </span>
-                <span>{cpuReadout}</span>
-              </div>
-              <UPlotBridge
-                ref={cpuChartRef}
-                title="CPU、SoftIRQ 与 IOwait 时间占比 (%)"
-                labels={["CPU", "SoftIRQ%", "IOwait%"]}
-                unit="%"
-                themeKey={theme}
-                syncKey={SYNC_KEY}
-                initialData={cpuChartData}
-                onCursorReadout={onCpuCursor}
-                onZoomRange={handleZoomRange}
-              />
-            </Card>
-
-            <Card>
-              <div className="cursor-bar tabular">
-                <span>{`SoftIRQ 触发频次（非 CPU 占比） · ${activeCpu}`}</span>
-                <span>{softirqRateReadout}</span>
-              </div>
-              <UPlotBridge
-                ref={softirqRateChartRef}
-                title="NET_RX / NET_TX 次数/秒"
-                labels={["NET_RX", "NET_TX"]}
-                unit="/s"
-                themeKey={theme}
-                syncKey={SYNC_KEY}
-                initialData={softirqRateChartData}
-                onCursorReadout={onSoftirqRateCursor}
-                onZoomRange={handleZoomRange}
-              />
-            </Card>
-
-            <Card>
-              <div className="cursor-bar tabular">
-                <span>{`接口吞吐 · ${activeIface || "无"}`}</span>
-                <span>{netReadout}</span>
-              </div>
-              <UPlotBridge
-                ref={netChartRef}
-                title="接口吞吐"
-                labels={["RX", "TX"]}
-                unit="B/s"
-                themeKey={theme}
-                syncKey={SYNC_KEY}
-                initialData={netChartData}
-                onCursorReadout={onNetCursor}
-                onZoomRange={handleZoomRange}
-              />
-            </Card>
-
-            <Card>
-              <div className="cursor-bar tabular">
-                <span>{`接口包速率 · ${activeIface || "无"}`}</span>
-                <span>{ppsReadout}</span>
-              </div>
-              <UPlotBridge
-                ref={ppsChartRef}
-                title="接口 PPS (pkt/s)"
-                labels={["RX PPS", "TX PPS"]}
-                unit=" pps"
-                themeKey={theme}
-                syncKey={SYNC_KEY}
-                initialData={ppsChartData}
-                onCursorReadout={onPpsCursor}
-                onZoomRange={handleZoomRange}
-              />
-            </Card>
+            <ChartPanel {...sharedChart} title="CPU 时间占比" context={cpuContext}
+              labels={["CPU", "SoftIRQ", "IOwait"]} unit="%" data={cpuChartData} />
+            <ChartPanel {...sharedChart} title="SoftIRQ 触发频次" context={cpuContext}
+              labels={["↑ NET_TX", "↓ NET_RX"]} unit="/s" data={softirqRateChartData} />
+            <ChartPanel {...sharedChart} title="接口吞吐" context={ifaceContext}
+              labels={["↑ 发送", "↓ 接收"]} unit="B/s" data={netChartData} />
+            <ChartPanel {...sharedChart} title="接口包速率" context={ifaceContext}
+              labels={["↑ 发送", "↓ 接收"]} unit=" pps" data={ppsChartData} />
           </div>
 
           <div className="charts-grid">
@@ -1679,7 +1078,9 @@ export function NodeDetailPage({
                 <span className="muted">暂无 Conntrack 上报</span>
               ) : (
                 <div style={{ display: "grid", gap: 8 }}>
-                  {conntrack.reason && <Alert tone="info" title={conntrack.reason} />}
+                  {conntrack.reason && <details className="node-diagnostics">
+                    <summary>Conntrack 采集诊断</summary><code>{conntrack.reason}</code>
+                  </details>}
                   <div className="summary-kv-grid tabular">
                     <div className="summary-kv">
                       <span className="muted">当前 / 上限</span>
@@ -1723,90 +1124,26 @@ export function NodeDetailPage({
                     : "未配置或暂无探测结果"}
                 </span>
               ) : (
-                <DataTable<ProbeTargetSummaryDto>
+                <DetailTable<ProbeTargetSummaryDto>
                   rowKey={(r) => `${r.protocol}-${r.target}`}
-                  size="small"
-                  pagination={false}
                   columns={probeColumns}
                   dataSource={probes}
-                  scroll={{ x: 760 }}
+                  width={760}
                 />
               )}
             </Card>
           </div>
         </>}
 
-        {showOverview && <h2 className="section-title">模块状态</h2>}
-        {subTab === "flows" && (
-          <div className="topbar-group">
-            <Button size="small" onClick={handleTogglePause}>
-              {flowPaused ? "恢复明细" : "暂停明细"}
-            </Button>
-            <Input
-              aria-label="筛选连接明细"
-              placeholder="筛选 IP / 端口 / 状态"
-              value={flowFilter}
-              onChange={(e) => setFlowFilter(e.target.value)}
-              style={{ width: 220 }}
-            />
-          </div>
-        )}
+        {showOverview && <h2 className="section-title" id="module-health">模块状态</h2>}
         {subTab === "clients" && (
-          <div className="topbar-group">
-            <Button
-              size="small"
-              aria-pressed={!clientsHistoryMode}
-              onClick={() => onClientsHistoryModeChange(false)}
-            >
-              实时监控
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={clientsHistoryMode}
-              onClick={() => onClientsHistoryModeChange(true)}
-            >
-              历史查询
-            </Button>
-            {clientsHistoryMode &&
-              ([1, 7, 30] as const).map((days) => (
-                <Button
-                  key={days}
-                  size="small"
-                  aria-pressed={lanClientsRangeDays === days}
-                  onClick={() => setLanClientsRangeDays(days)}
-                >
-                  {`${days}天`}
-                </Button>
-              ))}
-          </div>
+          <TrafficRange history={clientsHistoryMode} days={lanClientsRangeDays}
+            onHistory={onClientsHistoryModeChange} onDays={setLanClientsRangeDays} />
         )}
         {subTab === "domains" && (
-          <div className="topbar-group">
-            <Button
-              size="small"
-              aria-pressed={!domainsHistoryMode}
-              onClick={() => onDomainsHistoryModeChange(false)}
-            >
-              实时监控
-            </Button>
-            <Button
-              size="small"
-              aria-pressed={domainsHistoryMode}
-              onClick={() => onDomainsHistoryModeChange(true)}
-            >
-              历史查询
-            </Button>
-            {domainsHistoryMode &&
-              ([1, 7, 30] as const).map((days) => (
-                <Button
-                  key={days}
-                  size="small"
-                  aria-pressed={domainsRangeDays === days}
-                  onClick={() => setDomainsRangeDays(days)}
-                >
-                  {`${days}天`}
-                </Button>
-              ))}
+          <div className="topbar-group domain-filters">
+            <TrafficRange history={domainsHistoryMode} days={domainsRangeDays}
+              onHistory={onDomainsHistoryModeChange} onDays={setDomainsRangeDays} />
             <select
               aria-label="筛选观测点"
               className="detail-select"
@@ -1844,29 +1181,17 @@ export function NodeDetailPage({
             </select>
           </div>
         )}
-        {subTab === "topology" && (
-          <Input
-            aria-label="筛选路由"
-            placeholder="筛选目的 / 网关 / 接口 / 表ID"
-            value={routeFilter}
-            onChange={(e) => setRouteFilter(e.target.value)}
-            style={{ width: 240 }}
-          />
-        )}
-
         {monitor ? (
           <SystemMonitor key={JSON.stringify([nodeId, monitor.id, spanMs, customRange])}
             monitor={monitor} nodeId={nodeId} theme={theme} online={node?.online === true}
             hidden={pageHidden} spanMs={spanMs} range={customRange}
             reason={node?.modules.find((m) => m.module_id === "sys")?.reason} />
         ) : subTab === "metrics" ? (
-          <DataTable<ModuleHealthDto>
-            rowKey="module_id"
-            size="small"
-            pagination={false}
+          <DetailTable<ModuleHealthDto>
+            rowKey={r => r.module_id}
             columns={moduleColumns}
             dataSource={node?.modules ?? []}
-            scroll={{ x: 860 }}
+            width={860}
           />
         ) : subTab === "memory" ? (
           <MemoryPanel
@@ -1881,272 +1206,99 @@ export function NodeDetailPage({
             failed={memoryError}
           />
         ) : subTab === "flows" ? (
-          <div className="page-stack">
-            {flowPaused && (
-              <Alert tone="info" title="已冻结快照：已释放明细订阅，本地筛选基于冻结数据，基础指标继续实时监控。" />
-            )}
-            <div className="module-badges tabular">
-              {displayedFlow ? (
-                <>
-                  <Tag>{`快照 #${displayedFlow.snapshot_id}`}</Tag>
-                  <Tag>{`覆盖 ${displayedFlow.aggregation_coverage}`}</Tag>
-                  <Tag>{`扫描 ${displayedFlow.total_scanned} · 显示 ${filteredEntries.length}`}</Tag>
-                  {displayedFlow.display_truncated && <Tag>已截断显示</Tag>}
-                  {displayedFlow.scan_incomplete && <Tag>扫描未完整</Tag>}
-                  {displayedFlow.filter_scope && <Tag>{displayedFlow.filter_scope}</Tag>}
-                  {displayedFlow.tcp_state_counts.map((s) => (
-                    <Tag key={s.state}>{`${s.state}:${s.count}`}</Tag>
-                  ))}
-                  {displayedFlow.client_active_flows.slice(0, 8).map((c) => (
-                    <Tag key={`cli-${c.client_ip}`}>
-                      {`终端 ${c.client_ip}:${c.active_flows}${c.truncated ? "+" : ""}`}
-                    </Tag>
-                  ))}
-                </>
-              ) : (
-                <span className="muted">
-                  {historyMode ? "历史查询模式下不拉取实时连接明细" : "等待连接明细快照（需节点允许 allow_conntrack_details）"}
-                </span>
-              )}
-            </div>
-            <DataTable<FlowEntryDto>
-              rowKey={(row, idx) =>
-                `${row.src_ip}:${row.src_port}-${row.dst_ip}:${row.dst_port}-${row.nat_src_ip ?? ""}:${row.nat_src_port}-${row.nat_dst_ip ?? ""}:${row.nat_dst_port}-${row.proto}-${idx ?? 0}`
-              }
-              size="small"
-              pagination={false}
-              columns={flowColumns}
-              dataSource={filteredEntries}
-              scroll={{ x: 1020 }}
-            />
-          </div>
+          <FlowPanel live={liveFlow} paused={flowPaused} onPause={onFlowPausedChange}
+            online={node?.online === true} connected={wsState === "connected"}
+            lease={effectiveLeases.find(lease => lease.module_id === "conntrack")} />
         ) : subTab === "clients" ? (
           <div className="page-stack">
-          <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0}
-            tcReason={node?.online ? node.modules.find(m => m.module_id === "ebpf_net")?.reason : undefined}
-            theme={theme} hidden={pageHidden} />
-          <details open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
-            <summary>设备身份与策略明细</summary>
-          {showPolicies && (clientsHistoryMode ? (
-            <div className="page-stack">
-              {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
-              {lanClientsHistory?.truncated && (
-                <Alert
-                  tone="info"
-                  title={`当前显示 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。${
-                    lanClientsHistory.merged_rows
-                      ? `已合并 ${lanClientsHistory.merged_rows} 条记录（${formatBytes(lanClientsHistory.merged_bytes)}）。`
-                      : ""
-                  }`}
-                />
-              )}
-              <div className="module-badges tabular">
-                <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
-                <Tag>{`设备记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
-                <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
-                <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
-                <span className="muted">
-                  {lanClientsHistory?.source_note ?? "按小时汇总历史流量。"}
-                </span>
-              </div>
-              <div>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  设备历史流量排行
-                </h3>
-                <DataTable<LanClientHourlyRankDto>
-                  rowKey={(r) =>
-                    `${r.scope}-${r.observation_point}-${r.source}-${r.ip}-${r.mac}-${r.hostname}-${r.evidence}-${r.policy}-${r.is_overflow ? "ov" : "n"}`
-                  }
-                  size="small"
-                  pagination={false}
-                  columns={lanClientHistoryColumns}
-                  dataSource={lanClientsHistory?.clients ?? []}
-                  scroll={{ x: 1220 }}
-                />
-              </div>
-              <div>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  策略流量排行
-                </h3>
-                <DataTable<LanClientPolicyRankDto>
-                  rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}-${r.policy}`}
-                  size="small"
-                  pagination={false}
-                  columns={lanPolicyColumns}
-                  dataSource={lanClientsHistory?.policies ?? []}
-                  scroll={{ x: 760 }}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="page-stack">
-              {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
-              <div className="module-badges tabular">
-                <Tag>
-                  {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
-                </Tag>
-                <Tag>
-                  {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
-                </Tag>
-                <Tag>{`设备记录 ${lanClients?.clients.length ?? 0}`}</Tag>
-                {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
-              </div>
-              <DataTable<LanClientRankDto>
-                rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
-                size="small"
-                pagination={false}
-                columns={lanClientColumns}
-                dataSource={lanClients?.clients ?? []}
-                scroll={{ x: 1080 }}
-              />
-            </div>
-          ))}
-          </details>
+            <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0}
+              tcReason={node?.online ? node.modules.find(m => m.module_id === "ebpf_net")?.reason : undefined}
+              theme={theme} hidden={pageHidden} />
+            <details className="node-diagnostics" open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
+              <summary>设备身份与策略明细</summary>
+              {showPolicies && (clientsHistoryMode ? (
+                <div className="page-stack">
+                  {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
+                  {lanClientsHistory?.truncated && (
+                    <Alert
+                      tone="info"
+                      title={`当前显示 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。${
+                        lanClientsHistory.merged_rows
+                          ? `已合并 ${lanClientsHistory.merged_rows} 条记录（${formatBytes(lanClientsHistory.merged_bytes)}）。`
+                          : ""
+                      }`}
+                    />
+                  )}
+                  <div className="module-badges tabular">
+                    <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
+                    <Tag>{`设备记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
+                    <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
+                    <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
+                    <span className="muted">
+                      {lanClientsHistory?.source_note ?? "按小时汇总历史流量。"}
+                    </span>
+                  </div>
+                  <div>
+                    <h3 className="section-title" style={{ marginBottom: 6 }}>
+                      设备历史流量排行
+                    </h3>
+                    <DetailTable<LanClientHourlyRankDto>
+                      rowKey={(r) =>
+                        `${r.scope}-${r.observation_point}-${r.source}-${r.ip}-${r.mac}-${r.hostname}-${r.evidence}-${r.policy}-${r.is_overflow ? "ov" : "n"}`
+                      }
+                      columns={lanClientHistoryColumns}
+                      dataSource={lanClientsHistory?.clients ?? []}
+                      width={1220}
+                    />
+                  </div>
+                  <div>
+                    <h3 className="section-title" style={{ marginBottom: 6 }}>
+                      策略流量排行
+                    </h3>
+                    <DetailTable<LanClientPolicyRankDto>
+                      rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}-${r.policy}`}
+                      columns={lanPolicyColumns}
+                      dataSource={lanClientsHistory?.policies ?? []}
+                      width={760}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="page-stack">
+                  {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
+                  <div className="module-badges tabular">
+                    <Tag>
+                      {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
+                    </Tag>
+                    <Tag>
+                      {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
+                    </Tag>
+                    <Tag>{`设备记录 ${lanClients?.clients.length ?? 0}`}</Tag>
+                    {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
+                  </div>
+                  <DetailTable<LanClientRankDto>
+                    rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
+                    columns={lanClientColumns}
+                    dataSource={lanClients?.clients ?? []}
+                    width={1080}
+                  />
+                </div>
+              ))}
+            </details>
           </div>
         ) : subTab === "domains" ? (
-          domainsHistoryMode ? (
-            <div className="page-stack">
-              {domainsErr && <Alert tone="error" title={domainsErr} />}
-              <Alert
-                tone="info"
-                title={`历史排行按小时汇总，部分已识别的域名可能合并为「其他域名」。流量为估算值，不适用于精确计费。${
-                  domainsHistory?.merged_rows
-                    ? `该节点在此时段内因超出统计上限合并了 ${domainsHistory.merged_rows} 条记录（${formatBytes(domainsHistory.merged_bytes)}）。`
-                    : ""
-                }`}
-              />
-              {domainsHistory?.truncated && (
-                <Alert
-                  tone="info"
-                  title={`部分记录已合并或未显示，当前显示 ${domainsHistory.returned_domains} / ${domainsHistory.total_domains} 项。`}
-                />
-              )}
-              <div className="module-badges tabular">
-                <Tag>{`保留期 ${domainsHistory?.retention_days ?? 30} 天`}</Tag>
-                <Tag>{`排行记录 ${domainsHistory?.total_domains ?? 0}`}</Tag>
-                <Tag>{`观测分组 ${domainsHistory?.coverage_by_obs.length ?? 0}`}</Tag>
-                <Tag>{`每小时统计记录 ${domainsHistory?.hourly.length ?? 0}`}</Tag>
-                {domainsHistory?.coverage_by_obs.length === 0 && <Tag>归属覆盖率无数据</Tag>}
-                <span className="muted">
-                  {domainsHistory?.source_note ?? "按小时汇总历史流量。"}
-                </span>
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  各观测点的流量与归属覆盖率
-                </h3>
-                {!domainsHistory ? (
-                  !domainsErr && <span className="muted">正在读取域名流量…</span>
-                ) : domainsHistory.coverage_by_obs.length === 0 ? (
-                  <span className="muted">当前筛选范围内暂无观测流量，无法计算归属覆盖率。</span>
-                ) : (
-                  <DataTable<DomainObsCoverageDto>
-                    rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}`}
-                    size="small"
-                    pagination={false}
-                    columns={domainCoverageColumns}
-                    dataSource={domainsHistory?.coverage_by_obs ?? []}
-                    scroll={{ x: 1020 }}
-                  />
-                )}
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  域名流量排行（估算）
-                </h3>
-                <DataTable<DomainRow>
-                  rowKey={(r) =>
-                    `${r.scope}-${r.observation_point}-${r.direction}-${r.source}-${r.domain}-${r.evidence}-${r.metering_coverage}`
-                  }
-                  size="small"
-                  pagination={false}
-                  columns={domainColumns}
-                  dataSource={domainsHistory?.domains ?? []}
-                  scroll={{ x: 980 }}
-                />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  每小时流量与归属覆盖率
-                </h3>
-                <DataTable<DomainHourlyBucketDto>
-                  rowKey={(r) => `${r.bucket_start_ms}-${r.scope}-${r.observation_point}`}
-                  size="small"
-                  pagination={false}
-                  columns={domainHourlyColumns}
-                  dataSource={domainsHistory?.hourly ?? []}
-                  scroll={{ x: 1120 }}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="page-stack">
-              {domainsErr && <Alert tone="error" title={domainsErr} />}
-              {domainsLive?.reason && <Alert tone="info" title={domainsLive.reason} />}
-              {domainsLive?.estimated && (
-                <Alert
-                  tone="info"
-                  title="当前排行含估算流量，部分已识别的域名可能合并为「其他域名」。"
-                />
-              )}
-              <div className="module-badges tabular">
-                <Tag>{`状态 ${formatModuleStateLabel(domainsLive?.module_state ?? "no_data")}`}</Tag>
-                <Tag>{`计量覆盖 ${formatCoverageLabel(domainsLive?.coverage ?? "unspecified")}`}</Tag>
-                <Tag>{`排行记录 ${domainsLive?.domains.length ?? 0}`}</Tag>
-                {domainsLive?.coverage_by_obs.length === 0 && <Tag>归属覆盖率无数据</Tag>}
-                {domainsLive?.source_note && <span className="muted">{domainsLive.source_note}</span>}
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  各观测点的流量与归属覆盖率
-                </h3>
-                {!domainsLive ? (
-                  !domainsErr && <span className="muted">正在读取域名流量…</span>
-                ) : domainsLive.coverage_by_obs.length === 0 ? (
-                  <span className="muted">当前筛选范围内暂无观测流量，无法计算归属覆盖率。</span>
-                ) : (
-                  <DataTable<DomainObsCoverageDto>
-                    rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}`}
-                    size="small"
-                    pagination={false}
-                    columns={domainCoverageColumns}
-                    dataSource={domainsLive?.coverage_by_obs ?? []}
-                    scroll={{ x: 1020 }}
-                  />
-                )}
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <h3 className="section-title" style={{ marginBottom: 6 }}>
-                  域名流量排行（估算）
-                </h3>
-                <DataTable<DomainRow>
-                  rowKey={(r) =>
-                    `${r.scope}-${r.observation_point}-${r.direction}-${r.source}-${r.domain}-${r.evidence}-${r.metering_coverage}`
-                  }
-                  size="small"
-                  pagination={false}
-                  columns={domainColumns}
-                  dataSource={domainsLive?.domains ?? []}
-                  scroll={{ x: 980 }}
-                />
-              </div>
-            </div>
-          )
+          domainsErr ? <Alert tone="error" title={domainsErr} />
+          : !domains ? <span className="muted" role="status">正在读取域名流量…</span>
+          : <DomainsPanel data={domains} />
         ) : subTab === "terminal" || subTab === "shell" ? (
           <Suspense fallback={<span className="muted">加载终端…</span>}>
             <RemoteTerminal key={nodeId + ":" + subTab} nodeId={nodeId} csrfToken={csrfToken}
               shell={subTab === "shell"} online={node?.online === true} />
           </Suspense>
-        ) : subTab === "processes" || subTab === "agent" ? (
-          historyMode ? (
-            <div className="topbar-group">
-              <Alert tone="info" title="未保存进程历史。请切回实时监控查看当前进程。" />
-              <Button size="small" onClick={() => handleSelectRange("live")}>返回实时监控</Button>
-            </div>
-          ) : subTab === "agent" ? (
+        ) : subTab === "agent" ? (
             <AgentDiagnostics key={nodeId} nodeId={nodeId} csrfToken={csrfToken}
               active={!pageHidden && node?.online === true && wsState === "connected"} theme={theme} />
-          ) : (
+        ) : subTab === "processes" ? (
             <ProcessManagement
               onDiagnostics={() => onSubTabChange("agent")}
               key={nodeId}
@@ -2164,7 +1316,6 @@ export function NodeDetailPage({
                 onSubTabChange("systemd");
               }}
             />
-          )
         ) : subTab === "dhcp" ? (
           <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
         ) : subTab === "disks" ? (
@@ -2192,82 +1343,7 @@ export function NodeDetailPage({
             initialTarget={serviceTarget?.nodeId === nodeId ? serviceTarget : undefined}
           />
         ) : (
-          <div className="page-stack">
-            {topology && (topology.coverage !== "full" || topology.degraded_reason) && (
-              <Alert
-                tone="info"
-                title={`拓扑采集降级（${topology.coverage}）：${topology.degraded_reason || "部分数据不可用"}`}
-              />
-            )}
-            <div className="module-badges tabular">
-              {topology ? (
-                <>
-                  <Tag>{`快照 #${topology.snapshot_seq}`}</Tag>
-                  <Tag>{`覆盖 ${topology.coverage}`}</Tag>
-                  <Tag>{`接口 ${topology.interfaces.length}`}</Tag>
-                  <Tag>{`WireGuard ${topology.wg_peers.length}`}</Tag>
-                  <Tag>{`路由 ${filteredRoutes.length} / ${topology.routes.length}`}</Tag>
-                  <Tag>{`邻居 ${topology.neighbors.length}`}</Tag>
-                </>
-              ) : (
-                <span className="muted">等待网络拓扑快照...</span>
-              )}
-            </div>
-            <div>
-              <h3 className="section-title" style={{ marginBottom: 6 }}>
-                网络接口
-              </h3>
-              <DataTable<InterfaceInfoDto>
-                rowKey={(r) => `${r.name}-${r.ifindex}`}
-                size="small"
-                pagination={false}
-                columns={ifaceColumns}
-                dataSource={topology?.interfaces ?? []}
-                scroll={{ x: 900 }}
-              />
-            </div>
-            <div>
-              <h3 className="section-title" style={{ marginBottom: 6 }}>
-                WireGuard Peers
-              </h3>
-              <DataTable<WireGuardPeerDto>
-                rowKey={(r) => `${r.iface}-${r.public_key_b64}`}
-                size="small"
-                pagination={false}
-                columns={wgColumns}
-                dataSource={topology?.wg_peers ?? []}
-                scroll={{ x: 910 }}
-              />
-            </div>
-            <div>
-              <h3 className="section-title" style={{ marginBottom: 6 }}>
-                路由表
-              </h3>
-              <DataTable<RouteEntryDto>
-                rowKey={(r, idx) =>
-                  `${r.table_id}-${r.dst_ip}/${r.prefix_len}-${r.gateway_ip}-${r.out_iface}-${r.metric}-${idx ?? 0}`
-                }
-                size="small"
-                pagination={false}
-                columns={routeColumns}
-                dataSource={filteredRoutes}
-                scroll={{ x: 640 }}
-              />
-            </div>
-            <div>
-              <h3 className="section-title" style={{ marginBottom: 6 }}>
-                邻居表
-              </h3>
-              <DataTable<NeighborEntryDto>
-                rowKey={(r) => `${r.iface}-${r.ip}`}
-                size="small"
-                pagination={false}
-                columns={neighborColumns}
-                dataSource={topology?.neighbors ?? []}
-                scroll={{ x: 580 }}
-              />
-            </div>
-          </div>
+          <TopologyPanel topology={topology} online={node?.online === true} />
         )}
       </div>
     </PageLayout>

@@ -51,6 +51,12 @@ async function run() {
     for (const [level, value] of [["normal", 79], ["warning", 80], ["danger", 90]]) {
       await panel.locator(`[data-level="${level}"][aria-valuenow="${value}"]`).waitFor();
     }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const urgent = section("文件系统").getByRole("listitem").filter({ hasText: "/test-90" });
+    await urgent.getByText("/test-90", { exact: true }).waitFor();
+    await urgent.locator('[data-level="danger"][aria-valuenow="90"]').waitFor();
+    await urgent.getByText(/可用 10 B/).waitFor();
+    await page.setViewportSize({ width: 1280, height: 900 });
     const hidden = (value) => page.evaluate((hidden) => {
       Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
       document.dispatchEvent(new Event("visibilitychange"));

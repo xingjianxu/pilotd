@@ -5,7 +5,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
   try {
-    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    const page = await browser.newPage({ ignoreHTTPSErrors: true, colorScheme: "dark" });
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -35,13 +35,25 @@ async function run() {
       await main.getByRole("heading", { level: 1, name: title, exact: true }).waitFor();
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll("body, header, main, .page-stack")]
+        [...document.querySelectorAll("html, body, header, main, .page-stack")]
           .filter((el) => el.scrollWidth > el.clientWidth + 1)
           .map((el) => [el.tagName, el.scrollWidth, el.clientWidth]));
-      assert.deepEqual(overflow, [], title);
+      assert.deepEqual(overflow, [], `${title} @ ${page.viewportSize().width}px`);
     };
     const demands = () => page.evaluate(() =>
       window.__PILOTD_APP__.getSubscription().requests.map((r) => r.module_id));
+    const subscription = (view, modules) => page.waitForFunction(({ view, modules }) => {
+      const sub = window.__PILOTD_APP__?.getSubscription();
+      return sub?.view === view &&
+        JSON.stringify(sub.requests.map((r) => r.module_id)) === JSON.stringify(modules);
+    }, { view, modules });
+    const history = main.getByRole("button", { name: "历史查询", exact: true });
+    const realtime = main.getByRole("button", { name: "实时监控", exact: true });
+    const checkLiveOnly = async (modules) => {
+      await history.waitFor({ state: "hidden" });
+      await realtime.waitFor({ state: "hidden" });
+      await subscription("detail", modules);
+    };
     await resize(1920);
     for (const path of ["/nodes/test.example/missing.js", "/assets/missing.js", "/api/missing"]) {
       assert.equal((await page.request.get(process.argv[2] + path)).status(), 404);
@@ -51,6 +63,10 @@ async function run() {
     await button("登录").click();
     await checkPage("内存");
     checkPath("/nodes/dev-local/memory");
+    await button("浅色").waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("pilotd.theme")), null);
+    await page.emulateMedia({ colorScheme: "light" });
+    await button("深色").waitFor();
     await page.getByLabel("返回总览").click();
     await checkPage("多节点对比总览");
     checkPath("/");
@@ -62,12 +78,14 @@ async function run() {
     for (const id of ["dev-local", secondId]) {
       const row = nodes.getByRole("listitem").filter({ has: button(id) });
       await row.getByText("在线", { exact: true }).waitFor();
-      assert.match(await row.innerText(), /CPU 使用率/);
-      assert.match(await row.innerText(), /MEM 占用率/);
+      assert.match(await row.textContent(), /CPU 使用率/);
+      assert.match(await row.textContent(), /MEM 占用率/);
       assert.equal(await row.getByRole("button").count(), 1);
     }
     await main.getByLabel("趋势节点").selectOption(secondId);
-    await main.getByText(`节点: ${secondId}`, { exact: true }).waitFor();
+    await main.getByText(`节点: ${secondId}`, { exact: true }).first().waitFor();
+    await nodes.getByRole("listitem").filter({ has: button(secondId) })
+      .getByText("当前趋势", { exact: true }).waitFor();
     assert.deepEqual(await demands(), ["sys", "net_if"]);
     assert.ok(await page.evaluate((id) => window.__PILOTD_APP__.getSubscription().requests
       .every((r) => r.node_id === id && r.interval_ms === 1000), secondId));
@@ -78,11 +96,11 @@ async function run() {
       return series?.cpu.length >= 3;
     }, secondId);
     const now = Date.now();
-    const history = await page.request.get(process.argv[2] + "/api/v1/nodes/" +
+    const cpuHistory = await page.request.get(process.argv[2] + "/api/v1/nodes/" +
       encodeURIComponent(secondId) + "/history?metric_ids=sys.cpu.utilization&start_ms=" +
       (now - 60_000) + "&end_ms=" + (now + 1000));
-    assert.equal(history.status(), 200);
-    const data = await history.json();
+    assert.equal(cpuHistory.status(), 200);
+    const data = await cpuHistory.json();
     assert.equal(data.granularity_ms, 30000);
     assert.deepEqual(data.series.flatMap((s) => s.points), []);
     await nodeName(secondId).press("Enter");
@@ -165,20 +183,34 @@ async function run() {
     await resize(1024);
     await button("展开侧边栏").waitFor();
     await page.getByLabel("CPU 视图").selectOption("cores");
-    await button("历史查询").click();
+    await history.click();
     await page.getByLabel("CPU 视图").waitFor({ state: "hidden" });
-    assert.deepEqual(await demands(), []);
-    await button("实时监控").click();
+    await subscription("history", []);
+
+    // Navigating from a time range into a live view should change the wire
+    // requests and the controls together. Agent diagnostics polls over HTTP.
+    const agentQuery = page.waitForRequest((request) =>
+      new URL(request.url()).pathname.endsWith("/nodes/dev-local/processes") &&
+      request.method() === "POST" && request.postDataJSON()?.scope === "agent");
+    await button("Agent 诊断").click();
+    await checkPage("Agent 诊断");
+    await checkLiveOnly([]);
+    await agentQuery;
+
+    await button("节点概览").click();
+    await history.click();
+    await subscription("history", []);
     await button("实时连接明细").click();
     await checkPage("实时连接明细");
-    assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
+    await checkLiveOnly(["sys", "net_if", "conntrack"]);
     checkPath("/nodes/dev-local/flows");
     await page.goBack();
     await checkPage("节点概览");
-    assert.deepEqual(await demands(), ["sys", "net_if"]);
+    await realtime.click();
+    await subscription("detail", ["sys", "net_if"]);
     await page.goForward();
     await checkPage("实时连接明细");
-    assert.deepEqual(await demands(), ["sys", "net_if", "conntrack"]);
+    await checkLiveOnly(["sys", "net_if", "conntrack"]);
     await button("暂停明细").click();
     await button("恢复明细").waitFor();
     assert.deepEqual(await demands(), ["sys", "net_if"]);
@@ -192,6 +224,11 @@ async function run() {
     await navigate("节点概览");
     await button("深色").click();
     await button("浅色").waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("pilotd.theme")), "dark");
+    await page.reload();
+    await checkPage("节点概览");
+    // System remains light. Reload should restore the explicit dark choice.
+    await button("浅色").waitFor();
     await main.locator(".chart-host").first().waitFor();
     assert.equal(await main.locator(".charts-grid").first().evaluate((el) =>
       getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
@@ -201,6 +238,13 @@ async function run() {
     ]) {
       await navigate(name);
       assert.equal(await page.getByLabel("CPU 视图").count(), 0);
+      const hasHistory = ["磁盘 I/O", "资源压力 PSI", "硬件健康", "内网设备", "域名流量"].includes(name);
+      assert.equal(await history.count(), hasHistory ? 1 : 0, name);
+      for (const width of [1024, 1440]) {
+        await resize(width);
+        await checkPage(name);
+      }
+      await resize(390);
     }
     checkPath("/nodes/dev-local/shell");
     await button("打开导航").click();

@@ -22,8 +22,8 @@ export function DiskIoPanel({ series, theme, live, historyKey, selectHistory }: 
     name, series: metrics.get(`sys.disk_io.${id}`), scale,
   });
 
-  return <>
-    <div className="topbar-group">
+  return <div className="monitor-stack">
+    <div className="monitor-toolbar">
       <label htmlFor="disk-io-device">块设备</label>
       <select id="disk-io-device" className="detail-select" value={device}
         onChange={(e) => (selectHistory ?? setSelected)(e.target.value)}>
@@ -32,21 +32,21 @@ export function DiskIoPanel({ series, theme, live, historyKey, selectHistory }: 
       {live && metrics.get("sys.disk_io.in_flight")?.points.at(-1)?.value == null &&
         <span className="muted">设备当前不可用，显示已有采样</span>}
     </div>
-    <p className="muted">
-      等待时间包含排队和处理时间。没有相应读写完成的区间显示为空白。
-      繁忙度表示设备有 I/O 请求在处理的时间占比。
-    </p>
     <div className="charts-grid">
-      <MonitorChart title="读写吞吐" unit="B/s" theme={theme}
+      <MonitorChart title="读写吞吐" unit="B/s" theme={theme} live={live}
         lines={[line("read_bytes_rate", "读取"), line("write_bytes_rate", "写入")]} />
-      <MonitorChart title="读写 IOPS" unit="次/s" theme={theme}
+      <MonitorChart title="读写 IOPS" unit="次/s" theme={theme} live={live}
         lines={[line("read_ops_rate", "读取"), line("write_ops_rate", "写入")]} />
-      <MonitorChart title="平均等待时间" unit="ms" theme={theme}
+      <MonitorChart title="平均等待时间" unit="ms" theme={theme} live={live}
         lines={[line("read_await_ms", "读取"), line("write_await_ms", "写入")]} />
-      <MonitorChart title="设备繁忙度" unit="%" theme={theme}
+      <MonitorChart title="设备繁忙度" unit="%" theme={theme} live={live}
         lines={[line("busy_pct", "繁忙度")]} />
-      <MonitorChart title="队列与正在处理的请求" unit="个" theme={theme}
+      <MonitorChart title="队列与正在处理的请求" unit="个" theme={theme} live={live}
         lines={[line("queue_depth", "平均队列长度"), line("in_flight", live ? "采样在途" : "平均在途")]} />
     </div>
-  </>;
+    <details className="monitor-fold">
+      <summary>了解等待时间与繁忙度</summary>
+      <p className="muted">等待时间包含排队和处理时间。没有完成相应读写的区间留空。繁忙度表示设备有 I/O 请求在处理的时间占比。</p>
+    </details>
+  </div>;
 }

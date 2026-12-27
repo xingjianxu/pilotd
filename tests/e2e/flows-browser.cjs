@@ -1,0 +1,140 @@
+// Exercise the display and release paths with deterministic Conntrack snapshots.
+// Other WebSocket messages still come from the isolated Hub.
+const assert = require("node:assert/strict");
+const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
+
+async function run() {
+  const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
+    let consoleSocket;
+    await page.routeWebSocket("**/api/v1/ws", (socket) => {
+      consoleSocket = socket;
+      const hub = socket.connectToServer();
+      hub.onMessage((frame) => {
+        const message = JSON.parse(frame.toString());
+        if (message.type === "topology") return;
+        if (message.type === "flow_snapshot" || message.type === "flow_cleared") return;
+        // The synthetic collector snapshots model a granted lease. Keep the
+        // fixture's real Agent policy from masking the collector result.
+        const otherLeases = (leases) => (leases ?? []).filter(({ module_id }) => module_id !== "conntrack");
+        if (message.type === "lease_status") {
+          message.leases = otherLeases(message.leases);
+        } else if (message.type === "snapshot") {
+          for (const node of message.snapshot.nodes) node.active_leases = otherLeases(node.active_leases);
+        } else if (message.type === "delta") {
+          message.node.active_leases = otherLeases(message.node.active_leases);
+        }
+        socket.send(JSON.stringify(message));
+      });
+    });
+    await page.route("**/api/v1/network/names?**", (route) => route.fulfill({ json: {} }));
+
+    const nodeId = "dev-local";
+    const url = process.argv[2];
+    const main = page.getByRole("main");
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    await page.goto(url + "/nodes/dev-local/flows");
+    await page.getByLabel("访问密码", { exact: true }).fill("1");
+    await button("登录").click();
+    await main.getByRole("heading", { level: 1, name: "实时连接明细", exact: true }).waitFor();
+    await page.waitForFunction(() => window.__PILOTD_APP__?.getWsState() === "connected");
+
+    let snapshotId = 0;
+    const snapshot = (fields) => consoleSocket.send(JSON.stringify({
+      type: "flow_snapshot",
+      snapshot: {
+        node_id: nodeId,
+        snapshot_id: ++snapshotId,
+        collected_at_ms: Date.now(),
+        aggregation_coverage: "full",
+        filter_scope: "",
+        display_truncated: false,
+        scan_incomplete: false,
+        total_scanned: 0,
+        entries: [],
+        tcp_state_counts: [],
+        client_active_flows: [],
+        ...fields,
+      },
+    }));
+
+    const denialCode = "ctnetlink:permission_denied";
+    snapshot({
+      aggregation_coverage: "unavailable",
+      filter_scope: denialCode,
+      scan_incomplete: true,
+    });
+    await main.getByText(/权限不足/).first().waitFor();
+    assert.equal(await main.getByRole("table").count(), 0);
+    const diagnostic = main.locator("details").filter({ hasText: denialCode });
+    assert.equal(await diagnostic.evaluate((details) => details.open), false);
+    await diagnostic.locator("summary").click();
+    await diagnostic.getByText(denialCode, { exact: false }).waitFor();
+
+    snapshot({});
+    await main.getByText("当前没有活动连接", { exact: true }).waitFor();
+    assert.equal(await main.getByText(/权限不足/).count(), 0);
+
+    const flow = {
+      src_ip: "192.0.2.53", dst_ip: "198.51.100.94", src_port: 49152, dst_port: 443,
+      proto: 6, tcp_state: "ESTABLISHED", nat_src_ip: null, nat_src_port: 0,
+      nat_dst_ip: null, nat_dst_port: 0, fwmark: null, ctmark: null,
+      packets_orig: 0, packets_reply: 0, bytes_orig: 0, bytes_reply: 0, acct_available: true,
+    };
+    snapshot({ total_scanned: 1, entries: [flow] });
+    const row = main.getByText(flow.src_ip + ":" + flow.src_port, { exact: true });
+    await row.waitFor();
+    await button("暂停明细").click();
+    await button("恢复明细").waitFor();
+    await page.waitForFunction(() => {
+      const sub = window.__PILOTD_APP__?.getSubscription();
+      return sub?.view === "detail" &&
+        sub.requests.map((request) => request.module_id).join(",") === "sys,net_if";
+    });
+
+    consoleSocket.send(JSON.stringify({ type: "flow_cleared", node_id: nodeId }));
+    await page.waitForFunction((id) => !window.__PILOTD_APP__.getFlowState()[id], nodeId);
+    const search = main.getByLabel("筛选连接明细");
+    await search.fill("203.0.113.31");
+    await main.getByText(/没有匹配的连接/).first().waitFor();
+    await row.waitFor({ state: "hidden" });
+    await search.fill(flow.src_ip);
+    await row.waitFor();
+
+    await button("恢复明细").click();
+    await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()
+      .requests.some((request) => request.module_id === "conntrack" && request.include_details));
+    await row.waitFor({ state: "hidden" });
+    // The compact route filter belongs to the route section only.
+    await button("网络与拓扑").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    consoleSocket.send(JSON.stringify({ type: "topology", topology: {
+      node_id: nodeId, snapshot_seq: 1234, collected_at_ms: Date.now(), coverage: "full", degraded_reason: "",
+      interfaces: [{ name: "test0", ifindex: 5, mtu: 1500, kind: "veth", operstate: "up", pppoe_uptime_secs: null }],
+      wg_peers: [], neighbors: [],
+      routes: [{ dst_ip: "192.0.2.0", prefix_len: 24, gateway_ip: "", out_iface: "test0", metric: 1, table_id: 254 }],
+    } }));
+    await main.getByText(/快照 #1234/).waitFor();
+    await main.getByText("已连接", { exact: true }).waitFor();
+    await main.getByRole("link", { name: "路由 1" }).click();
+    const routes = main.getByRole("region", { name: /路由表/ });
+    const filter = routes.getByLabel("筛选路由");
+    await filter.fill("no-match");
+    await routes.getByText("没有匹配的路由").waitFor();
+    await filter.fill("test0");
+    await routes.getByText("192.0.2.0/24").waitFor();
+    await main.getByRole("region", { name: /网络接口/ }).getByText("test0").waitFor();
+    assert.equal(await main.getByRole("region", { name: /WireGuard/ }).getByRole("table").count(), 0);
+    assert.deepEqual(errors, []);
+    console.log("Conntrack permission, frozen filtering and topology navigation PASS");
+  } finally {
+    await browser.close();
+  }
+}
+
+run().catch((error) => { console.error(error); process.exitCode = 1; });

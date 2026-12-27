@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, DataTable, Input, type DataTableColumn } from "@bixlab/mtone";
+import { Alert, Button, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { CompactDetails, CompactFields, CompactList, CompactRow, useCompactLayout, type CompactField } from "../components/CompactList";
 import { ApiError } from "../api/client";
 import { fetchUsers, type UsersSnapshot, type UserView } from "../api/users";
 import { formatDurationSecs } from "../stores/overviewStore";
 
 type Props = { nodeId: string; online: boolean; pageHidden: boolean };
-type Row = { key: number; cells: string[] };
+type Row = { key: number; cells: string[]; status?: string };
+const PAGE_SIZE = 40;
+const ACCOUNT_COLUMNS = [0, 4, 5, 6];
+const ACCOUNT_DETAILS = [1, 2, 3, 7, 8, 9];
 const tabs: Record<UserView, string> = {
   accounts: "系统用户", sessions: "在线会话", history: "登录历史", failures: "认证失败",
 };
@@ -45,7 +49,7 @@ const time = (seconds: number | null) => seconds == null ? "" : new Date(seconds
 
 function rows(data: UsersSnapshot): Row[] {
   if (data.view === "accounts") {
-    return data.accounts.map((r, key) => ({ key, cells: [
+    return data.accounts.map((r, key) => ({ key, status: r.status, cells: [
       r.user, String(r.uid), [r.primary_group, r.gid].filter((v) => v !== "").join(" / "),
       r.groups.join(", "), statuses[r.status] ?? "未知", time(r.last_login),
       [r.last_host, r.last_tty].filter(Boolean).join(" / "), r.last_source, r.home, r.shell,
@@ -67,6 +71,18 @@ function rows(data: UsersSnapshot): Row[] {
   ] }));
 }
 
+function renderValue(row: Row, index: number) {
+  if (row.status && index === 4) {
+    const tone = ["empty", "expired", "locked"].includes(row.status) ? "warning" : undefined;
+    return <Tag tone={tone}>{row.cells[index]}</Tag>;
+  }
+  return <span className="disk-code tabular">{row.cells[index] || "—"}</span>;
+}
+
+function userFields(row: Row, view: UserView, indexes: number[]): CompactField[] {
+  return indexes.map((index) => [headings[view][index][0], renderValue(row, index)]);
+}
+
 export function Users(props: Props) {
   const [view, setView] = useState<UserView>("accounts");
   return (
@@ -84,6 +100,7 @@ export function Users(props: Props) {
 }
 
 function UserTable({ nodeId, online, pageHidden, view }: Props & { view: UserView }) {
+  const compact = useCompactLayout();
   const [data, setData] = useState<UsersSnapshot | null>(null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -117,16 +134,24 @@ function UserTable({ nodeId, online, pageHidden, view }: Props & { view: UserVie
   const all = useMemo(() => data ? rows(data) : [], [data]);
   const query = search.trim().toLowerCase();
   const visible = query ? all.filter((r) => r.cells.some((v) => v.toLowerCase().includes(query))) : all;
-  const columns: DataTableColumn<Row>[] = headings[view].map(([title, width], index) => ({
-    title, width, key: title, render: (_, row) => (
-      <span className="disk-code tabular">{row.cells[index] || "—"}</span>
-    ),
-  }));
+  const indexes = view === "accounts" ? ACCOUNT_COLUMNS : headings[view].map((_, index) => index);
+  const columns: DataTableColumn<Row>[] = indexes.map((index) => {
+    const [title, width] = headings[view][index];
+    return { title, width, key: title, render: (_, row) => renderValue(row, index) };
+  });
+  if (view === "accounts") {
+    columns.push({
+      title: "明细", key: "details", width: 120,
+      render: (_, row) => <CompactDetails fields={userFields(row, view, ACCOUNT_DETAILS)} />,
+    });
+  }
+  const emptyText = query ? "没有符合搜索条件的记录" : "当前数据源暂无记录";
+
   return (
     <>
-      <div className="topbar">
+      <div className="topbar ops-lookup">
         <div className="topbar-group">
-          <Input aria-label="搜索用户与登录" placeholder="搜索当前表格" value={search}
+          <Input className="ops-search" aria-label="搜索用户与登录" placeholder="搜索当前表格" value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
           {data && <span className="muted tabular">{visible.length} / {all.length} 条</span>}
         </div>
@@ -147,12 +172,28 @@ function UserTable({ nodeId, online, pageHidden, view }: Props & { view: UserVie
             {view === "sessions" && " 时长按采集时刻计算。未报告空闲时间时显示 —。"}
             {view === "failures" && " 次数按本次返回的全部记录统计。"}
           </div>
-          <DataTable<Row> size="small" rowKey="key" columns={columns} dataSource={visible}
-            locale={{ emptyText: query ? "没有符合搜索条件的记录" : "当前数据源暂无记录" }}
-            scroll={{ x: headings[view].reduce((sum, [, width]) => sum + width, 0) }}
-            pagination={{ current: Math.min(page, Math.max(1, Math.ceil(visible.length / 40))),
-              onPageChange: setPage, pageSize: 40, hideOnSinglePage: true, showSizeChanger: false, size: "sm" }}
-          />
+          {compact ? (
+            <CompactList rows={visible} rowKey={(row) => row.key} page={page} onPageChange={setPage}
+              pageSize={PAGE_SIZE} emptyText={emptyText}
+              render={(row) => view === "accounts" ? (
+                <CompactRow label={row.cells[0]} badge={renderValue(row, 4)}
+                  details={<CompactDetails fields={userFields(row, view, ACCOUNT_DETAILS)} />}>
+                  <CompactFields fields={userFields(row, view, [5, 6])} />
+                </CompactRow>
+              ) : (
+                <CompactRow label={row.cells[view === "failures" ? 1 : 0] || "未知用户"}>
+                  <CompactFields fields={userFields(row, view, view === "failures" ? [0, 2, 3, 4] : [3, 2, 1, 4, 5])} />
+                </CompactRow>
+              )} />
+          ) : (
+            <DataTable<Row> size="small" rowKey="key" columns={columns} dataSource={visible}
+              className={view === "accounts" ? "users-accounts-table" : undefined}
+              locale={{ emptyText }}
+              scroll={{ x: view === "accounts" ? 740 : headings[view].reduce((sum, [, width]) => sum + width, 0) }}
+              pagination={{ current: Math.min(page, Math.max(1, Math.ceil(visible.length / PAGE_SIZE))),
+                onPageChange: setPage, pageSize: PAGE_SIZE, hideOnSinglePage: true, showSizeChanger: false, size: "sm" }}
+            />
+          )}
         </>
       )}
     </>

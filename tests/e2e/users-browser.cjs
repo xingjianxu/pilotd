@@ -24,7 +24,8 @@ async function run() {
       ["登录历史", "history"], ["认证失败", "failures"],
     ]) {
       const [res] = await Promise.all([
-        page.waitForResponse((r) => r.url().endsWith("/users/" + view)), click(tab),
+        page.waitForResponse((r) => r.url().endsWith("/users/" + view)),
+        view === "accounts" ? click(tab) : panel.getByRole("button", { name: tab, exact: true }).click(),
       ]);
       assert.equal(res.headers()["cache-control"], "no-store");
       if (view === "accounts") {
@@ -32,6 +33,16 @@ async function run() {
         const search = panel.getByLabel("搜索用户与登录");
         await search.fill("root");
         await panel.getByText("root", { exact: true }).first().waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        const account = panel.getByRole("listitem").filter({
+          has: page.getByText("root", { exact: true }),
+        });
+        await account.getByText("最后登录", { exact: true }).waitFor();
+        await account.getByText("来源 / 终端", { exact: true }).waitFor();
+        await account.getByText("主目录", { exact: true }).waitFor({ state: "hidden" });
+        await account.getByText("详情", { exact: true }).click();
+        await account.getByText("主目录", { exact: true }).waitFor();
+        await page.setViewportSize({ width: 1280, height: 900 });
         await search.fill("no_such_search_value_117");
         await panel.getByText("没有符合搜索条件的记录").waitFor();
       }

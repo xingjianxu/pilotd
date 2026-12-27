@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import uPlot from "uplot";
 import { Button } from "@bixlab/mtone";
-import { formatBytes } from "../../stores/overviewStore";
+import { formatBytes } from "../../bytes";
+import { chartAxes, chartPadding } from "./chartAxes";
+import { formatChartTime } from "./chartDisplay";
 import { layers, lines, stack, summarize, swap, total, used, type MemoryData } from "./memoryData";
 
 export type Range = { start: number; end: number };
@@ -21,6 +23,8 @@ const bounds = (range: Range) => ({ min: range.start / 1000, max: range.end / 10
 export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const chart = useRef<uPlot | null>(null);
+  const statsId = useId();
+  const [showStats, setShowStats] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null);
   const [selection, setSelection] = useState<Range | null>(null);
   const history = Boolean(onZoom);
@@ -45,16 +49,14 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
     const el = host.current;
     if (!el) return;
     const styles = getComputedStyle(el);
-    const fg = styles.getPropertyValue("--mt-fg-secondary").trim() || "#777";
-    const grid = styles.getPropertyValue("--mt-border").trim() || "#8884";
-    const axis = { stroke: fg, grid: { stroke: grid }, ticks: { stroke: grid } };
     const transparent = { stroke: "transparent", width: 0, spanGaps: false, points: { show: false } };
     const plot = new uPlot({
       width: Math.max(el.clientWidth, 240),
       height: history ? 230 : 330,
       legend: { show: false },
       scales: { y: { range: (_u, _min, max) => [0, Math.max(1, max * 1.05)] } },
-      axes: [axis, { ...axis, size: 83, values: (_u, ticks) => ticks.map(v => formatBytes(v)) }],
+      padding: chartPadding,
+      axes: chartAxes(el, "B"),
       cursor: { drag: { x: true, y: false, setScale: false }, points: { show: false } },
       series: [
         {}, transparent,
@@ -115,8 +117,8 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
   const index = current ? rows.indexOf(current) : -1;
   const combined = columns.at(-1)?.[index] ?? columns.at(-2)?.[index] ?? 0;
   return <>
-    <div className="cursor-bar tabular">
-      <span>{current?.samples.size ? new Date(current.time).toLocaleString("zh-CN", { hour12: false }) : "无数据"}</span>
+    <div className="monitor-meta muted tabular memory-time">
+      <span>{current?.samples.size ? formatChartTime(current.time / 1000) : "无数据"}</span>
       <span>{data.notice}</span>
       {(zoomed || selection) && <Button size="small" onClick={() => {
         setSelection(null);
@@ -135,7 +137,11 @@ export function MemoryChart({ data, theme, disabled, toggle, onZoom, zoomed }: P
       })}
     </div>}
     {!hasStack && <p className="muted">暂无可用分层，仅展示基础指标。旧版 Agent 请升级后采集。</p>}
-    <div className="memory-table">
+    <Button className="memory-stats-toggle" size="small" aria-controls={statsId}
+      aria-expanded={showStats} onClick={() => setShowStats((show) => !show)}>
+      {showStats ? "收起区间统计" : "展开区间统计"}
+    </Button>
+    <div className="memory-table" id={statsId} data-expanded={showStats}>
       <table className="tabular">
         <thead><tr><th>指标</th><th>{cursor == null ? "最新" : "游标"}</th>
           <th>最小</th><th>平均</th><th>最大</th></tr></thead>

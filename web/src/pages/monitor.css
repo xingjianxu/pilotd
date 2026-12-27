@@ -1,0 +1,73 @@
+.monitor-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.monitor-meta,
+.monitor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.monitor-toolbar > select {
+  min-width: 0;
+}
+
+.monitor-meta {
+  font-size: 12px;
+}
+
+.monitor-switches button[aria-pressed="true"] {
+  color: var(--mt-accent-blue);
+  border-color: currentColor;
+  background-color: color-mix(in srgb, var(--mt-accent-blue) 9%, var(--mt-bg));
+  font-weight: 600;
+}
+
+.monitor-fold {
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-width: 0;
+}
+
+.monitor-fold > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.monitor-fold[open] > summary {
+  margin-bottom: 10px;
+}
+
+.monitor-fold > p {
+  margin: 8px 0 0;
+}
+
+.memory-toolbar {
+  justify-content: space-between;
+}
+
+.memory-time {
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.memory-panel .memory-stats-toggle {
+  display: none;
+}
+
+@media (max-width: 620px) {
+  .memory-panel .memory-stats-toggle {
+    display: inline-flex;
+    margin-top: 4px;
+  }
+
+  .memory-table[data-expanded="false"] :is(th, td):nth-child(n+3) {
+    display: none;
+  }
+}

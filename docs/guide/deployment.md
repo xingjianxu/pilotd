@@ -45,6 +45,24 @@ sha256sum -c SHA256SUMS
 cat manifest.json
 ```
 
+### 发布到 GitHub Release
+
+打包完成后，维护者可用已登录 GitHub 且具有仓库写权限的 `gh` 单独发布。先确认构建提交已推送至 `xingjianxu/pilotd`，再从仓库根目录预览。
+
+```bash
+./scripts/release-pacman.sh --dry-run
+```
+
+预览只做本地校验。核对仓库、标签、提交和文件名后，执行以下命令创建正式 Release。
+
+```bash
+./scripts/release-pacman.sh
+```
+
+脚本读取打包默认目录或 `$PILOTD_PKG_OUT_DIR`，也可用 `--package-dir <dir>` 指向打包时的 `--out-dir`。它核对 `manifest.json`、`SHA256SUMS` 和两个安装包的摘要，只上传这四个文件。保留的旧包不会上传。
+
+默认标签为 `v<pkgver>-<pkgrel>`（如 `v0.1.0-10`），指向清单中的 `git_sha`。可用 `--tag <新标签>` 指定其他名称。已有标签会中止发布。上传中断时先到 GitHub 检查是否留下草稿，再决定如何重试。
+
 ## 系统账户与目录权限隔离
 
 由 `deploy/sysusers.d/pilotd.conf` 与 `deploy/tmpfiles.d/pilotd.conf` 声明式创建：

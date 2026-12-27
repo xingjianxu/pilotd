@@ -39,6 +39,8 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 
 若来宾暂时不可用，保留打包结果，修复后运行 `./scripts/deploy-dev-agents.sh` 重试。脚本检查两台来宾的当前提交，已更新的来宾只需重新核验，较旧或无祖先关系的包会被拒绝。
 
+每次任务交付（含文档）须递增包版本。合并后执行 `./scripts/build-pacman.sh --publish`，两台 VM 验收通过后自动上传本次构建并核验 GitHub Latest。普通构建不上传。详见[发布与恢复步骤](../../docs/guide/deployment.md#发布到-github-release)。
+
 常用参数：
 
 - `--out-dir <dir>`：指定输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`）

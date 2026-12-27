@@ -39,6 +39,10 @@ api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$u
   jq -er .token >"$root/etc/agent.token"
 cat >>"$root/etc/agent.toml" <<CONF
 
+# Exercise multiple regular windows before the isolated network shuts down.
+[collector]
+default_interval_ms = 5000
+
 [ebpf]
 tc_lan_ifaces = ["lan0"]
 tc_wan_ifaces = ["wan0"]

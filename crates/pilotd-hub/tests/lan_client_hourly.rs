@@ -105,6 +105,7 @@ fn make_frame(session_id: &[u8], seq: u64, samples: Vec<MetricSample>) -> Teleme
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: samples.first().map(|s| s.collected_at_ms).unwrap_or(0),
                 samples,
@@ -417,7 +418,7 @@ async fn ingest_idempotency_cardinality_retention_and_rest_no_lease() {
     // Replay seq 1 (simulate lost ACK): must return AlreadyAcked(1) and NOT double-count.
     match ingest.enqueue_frame("router-1", f1).unwrap() {
         EnqueueOutcome::AlreadyAcked(seq) => assert_eq!(seq, 1),
-        EnqueueOutcome::PendingCommit(_) => panic!("expected AlreadyAcked on replay"),
+        _ => panic!("expected AlreadyAcked on replay"),
     }
 
     // Batch 2: DHCP reassignment of 10.0.0.10 to host-b (new identity) -> triggers overflow

@@ -53,6 +53,7 @@ fn make_sample(ts_ms: i64, metric_id: &str, pad: usize) -> MetricSample {
 
 fn make_batch(ts_ms: i64, pad: usize) -> MetricBatch {
     MetricBatch {
+        history_only: false,
         peer_windows: Vec::new(),
         created_at_ms: ts_ms,
         samples: vec![make_sample(ts_ms, "sys.cpu.utilization", pad)],
@@ -411,6 +412,7 @@ impl PilotdService for MockHub {
                     let _ = tx
                         .send(Ok(HubControl {
                             body: Some(HubCtrlBody::HelloAck(HelloAck {
+                                supports_realtime_metrics: true,
                                 conn_id: format!("c-{cid}"),
                                 acked_seq: acked,
                                 negotiated_in_flight_batches: h.max_in_flight_batches.clamp(1, 32),
@@ -462,7 +464,7 @@ impl PilotdService for MockHub {
                         cap.seqs.lock().unwrap().push(bf.seq);
                         bf.seq
                     }
-                    None => continue,
+                    Some(TelBody::Realtime(_)) | None => continue,
                 };
                 if stall.load(Ordering::SeqCst) {
                     hold.notified().await;
@@ -594,6 +596,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
     for i in 1..=5 {
         sample_tx
             .send(CollectedBatch {
+                delivery: pilotd_agent::scheduler::Delivery::Regular,
                 peer_windows: Vec::new(),
                 module_id: "sys".into(),
                 collected_at_ms: i * 1_000,

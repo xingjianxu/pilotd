@@ -102,10 +102,10 @@ async function run() {
     await noListRequests(1250);
     await expectResponse(() => hidden(false));
 
-    await click("历史查询（不提频）");
+    await click("历史查询");
     await page.getByText("未保存进程历史", { exact: false }).first().waitFor();
     await noListRequests(1250);
-    await expectResponse(() => click("实时图表"));
+    await expectResponse(() => click("实时监控"));
 
     await page.setViewportSize({ width: 390, height: 844 });
     await search.fill(parentName);

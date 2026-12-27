@@ -2,6 +2,8 @@
 
 面向 Arch Linux 软路由与多节点 Linux 主机的轻量级分布式性能监控系统，由中心汇总节点 `pilotd-hub`（单端口 HTTP/2 gRPC + REST + WebSocket + 内嵌 Web 前端）与轻量采集节点 `pilotd-agent`（零监听端口、零外部进程派生）组成。
 
+常规监控默认每 30 秒采集一次。打开 Web 实时监控后，所需模块默认每秒更新，历史记录仍按常规周期生成。两种周期均可在 [Agent 配置](docs/reference/agent-config.md#collector)或节点配置页面按模块设置。
+
 - **在线文档**：[https://xingjianxu.github.io/pilotd/](https://xingjianxu.github.io/pilotd/)
 - **系统架构基线**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **安全模型与暴露边界**：[docs/SECURITY.md](docs/SECURITY.md)
@@ -28,7 +30,7 @@ curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 
 ## 核心特性
 
-- 弱机低频模式下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，Arch 安装包通过 systemd 授予监测所需权限。
+- 弱机常规监控下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，Arch 安装包通过 systemd 授予监测所需权限。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。
 - 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。

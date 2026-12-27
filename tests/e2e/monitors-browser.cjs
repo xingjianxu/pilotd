@@ -70,7 +70,7 @@ async function run() {
       const paused = requests.length;
       await page.waitForTimeout(1200);
       assert.equal(requests.length, paused);
-      await click("实时图表");
+      await click("实时监控");
       await panel.getByText(/采样 \d/).waitFor();
       await click("节点概览");
       const left = requests.length;

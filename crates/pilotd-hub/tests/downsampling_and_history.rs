@@ -516,6 +516,13 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
             value: Some(Value::GaugeValue(42.0)),
         },
     );
+    // Simulate two pre-upgrade 10-second rows in the same recent bucket.
+    let (mut old_key, old_value) = b
+        .first_key_value()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    old_key.bucket_start_ms += 10_000;
+    b.insert(old_key, old_value);
     hub.db.commit_ingest_batch(&b, &[], &[]).unwrap();
     hub.ingest.rollup_now().await.unwrap();
 
@@ -559,7 +566,7 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     .await;
     assert_eq!(st_bad_pts, 400);
 
-    // Valid 1h query -> 10s tier, returns 42.0, zero boost leases acquired!
+    // Valid 1h query -> 30s tier, returns 42.0, zero boost leases acquired!
     let (st_ok, _, body) = http_get(
         hub.listen_addr,
         "GET",
@@ -573,7 +580,12 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     )
     .await;
     assert_eq!(st_ok, 200);
-    assert_eq!(body["source_tier"], "10s");
+    assert_eq!(body["source_tier"], "30s");
+    assert_eq!(body["granularity_ms"], 30_000);
+    assert_eq!(
+        body["series"][0]["points"][0]["covered_duration_ms"],
+        20_000
+    );
     assert_eq!(body["pending_recompute"], false);
     assert_eq!(body["series"][0]["points"][0]["weighted_mean"], 42.0);
     assert_eq!(hub.leases.all_active_count(), 0);

@@ -865,6 +865,8 @@ pub struct ModuleConfigDto {
     pub enabled: bool,
     pub interval_ms: u32,
     #[serde(default)]
+    pub realtime_interval_ms: u32,
+    #[serde(default)]
     pub topology_every_n: u32,
     #[serde(default)]
     pub details_allowed: bool,

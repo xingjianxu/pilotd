@@ -41,6 +41,10 @@ api -H "X-CSRF-Token: $csrf" -d '{"node_id":"dev-local","label":"isolated"}' "$u
 sed -i 's|probe_targets = \[\]|probe_targets = ["icmp://127.0.0.1"]|' "$root/etc/agent.toml"
 cat >>"$root/etc/agent.toml" <<CONF
 
+# Exercise multiple regular windows before the isolated network shuts down.
+[collector]
+default_interval_ms = 5000
+
 [ebpf]
 auto_detect = true
 obj_path = "$obj"

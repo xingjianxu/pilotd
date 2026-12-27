@@ -102,7 +102,7 @@ if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   second_id="second.router+with-a-long-node-id-for-layout-checks"
   api -H "X-CSRF-Token: $csrf" -d "$(jq -nc --arg id "$second_id" '{node_id:$id,label:"isolated"}')" "$url/tokens" |
     jq -er .token >"$root/etc/second.token"
-  sed -e "s/dev-local/$second_id/" -e 's|/data/agent"|/data/second"|' \
+  sed -e '/^default_interval_ms = /d' -e "s/dev-local/$second_id/" -e 's|/data/agent"|/data/second"|' \
       -e 's|/agent\.token|/second.token|' -e 's|/agent-status|/second-status|' \
       -e 's|/agent\.pid|/second.pid|' "$root/etc/agent.toml" >"$root/etc/second.toml"
   "$root/bin/pilotd-agent" --config "$root/etc/second.toml" >>"$root/logs/second.log" 2>&1 &

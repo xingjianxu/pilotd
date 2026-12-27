@@ -1,4 +1,5 @@
 mod observation;
+mod regular;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,8 +30,16 @@ use self::observation::{
     CollectionObservation, CollectionOutputSize, CollectionTick, Observations,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Regular,
+    RealtimeOnly,
+    HistoryOnly,
+}
+
 #[derive(Debug, Clone)]
 pub struct CollectedBatch {
+    pub delivery: Delivery,
     pub module_id: String,
     pub collected_at_ms: i64,
     pub samples: Vec<MetricSample>,
@@ -44,6 +53,7 @@ pub struct SchedulerConfig {
     pub policy: PolicyConfig,
     pub state_dir: PathBuf,
     pub default_interval_ms: u32,
+    pub collector: crate::config::CollectorSection,
     pub enable_all_by_default: bool,
     pub collect_timeout_ms: u64,
     pub shutdown_timeout_ms: u64,
@@ -57,7 +67,8 @@ impl Default for SchedulerConfig {
             limits: LimitsConfig::default(),
             policy: PolicyConfig::default(),
             state_dir: PathBuf::new(),
-            default_interval_ms: 15_000,
+            default_interval_ms: 30_000,
+            collector: Default::default(),
             enable_all_by_default: true,
             collect_timeout_ms: 5_000,
             shutdown_timeout_ms: 3_000,
@@ -96,6 +107,8 @@ struct SchedulerConfigState {
     last_ack_status: ConfigAckStatus,
     last_ack_reason: String,
     effective_modules: HashMap<String, ModuleSnapshotConfig>,
+    // Only Hub overrides belong in the on-disk snapshot. Zero means inherit.
+    realtime_overrides: HashMap<String, u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,13 +126,23 @@ pub(crate) struct ModuleDiagnostics {
 }
 
 #[derive(Clone)]
+struct Schedule {
+    config: EffectiveModuleConfig,
+    regular_ms: u32,
+    // Downstream consumers must drain the shared TC feed before its bounded
+    // queue fills, even if only the other consumer has a live subscriber.
+    drain_only: bool,
+}
+
+#[derive(Clone)]
 pub struct SchedulerHandle {
     capabilities: Vec<ModuleCapability>,
     observations: Arc<Observations>,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
-    schedule_txs: HashMap<String, watch::Sender<EffectiveModuleConfig>>,
+    schedule_txs: HashMap<String, watch::Sender<Schedule>>,
     flow_lease_tx: watch::Sender<Option<FlowLeaseTarget>>,
     cpu_detail_lease_tx: watch::Sender<Option<CpuDetailLease>>,
+    collector: crate::config::CollectorSection,
     limits: LimitsConfig,
     policy: PolicyConfig,
     state_dir: PathBuf,
@@ -199,6 +222,7 @@ impl SchedulerHandle {
             .map(|(module_id, m)| ModuleConfig {
                 module_id: module_id.clone(),
                 enabled: m.enabled,
+                realtime_interval_ms: m.realtime_interval_ms,
                 interval_ms: m.interval_ms,
                 topology_every_n: m.topology_every_n,
                 details_allowed: m.details_allowed,
@@ -217,6 +241,7 @@ impl SchedulerHandle {
                 .map(|(id, m)| ModuleConfig {
                     module_id: id.clone(),
                     enabled: m.enabled,
+                    realtime_interval_ms: m.realtime_interval_ms,
                     interval_ms: m.interval_ms,
                     topology_every_n: m.topology_every_n,
                     details_allowed: m.details_allowed,
@@ -273,6 +298,7 @@ impl SchedulerHandle {
 
         // Validate every module against local policy before touching disk or workers.
         let mut next_modules = guard.effective_modules.clone();
+        let mut overrides = guard.realtime_overrides.clone();
         let mut clamped_reasons: Vec<String> = Vec::new();
         for m in &push.modules {
             let mid = m.module_id.trim();
@@ -333,6 +359,22 @@ impl SchedulerHandle {
                     m.interval_ms
                 ));
             }
+            overrides.insert(mid.to_owned(), m.realtime_interval_ms);
+            let requested = if m.realtime_interval_ms == 0 {
+                self.collector.realtime_interval(mid)
+            } else {
+                m.realtime_interval_ms
+            };
+            let realtime_interval_ms = clamp_interval_ms(
+                requested,
+                if mid == "conntrack" { 1000 } else { meta_min },
+                self.limits.min_interval_ms,
+            );
+            if realtime_interval_ms != requested && m.realtime_interval_ms != 0 {
+                clamped_reasons.push(format!(
+                    "{mid}.realtime_interval_ms clamped to {realtime_interval_ms}"
+                ));
+            }
             let topology_every_n = if m.topology_every_n == 0 {
                 10
             } else {
@@ -342,6 +384,7 @@ impl SchedulerHandle {
                 mid.to_string(),
                 ModuleSnapshotConfig {
                     enabled: m.enabled,
+                    realtime_interval_ms,
                     interval_ms: clamped,
                     topology_every_n,
                     details_allowed: m.details_allowed,
@@ -365,7 +408,14 @@ impl SchedulerHandle {
         if !self.state_dir.as_os_str().is_empty() {
             let snapshot = EffectiveConfigSnapshot {
                 version: push.version,
-                modules: next_modules.clone(),
+                modules: next_modules
+                    .iter()
+                    .map(|(id, m)| {
+                        let mut saved = m.clone();
+                        saved.realtime_interval_ms = overrides.get(id).copied().unwrap_or_default();
+                        (id.clone(), saved)
+                    })
+                    .collect(),
                 last_ack_status: status_label.to_string(),
                 last_ack_reason: ack_reason.clone(),
             };
@@ -383,6 +433,7 @@ impl SchedulerHandle {
         guard.last_ack_status = ack_status;
         guard.last_ack_reason = ack_reason.clone();
         guard.effective_modules = next_modules;
+        guard.realtime_overrides = overrides;
 
         if let Ok(mut leases_guard) = self.leases.lock() {
             // Drop any lease invalidated by updated module enablement/details policy.
@@ -458,6 +509,12 @@ impl SchedulerHandle {
             Err(_) => return reject("scheduler config lock poisoned".into()),
         };
 
+        let requested = lease.interval_ms.max(
+            cfg_guard
+                .effective_modules
+                .get(module_id)
+                .map_or(0, |m| m.realtime_interval_ms),
+        );
         let (eff_interval_ms, eff_details, reason) = if module_id == "conntrack" {
             if lease.include_details && !self.policy.allow_conntrack_details {
                 return reject(
@@ -473,7 +530,7 @@ impl SchedulerHandle {
                     return reject("conntrack details disabled in effective config".into());
                 }
             }
-            let clamped = clamp_interval_ms(lease.interval_ms, 1_000, self.limits.min_interval_ms);
+            let clamped = clamp_interval_ms(requested, 1_000, self.limits.min_interval_ms);
             let mut notes = Vec::new();
             if clamped != lease.interval_ms {
                 notes.push(format!("interval clamped to {clamped}ms"));
@@ -500,11 +557,8 @@ impl SchedulerHandle {
             if !enabled {
                 return reject(format!("module '{module_id}' is disabled"));
             }
-            let clamped = clamp_interval_ms(
-                lease.interval_ms,
-                meta.min_interval_ms,
-                self.limits.min_interval_ms,
-            );
+            let clamped =
+                clamp_interval_ms(requested, meta.min_interval_ms, self.limits.min_interval_ms);
             let mut notes = Vec::new();
             if clamped != lease.interval_ms {
                 notes.push(format!("interval clamped to {clamped}ms"));
@@ -524,7 +578,7 @@ impl SchedulerHandle {
             lease_id.to_string(),
             ActiveLeaseEntry {
                 module_id: module_id.to_string(),
-                interval_ms: eff_interval_ms,
+                interval_ms: lease.interval_ms,
                 include_details: eff_details,
                 expires_at,
             },
@@ -601,6 +655,19 @@ impl SchedulerHandle {
         cfg_guard: &SchedulerConfigState,
         leases_guard: &HashMap<String, ActiveLeaseEntry>,
     ) {
+        let interval = |id: &str, base: &ModuleSnapshotConfig| {
+            leases_guard
+                .values()
+                .filter(|l| l.module_id == id)
+                .map(|l| l.interval_ms.max(base.realtime_interval_ms))
+                .fold(base.interval_ms, u32::min)
+        };
+        let tc_ms = cfg_guard
+            .effective_modules
+            .get("ebpf_net")
+            .filter(|m| m.enabled)
+            .map(|m| interval("ebpf_net", m))
+            .unwrap_or(u32::MAX);
         for (module_id, meta) in &self.metas {
             let Some(tx) = self.schedule_txs.get(module_id) else {
                 continue;
@@ -608,17 +675,16 @@ impl SchedulerHandle {
             let Some(base) = cfg_guard.effective_modules.get(module_id) else {
                 continue;
             };
-            let eff_interval = if base.enabled {
-                let mut best = base.interval_ms;
-                for l in leases_guard.values() {
-                    if l.module_id == *module_id {
-                        best = best.min(l.interval_ms);
-                    }
-                }
-                clamp_interval_ms(best, meta.min_interval_ms, self.limits.min_interval_ms)
-            } else {
-                base.interval_ms
-            };
+            let mut requested = interval(module_id, base);
+            let drain_only = base.enabled
+                && matches!(module_id.as_str(), "lan_clients" | "domain_attr")
+                && requested == base.interval_ms
+                && tc_ms < requested;
+            if drain_only {
+                requested = tc_ms;
+            }
+            let eff_interval =
+                clamp_interval_ms(requested, meta.min_interval_ms, self.limits.min_interval_ms);
             let target = EffectiveModuleConfig {
                 enabled: base.enabled,
                 interval_ms: eff_interval,
@@ -626,14 +692,21 @@ impl SchedulerHandle {
                 include_details: false,
                 probe_targets: base.probe_targets.clone(),
             };
-            tx.send_if_modified(|cur| {
-                if cur.enabled != target.enabled
+            tx.send_if_modified(|schedule| {
+                let cur = &schedule.config;
+                if schedule.regular_ms != base.interval_ms
+                    || schedule.drain_only != drain_only
+                    || cur.enabled != target.enabled
                     || cur.interval_ms != target.interval_ms
                     || cur.topology_every_n != target.topology_every_n
                     || cur.include_details != target.include_details
                     || cur.probe_targets != target.probe_targets
                 {
-                    *cur = target.clone();
+                    *schedule = Schedule {
+                        config: target,
+                        regular_ms: base.interval_ms,
+                        drain_only,
+                    };
                     true
                 } else {
                     false
@@ -654,7 +727,16 @@ impl SchedulerHandle {
                 .map(|l| l.interval_ms)
                 .min();
             min_iv.map(|iv| FlowLeaseTarget {
-                interval_ms: clamp_interval_ms(iv, 1_000, self.limits.min_interval_ms),
+                interval_ms: clamp_interval_ms(
+                    iv.max(
+                        cfg_guard
+                            .effective_modules
+                            .get("conntrack")
+                            .map_or(0, |m| m.realtime_interval_ms),
+                    ),
+                    1_000,
+                    self.limits.min_interval_ms,
+                ),
                 max_entries: self.limits.max_flow_entries,
             })
         } else {
@@ -681,7 +763,9 @@ impl SchedulerHandle {
             })
             .map(|(id, lease)| CpuDetailLease {
                 id: id.clone(),
-                interval_ms: lease.interval_ms,
+                interval_ms: lease
+                    .interval_ms
+                    .max(cfg_guard.effective_modules["sys"].realtime_interval_ms),
             });
         self.cpu_detail_lease_tx.send_if_modified(|current| {
             if *current == cpu_target {
@@ -785,7 +869,11 @@ impl CollectorScheduler {
                     })
                     .unwrap_or((
                         default_enabled,
-                        meta.default_interval_ms.max(cfg.default_interval_ms),
+                        cfg.collector
+                            .modules
+                            .get(&module_id)
+                            .and_then(|m| m.interval_ms)
+                            .unwrap_or(meta.default_interval_ms.max(cfg.default_interval_ms)),
                         10,
                         default_details,
                         Vec::new(),
@@ -835,6 +923,19 @@ impl CollectorScheduler {
                 module_id.clone(),
                 ModuleSnapshotConfig {
                     enabled: effective_cfg.enabled,
+                    realtime_interval_ms: clamp_interval_ms(
+                        offline_snapshot
+                            .and_then(|snap| snap.modules.get(&module_id))
+                            .map(|m| m.realtime_interval_ms)
+                            .filter(|v| *v != 0)
+                            .unwrap_or_else(|| cfg.collector.realtime_interval(&module_id)),
+                        if module_id == "conntrack" {
+                            1000
+                        } else {
+                            meta.min_interval_ms
+                        },
+                        cfg.limits.min_interval_ms,
+                    ),
                     interval_ms: effective_cfg.interval_ms,
                     topology_every_n: effective_cfg.topology_every_n,
                     details_allowed: req_details && meta.supports_details,
@@ -882,7 +983,11 @@ impl CollectorScheduler {
             }
 
             if runnable {
-                let (sched_tx, sched_rx) = watch::channel(effective_cfg.clone());
+                let (sched_tx, sched_rx) = watch::channel(Schedule {
+                    config: effective_cfg.clone(),
+                    regular_ms: clamped_interval,
+                    drain_only: false,
+                });
                 schedule_txs.insert(module_id.clone(), sched_tx);
 
                 let handle = spawn_module_worker(
@@ -890,6 +995,7 @@ impl CollectorScheduler {
                     module_id,
                     sched_rx,
                     sample_tx.clone(),
+                    clamp_interval_ms(0, meta.min_interval_ms, cfg.limits.min_interval_ms),
                     statuses.clone(),
                     observations.clone(),
                     cancel.clone(),
@@ -926,6 +1032,7 @@ impl CollectorScheduler {
                     module_id.clone(),
                     ModuleSnapshotConfig {
                         enabled,
+                        realtime_interval_ms: m.realtime_interval_ms,
                         interval_ms: clamped,
                         topology_every_n: if m.topology_every_n == 0 {
                             10
@@ -964,6 +1071,7 @@ impl CollectorScheduler {
         let (flow_lease_tx, _) = watch::channel(None);
         let (cpu_detail_lease_tx, _) = watch::channel(None);
         let handle = SchedulerHandle {
+            collector: cfg.collector,
             capabilities,
             observations,
             statuses,
@@ -979,10 +1087,18 @@ impl CollectorScheduler {
                 last_ack_status: initial_ack_status,
                 last_ack_reason: initial_ack_reason,
                 effective_modules: effective_map,
+                realtime_overrides: offline_snapshot
+                    .into_iter()
+                    .flat_map(|snap| snap.modules.iter())
+                    .map(|(id, m)| (id.clone(), m.realtime_interval_ms))
+                    .collect(),
             })),
             leases: Arc::new(Mutex::new(HashMap::new())),
         };
 
+        if let Ok(state) = handle.config_state.lock() {
+            handle.recompute_schedules_locked(&state, &HashMap::new());
+        }
         (
             Self {
                 handle,
@@ -1042,7 +1158,11 @@ impl CollectorScheduler {
             include_details: include_details && meta.supports_details && module_id != "sys",
             probe_targets: Vec::new(),
         };
-        let _ = tx.send(eff.clone());
+        let _ = tx.send(Schedule {
+            config: eff.clone(),
+            regular_ms: eff.interval_ms,
+            drain_only: false,
+        });
         Some(eff)
     }
 
@@ -1058,8 +1178,9 @@ impl CollectorScheduler {
 fn spawn_module_worker(
     collector: Box<dyn Collector>,
     module_id: String,
-    mut sched_rx: watch::Receiver<EffectiveModuleConfig>,
+    mut sched_rx: watch::Receiver<Schedule>,
     sample_tx: mpsc::Sender<CollectedBatch>,
+    min_ms: u32,
     statuses: Arc<Mutex<HashMap<String, ModuleRuntimeState>>>,
     observations: Arc<Observations>,
     cancel: CancellationToken,
@@ -1068,11 +1189,15 @@ fn spawn_module_worker(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let collector_cell = Arc::new(Mutex::new(collector));
-        let mut current_cfg = sched_rx.borrow().clone();
+        let mut schedule = sched_rx.borrow_and_update().clone();
         if let Ok(mut c) = collector_cell.lock() {
-            let _ = c.reconfigure(&current_cfg);
+            let _ = c.reconfigure(&schedule.config);
         }
 
+        let mut last_regular: Option<Instant> = None;
+        let mut window = regular::RegularWindow::default();
+        let mut live_in_window = false;
+        let mut pending_topologies = Vec::new();
         let mut last_collect_start: Option<Instant> = None;
 
         loop {
@@ -1080,7 +1205,11 @@ fn spawn_module_worker(
                 break;
             }
 
-            if !current_cfg.enabled {
+            if !schedule.config.enabled {
+                last_regular = None;
+                window = regular::RegularWindow::default();
+                live_in_window = false;
+                pending_topologies.clear();
                 update_disabled_status(&statuses, &module_id);
                 tokio::select! {
                     _ = cancel.cancelled() => break,
@@ -1088,30 +1217,35 @@ fn spawn_module_worker(
                         if changed.is_err() {
                             break;
                         }
-                        current_cfg = sched_rx.borrow().clone();
+                        schedule = sched_rx.borrow_and_update().clone();
                         if let Ok(mut c) = collector_cell.lock() {
-                            let _ = c.reconfigure(&current_cfg);
+                            let _ = c.reconfigure(&schedule.config);
                         }
                     }
                 }
                 continue;
             }
 
-            let interval = Duration::from_millis(current_cfg.interval_ms as u64);
+            let interval = Duration::from_millis(schedule.config.interval_ms as u64);
+            // A lease changes only the next live deadline. Never move a regular
+            // deadline on subscribe, renew or release. Coalesce ticks near the
+            // boundary so even non-divisible periods respect the local floor.
+            let floor = Duration::from_millis(min_ms.into());
+            let regular_at = last_regular.map_or_else(Instant::now, |t| {
+                t + Duration::from_millis(schedule.regular_ms.into())
+            });
+            let boosted = schedule.config.interval_ms < schedule.regular_ms;
             let next_wake = match last_collect_start {
-                None => Instant::now(),
-                Some(prev) => {
-                    let target = prev + interval;
-                    let now = Instant::now();
-                    if target <= now {
-                        // Skip missed ticks; avoid burst catch-up.
-                        now
-                    } else {
-                        target
-                    }
+                Some(prev)
+                    if boosted
+                        && prev + interval + floor <= regular_at + Duration::from_millis(50)
+                        && Instant::now() + floor <= regular_at =>
+                {
+                    prev + interval
                 }
+                Some(prev) => regular_at.max(prev + floor),
+                None => regular_at,
             };
-
             let sleep_dur = next_wake.saturating_duration_since(Instant::now());
             if !sleep_dur.is_zero() {
                 let mut awakened_by_cfg = false;
@@ -1122,9 +1256,9 @@ fn spawn_module_worker(
                         if changed.is_err() {
                             break;
                         }
-                        current_cfg = sched_rx.borrow().clone();
+                        schedule = sched_rx.borrow_and_update().clone();
                         if let Ok(mut c) = collector_cell.lock() {
-                            let _ = c.reconfigure(&current_cfg);
+                            let _ = c.reconfigure(&schedule.config);
                         }
                         awakened_by_cfg = true;
                     }
@@ -1139,6 +1273,10 @@ fn spawn_module_worker(
             }
 
             let tick_start = Instant::now();
+            let regular_due = tick_start >= regular_at;
+            if regular_due {
+                last_regular = Some(tick_start);
+            }
             let observed = observations.active();
             let missed_periods = if observed {
                 last_collect_start
@@ -1155,8 +1293,8 @@ fn spawn_module_worker(
             let ctx = CollectContext {
                 collected_at_ms,
                 now: tick_start,
-                expected_interval_ms: current_cfg.interval_ms as u64,
-                include_details: current_cfg.include_details,
+                expected_interval_ms: schedule.config.interval_ms as u64,
+                include_details: schedule.config.include_details,
             };
 
             let cell_for_task = collector_cell.clone();
@@ -1206,26 +1344,58 @@ fn spawn_module_worker(
                 Ok(Ok(Ok(output))) => {
                     let sample_count = (output.samples.len() + output.peer_windows.len()) as u64;
                     let mut dropped = 0u64;
-                    if !output.samples.is_empty()
-                        || !output.topologies.is_empty()
-                        || !output.peer_windows.is_empty()
-                    {
-                        let batch = CollectedBatch {
-                            peer_windows: output.peer_windows,
-                            module_id: module_id.clone(),
-                            collected_at_ms,
-                            samples: output.samples,
-                            topologies: output.topologies,
-                        };
-                        if sample_tx.try_send(batch).is_err() {
-                            dropped = sample_count;
+                    let mut batch = CollectedBatch {
+                        delivery: Delivery::Regular,
+                        peer_windows: output.peer_windows,
+                        module_id: module_id.clone(),
+                        collected_at_ms,
+                        samples: output.samples,
+                        topologies: output.topologies,
+                    };
+                    // Track the entire window across subscription and TC drain changes.
+                    live_in_window |= boosted && !schedule.drain_only;
+                    let split = live_in_window || boosted || !window.is_empty();
+                    let live = (live_in_window
+                        && !schedule.drain_only
+                        && (!batch.samples.is_empty() || !batch.peer_windows.is_empty()))
+                    .then(|| CollectedBatch {
+                        delivery: Delivery::RealtimeOnly,
+                        module_id: module_id.clone(),
+                        collected_at_ms,
+                        samples: batch.samples.clone(),
+                        topologies: vec![],
+                        peer_windows: batch.peer_windows.clone(),
+                    });
+                    if !batch.topologies.is_empty() {
+                        pending_topologies = std::mem::take(&mut batch.topologies);
+                    }
+                    if split {
+                        if live_in_window {
+                            batch.delivery = Delivery::HistoryOnly;
+                        }
+                        dropped += window.add(&mut batch, regular_due, schedule.regular_ms);
+                    }
+                    if regular_due {
+                        live_in_window = false;
+                        batch.topologies = std::mem::take(&mut pending_topologies);
+                        if (!batch.samples.is_empty()
+                            || !batch.topologies.is_empty()
+                            || !batch.peer_windows.is_empty())
+                            && sample_tx.try_send(batch).is_err()
+                        {
+                            dropped += sample_count;
+                        }
+                    }
+                    if let Some(live) = live {
+                        if sample_tx.try_send(live).is_err() {
+                            dropped += sample_count;
                         }
                     }
                     if let Ok(mut guard) = statuses.lock() {
                         if let Some(entry) = guard.get_mut(&module_id) {
                             entry.status.state = output.state as i32;
                             entry.status.coverage = output.coverage as i32;
-                            entry.status.active_interval_ms = current_cfg.interval_ms;
+                            entry.status.active_interval_ms = schedule.config.interval_ms;
                             entry.status.samples_emitted = entry
                                 .status
                                 .samples_emitted
@@ -1241,14 +1411,19 @@ fn spawn_module_worker(
                 }
                 Ok(Ok(Err(err_msg))) => {
                     warn!(module = %module_id, error = %err_msg, "collector tick failed");
-                    record_module_error(&statuses, &module_id, current_cfg.interval_ms, err_msg);
+                    record_module_error(
+                        &statuses,
+                        &module_id,
+                        schedule.config.interval_ms,
+                        err_msg,
+                    );
                 }
                 Ok(Err(join_err)) => {
                     warn!(module = %module_id, error = %join_err, "collector worker panicked");
                     record_module_error(
                         &statuses,
                         &module_id,
-                        current_cfg.interval_ms,
+                        schedule.config.interval_ms,
                         format!("collector panicked: {join_err}"),
                     );
                 }
@@ -1257,7 +1432,7 @@ fn spawn_module_worker(
                     record_module_error(
                         &statuses,
                         &module_id,
-                        current_cfg.interval_ms,
+                        schedule.config.interval_ms,
                         "collection timed out".into(),
                     );
                 }

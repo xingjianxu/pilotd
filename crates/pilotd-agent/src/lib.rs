@@ -194,7 +194,6 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         count_per_cycle: cfg.probe.count_per_cycle,
         max_targets: cfg.probe.max_targets,
     };
-    let ct_interval = interval.max(15_000);
     let ct_source =
         std::sync::Arc::new(SysfsCtnetlinkStatsSource::from_proc_root(&cfg.proc_root()));
     let mut ebpf = cfg.ebpf.clone();
@@ -253,7 +252,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
     vec![
         Box::new(SysCollector::new(interval).with_systemd_exclusions(cfg.systemd.exclude.clone())),
         Box::new(NetIfCollector::new(interval)),
-        Box::new(ConntrackCollector::new(ct_interval, ct_source)),
+        Box::new(ConntrackCollector::new(interval, ct_source)),
         Box::new(ProbeCollector::new(
             interval,
             cfg.policy.probe_targets.clone(),
@@ -332,6 +331,7 @@ pub async fn run_with_shutdown(
     let offline_snapshot = EffectiveConfigSnapshot::load_from_state_dir(&cfg.node.state_dir);
     let default_interval_ms = cfg.effective_default_interval_ms();
     let sched_cfg = SchedulerConfig {
+        collector: cfg.collector.clone(),
         limits: cfg.limits.clone(),
         policy: cfg.policy.clone(),
         state_dir: cfg.node.state_dir.clone(),

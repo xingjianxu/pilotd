@@ -182,6 +182,7 @@ impl BatchAggregator {
             let parts = chunks.len() as u32;
             for (part, rows) in chunks.into_iter().enumerate() {
                 ready.push(MetricBatch {
+                    history_only: false,
                     created_at_ms: now_ms(),
                     peer_windows: vec![LanPeerWindow {
                         part: part as u32,
@@ -216,6 +217,7 @@ impl BatchAggregator {
             return None;
         }
         let batch = MetricBatch {
+            history_only: false,
             peer_windows: Vec::new(),
             created_at_ms: now_ms(),
             samples: std::mem::take(&mut self.staged_samples),

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{DataQuality, Label, MetricSample};
 
-pub const BUCKET_10S_MS: i64 = 10_000;
+pub const BUCKET_30S_MS: i64 = 30_000;
 
 pub const QUALITY_FLAG_NO_DATA: u32 = 1 << 0;
 pub const QUALITY_FLAG_PARTIAL: u32 = 1 << 1;
@@ -97,8 +97,8 @@ impl BucketDelta {
     }
 }
 
-pub fn bucket_start_10s(ts_ms: i64) -> i64 {
-    ts_ms.div_euclid(BUCKET_10S_MS) * BUCKET_10S_MS
+pub fn bucket_start_30s(ts_ms: i64) -> i64 {
+    ts_ms.div_euclid(BUCKET_30S_MS) * BUCKET_30S_MS
 }
 
 pub fn canonical_labels_json(labels: &[Label]) -> String {
@@ -154,20 +154,20 @@ pub fn compute_bucket_overlaps(
 ) -> Vec<(i64, u64)> {
     let dur = covered_duration_ms.unwrap_or(0);
     if dur == 0 {
-        return vec![(bucket_start_10s(collected_at_ms), 0)];
+        return vec![(bucket_start_30s(collected_at_ms), 0)];
     }
     // Cap absurd single-sample span (> 24h) to avoid pathological fan-out loops.
     let clamped_dur = dur.min(86_400_000) as i64;
     let start_ms = collected_at_ms.saturating_sub(clamped_dur);
     let end_ms = collected_at_ms;
     if start_ms >= end_ms {
-        return vec![(bucket_start_10s(collected_at_ms), 0)];
+        return vec![(bucket_start_30s(collected_at_ms), 0)];
     }
 
     let mut slices = Vec::new();
-    let mut b = bucket_start_10s(start_ms);
+    let mut b = bucket_start_30s(start_ms);
     while b < end_ms {
-        let b_end = b.saturating_add(BUCKET_10S_MS);
+        let b_end = b.saturating_add(BUCKET_30S_MS);
         let seg_start = start_ms.max(b);
         let seg_end = end_ms.min(b_end);
         if seg_end > seg_start {
@@ -176,7 +176,7 @@ pub fn compute_bucket_overlaps(
         b = b_end;
     }
     if slices.is_empty() {
-        slices.push((bucket_start_10s(collected_at_ms), 0));
+        slices.push((bucket_start_30s(collected_at_ms), 0));
     }
     slices
 }
@@ -405,13 +405,13 @@ mod tests {
     }
 
     #[test]
-    fn bucket_overlaps_align_to_utc_10s_boundaries() {
+    fn bucket_overlaps_align_to_utc_30s_boundaries() {
         // 15s sample ending at 1700000015000 covers [1700000000000, 1700000015000)
-        // -> 10s in [1700000000000, 1700000010000) and 5s in [1700000010000, 1700000020000)
+        // The 30-second boundary falls ten seconds into this sample.
         let slices = compute_bucket_overlaps(1_700_000_015_000, Some(15_000));
         assert_eq!(
             slices,
-            vec![(1_700_000_000_000, 10_000), (1_700_000_010_000, 5_000)]
+            vec![(1_699_999_980_000, 10_000), (1_700_000_010_000, 5_000)]
         );
     }
 }

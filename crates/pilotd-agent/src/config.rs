@@ -448,6 +448,8 @@ impl Default for LimitsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CollectorSection {
+    pub realtime_interval_ms: u32,
+    pub modules: HashMap<String, ModuleIntervals>,
     pub enable_all_by_default: bool,
     pub default_interval_ms: Option<u32>,
     pub systemd_units: Vec<String>,
@@ -457,11 +459,29 @@ pub struct CollectorSection {
     pub use_netlink: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModuleIntervals {
+    pub interval_ms: Option<u32>,
+    pub realtime_interval_ms: Option<u32>,
+}
+
+impl CollectorSection {
+    pub fn realtime_interval(&self, module: &str) -> u32 {
+        self.modules
+            .get(module)
+            .and_then(|m| m.realtime_interval_ms)
+            .unwrap_or(self.realtime_interval_ms)
+    }
+}
+
 impl Default for CollectorSection {
     fn default() -> Self {
         Self {
             enable_all_by_default: true,
             default_interval_ms: None,
+            realtime_interval_ms: 1000,
+            modules: HashMap::new(),
             systemd_units: vec!["*.service".into()],
             dbus_socket: None,
             proc_root: None,
@@ -479,6 +499,8 @@ fn default_topology_every_n() -> u32 {
 pub struct ModuleSnapshotConfig {
     pub enabled: bool,
     pub interval_ms: u32,
+    #[serde(default)]
+    pub realtime_interval_ms: u32,
     #[serde(default = "default_topology_every_n")]
     pub topology_every_n: u32,
     #[serde(default)]
@@ -703,14 +725,7 @@ impl AgentConfig {
     }
 
     pub fn effective_default_interval_ms(&self) -> u32 {
-        let profile_default = match self.profile_name() {
-            "basic" => 15_000,
-            _ => 5_000,
-        };
-        let raw = self
-            .collector
-            .default_interval_ms
-            .unwrap_or(profile_default);
+        let raw = self.collector.default_interval_ms.unwrap_or(30_000);
         let floor = self.limits.min_interval_ms.min(u32::MAX as u64) as u32;
         raw.max(floor).max(1000)
     }
@@ -798,6 +813,26 @@ impl AgentConfig {
                     )));
                 }
             }
+        }
+        if self.collector.default_interval_ms == Some(0)
+            || self.collector.realtime_interval_ms == 0
+            || self.collector.modules.iter().any(|(id, m)| {
+                !matches!(
+                    id.as_str(),
+                    "sys"
+                        | "net_if"
+                        | "conntrack"
+                        | "probe"
+                        | "ebpf_net"
+                        | "lan_clients"
+                        | "domain_attr"
+                ) || m.interval_ms == Some(0)
+                    || m.realtime_interval_ms == Some(0)
+            })
+        {
+            return Err(ConfigError::Invalid(
+                "collector requires known modules and positive intervals".into(),
+            ));
         }
         if self.limits.min_interval_ms == 0 || self.limits.max_boost_ttl_secs == 0 {
             return Err(ConfigError::Invalid(

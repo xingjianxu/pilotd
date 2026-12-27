@@ -246,7 +246,7 @@ impl RealtimeStore {
                 if s.collected_at_ms < cutoff {
                     continue;
                 }
-                let pt = sample_to_point(s, commit_id, true);
+                let pt = sample_to_point(s, commit_id, commit_id != 0);
                 let key = SeriesKey {
                     node_id: node_id.to_string(),
                     metric_id: s.metric_id.clone(),
@@ -265,7 +265,7 @@ impl RealtimeStore {
         inserted_any.then(|| RealtimeEvent::SamplesUpdated {
             node_id: node_id.to_string(),
             collected_at_ms: latest_ts,
-            provisional: true,
+            provisional: commit_id != 0,
         })
     }
 
@@ -807,6 +807,11 @@ impl RealtimeInner {
             .iter()
             .position(|existing| existing.collected_at_ms == pt.collected_at_ms)
         {
+            // The regular aggregate and the last live reading may share a timestamp.
+            // The graph must keep the short reading in either arrival order.
+            if ring[pos].commit_id == 0 && pt.provisional {
+                return false;
+            }
             if !ring[pos].provisional && pt.provisional {
                 let prev = ring[pos].clone();
                 self.displaced

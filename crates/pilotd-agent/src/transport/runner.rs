@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::config::{read_hostname, AgentConfig};
-use crate::scheduler::{CollectedBatch, FlowLeaseTarget, SchedulerHandle};
+use crate::scheduler::{CollectedBatch, Delivery, FlowLeaseTarget, SchedulerHandle};
 use crate::source::conntrack::{dump_conntrack_flows, FlowScanBudget};
 use crate::transport::buffer::{BackfillRateLimiter, BatchAggregator, TelemetryRingBuffer};
 use crate::transport::{connect_hub_channel, read_token_file, AgentGrpcClient};
@@ -183,10 +183,22 @@ fn ingest_collected_batch(
     buffer: &mut TelemetryRingBuffer,
     batch: CollectedBatch,
 ) -> bool {
-    let mut evicted_in_flight = false;
+    // Disconnected and reconnect-drain paths must never replay live samples.
+    if batch.delivery == Delivery::RealtimeOnly {
+        return false;
+    }
+    // Seal the prior regular batch so its samples still reach both stores.
+    let history_only = batch.delivery == Delivery::HistoryOnly;
+    let mut evicted_in_flight = history_only && flush_aggregator(agg, buffer, true);
     let mut ready =
         agg.push_collected(batch.samples, batch.topologies, tokio::time::Instant::now());
     ready.extend(agg.push_peers(batch.peer_windows));
+    if history_only {
+        ready.extend(agg.flush_now());
+        for frame in &mut ready {
+            frame.history_only = true;
+        }
+    }
     let dropped = agg.take_dropped_oversize();
     if dropped > 0 {
         buffer.add_dropped_oversize(dropped);
@@ -717,6 +729,26 @@ async fn run_transport_loop(
                     let Some(collected) = maybe_batch else {
                         break 'connected;
                     };
+                    if collected.delivery == Delivery::RealtimeOnly {
+                        if hello_ack.supports_realtime_metrics {
+                            let mut live = BatchAggregator::new(&cfg.transport);
+                            let mut frames = live.push_collected(
+                                collected.samples, vec![], tokio::time::Instant::now(),
+                            );
+                            frames.extend(live.push_peers(collected.peer_windows));
+                            frames.extend(live.flush_now());
+                            for batch in frames {
+                                let frame = pilotd_proto::v1::TelemetryFrame {
+                                    session_id: session_id.to_vec(),
+                                    body: Some(pilotd_proto::v1::telemetry_frame::Body::Realtime(batch)),
+                                };
+                                if tel_tx.try_send(frame).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if ingest_collected_batch(&mut agg, &mut buffer, collected) {
                         warn!(session = %sess_prefix, "in-flight batch evicted; reconnecting with same session");
                         immediate_reconnect = true;

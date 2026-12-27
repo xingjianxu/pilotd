@@ -866,6 +866,7 @@ fn offline_config_snapshot_ignores_corrupt_or_zero_version_files() {
             "sys".into(),
             ModuleSnapshotConfig {
                 enabled: true,
+                realtime_interval_ms: 0,
                 interval_ms: 5000,
                 topology_every_n: 10,
                 details_allowed: false,

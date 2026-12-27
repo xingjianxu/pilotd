@@ -49,6 +49,7 @@ export default function App() {
   const [memoryLive, setMemoryLive] = useState(false);
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
+  const [trendNode, setTrendNode] = useState<string | null>(null);
   const [flowPaused, setFlowPaused] = useState(false);
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
@@ -165,6 +166,7 @@ export default function App() {
   const detailNode = detailNodeId
     ? overview.nodes.find((n) => n.node_id === detailNodeId) ?? null
     : null;
+  const canProbe = detailNode?.modules.some((m) => m.module_id === "probe" && ["ok", "degraded"].includes(m.state));
   const domainAttrMod = detailNode?.modules.find((m) => m.module_id === "domain_attr");
   const domainAttrEnabled =
     domainAttrMod?.state === "ok" || domainAttrMod?.state === "degraded";
@@ -195,7 +197,9 @@ export default function App() {
           view: "detail",
         };
       }
-      if (detailHistoryMode) {
+      const history = detailSubTab === "clients" ? clientsHistoryMode
+        : detailSubTab === "domains" ? domainsHistoryMode : detailHistoryMode;
+      if (history) {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],
@@ -209,6 +213,9 @@ export default function App() {
         { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: cpuDetailsRequested },
         { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },
       ] : [];
+      if (detailSubTab === "metrics" && canProbe) {
+        requests.push({ node_id: detailNodeId, module_id: "probe", interval_ms: 1000, include_details: false });
+      }
       if (detailSubTab === "flows" && !flowPaused) {
         requests.push({
           node_id: detailNodeId,
@@ -217,24 +224,29 @@ export default function App() {
           include_details: true,
         });
       }
-      if (detailSubTab === "clients" && !clientsHistoryMode) {
+      if (detailSubTab === "clients") {
         requests.push({
           node_id: detailNodeId,
           module_id: "ebpf_net",
-          interval_ms: 5000,
+          interval_ms: 1000,
           include_details: false,
         }, {
           node_id: detailNodeId,
           module_id: "lan_clients",
-          interval_ms: 2000,
+          interval_ms: 1000,
           include_details: false,
         });
       }
-      if (detailSubTab === "domains" && !domainsHistoryMode && domainAttrEnabled) {
+      if (detailSubTab === "domains" && domainAttrEnabled) {
         requests.push({
           node_id: detailNodeId,
+          module_id: "ebpf_net",
+          interval_ms: 1000,
+          include_details: false,
+        }, {
+          node_id: detailNodeId,
           module_id: "domain_attr",
-          interval_ms: 3000,
+          interval_ms: 1000,
           include_details: false,
         });
       }
@@ -251,7 +263,9 @@ export default function App() {
         type: "subscribe",
         node_ids: [],
         modules: ["sys", "net_if"],
-        requests: [],
+        requests: trendNode ? ["sys", "net_if"].map((module_id) => ({
+          node_id: trendNode, module_id, interval_ms: 1000, include_details: false,
+        })) : [],
         view: "overview",
       };
     }
@@ -264,6 +278,8 @@ export default function App() {
     };
   }, [
     activeTab,
+    trendNode,
+    canProbe,
     clientsHistoryMode,
     cpuDetailsRequested,
     detailHistoryMode,
@@ -450,6 +466,7 @@ export default function App() {
       >
         {activeTab === "overview" ? (
           <OverviewPage
+            onTrendNode={setTrendNode}
             overview={overview}
             theme={theme}
             onOpenNodeDetail={handleOpenNodeDetail}

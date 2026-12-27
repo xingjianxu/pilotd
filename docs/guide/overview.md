@@ -11,23 +11,29 @@
 
 依据架构设计第 1 节，`pilotd` 全链路遵循以下硬约束：
 
-1. **极低资源占用**：弱性能虚拟机处于静态低频模式时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，单核平均 CPU 占用目标低于 0.5%。
+1. **极低资源占用**：弱性能虚拟机处于常规监控时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，单核平均 CPU 占用目标低于 0.5%。
 2. **零外部进程派生**：所有指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、受限本地文件与可选 eBPF 获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
-3. **本机授权**。系统服务默认开放监控、启停和日志。可在 Agent 上按名称或通配符排除，也可分别限制启停和日志。Hub 可以在 Agent 本地策略范围内下发采集周期、申请提频租约与订阅明细，协议不定义任何通用命令执行 RPC。监测开关默认允许，主动探测仍需配置本机目标，eBPF 需要可用的观测点和系统权限。
+3. **本机授权**。系统服务默认开放监控、启停和日志。可在 Agent 上按名称或通配符排除，也可分别限制启停和日志。Hub 可以在 Agent 本地策略范围内下发采集周期、申请实时监控租约与订阅明细，协议不定义任何通用命令执行 RPC。监测开关默认允许，主动探测仍需配置本机目标，eBPF 需要可用的观测点和系统权限。
 4. **低写入放大**：高频实时指标与瞬时连接快照仅驻留内存；SQLite 以批量事务写入聚合桶、缺口与累计确认进度。
-5. **按职责选取网络数据源**：接口与拓扑保留原生系统接口；Conntrack 仅提供低频容量/异常统计与按需连接明细；终端、策略及本机服务流量统一由本地授权的 eBPF 计量，不做 Conntrack 字节估算回退。
+5. **按职责选取网络数据源**：接口与拓扑保留原生系统接口；Conntrack 在常规监控下提供容量和异常统计，按需提供连接明细；终端、策略及本机服务流量统一由本地授权的 eBPF 计量，不做 Conntrack 字节估算回退。
 
 ## 三种运行档位（Profile）
 
 `pilotd-agent` 根据本地 `agent.toml` 中的 `[policy]` 字段自动推导运行档位（对应 `AgentConfig::profile_name()`）：
 
-| 档位 | 触发条件 | 默认采集周期 | 建议 Linux Capabilities |
+| 档位 | 触发条件 | 常规监控周期 | 建议 Linux Capabilities |
 | :--- | :--- | :--- | :--- |
-| `basic` | 未开启任何增强策略 | `15000 ms` | 空（`CapabilityBoundingSet=`、`AmbientCapabilities=`） |
-| `router` | `allow_conntrack_details = true` 或 `probe_targets` 非空（且未开启 eBPF） | `5000 ms` | `CAP_NET_ADMIN`（WireGuard / ctnetlink）、按需 `CAP_NET_RAW`（原始 ICMP） |
-| `router-ebpf`（默认策略） | `allow_ebpf_tc`、`allow_ebpf_cgroup`、`allow_domain_tracking` 任一为 `true` | `5000 ms` | `CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON` |
+| `basic` | 未开启任何增强策略 | `30000 ms` | 空（`CapabilityBoundingSet=`、`AmbientCapabilities=`） |
+| `router` | `allow_conntrack_details = true` 或 `probe_targets` 非空（且未开启 eBPF） | `30000 ms` | `CAP_NET_ADMIN`（WireGuard / ctnetlink）、按需 `CAP_NET_RAW`（原始 ICMP） |
+| `router-ebpf`（默认策略） | `allow_ebpf_tc`、`allow_ebpf_cgroup`、`allow_domain_tracking` 任一为 `true` | `30000 ms` | `CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON` |
 
-策略档位不会自动授予 Linux Capabilities。默认采集周期同时受 `limits.min_interval_ms`（默认 `1000 ms`）及各模块最小周期钳制；若 `collector.default_interval_ms` 已显式配置，则优先采用该值（仍不低于 `min_interval_ms` 和 `1000 ms`）。
+所有档位沿用相同的采集默认值。档位不会自动授予 Linux Capabilities。
+
+## 常规监控与实时监控
+
+- **常规监控** 默认每 30 秒采集一次。Agent 按这个周期生成历史记录，断线时只缓冲常规数据。
+- **实时监控** 默认每秒更新。Web 只为正在查看的模块申请订阅。多个页面共享同一模块的采集结果，最后一个订阅结束后恢复常规监控。
+- 两种周期都可[按模块设置](../reference/agent-config.md#collector)，并受本机和模块最短周期限制。实时监控期间，历史记录仍按常规周期生成。
 
 ## 采集模块与非阻断降级
 
@@ -37,7 +43,7 @@
 | :--- | :--- | :--- | :--- |
 | `sys` | `/proc/stat`、`/proc/softirqs`、`/proc/meminfo`、`/proc/loadavg`、`hwmon`、systemd D-Bus | 默认允许 | 无需额外 Capabilities；单项源不可读时保留其余指标 |
 | `net_if` | Netlink 与 sysfs（可选 WireGuard、路由、邻居、PPPoE/VLAN） | 默认允许 | 基础速率无需特权；WireGuard 增强项按需 `CAP_NET_ADMIN` |
-| `conntrack` | sysctl `nf_conntrack_count`/`max`、ctnetlink 每 CPU 统计、按需快照 | 明细需 `allow_conntrack_details` | 不依赖 `nf_conntrack_acct`；未授权仅回报容量与低频异常 |
+| `conntrack` | sysctl `nf_conntrack_count`/`max`、ctnetlink 每 CPU 统计、按需快照 | 明细需 `allow_conntrack_details` | 不依赖 `nf_conntrack_acct`；未授权时仅回报容量与异常统计 |
 | `lan_clients` | eBPF TC、邻居表及可选 DHCP 租约 | 依赖 `allow_ebpf_tc` | 未授权时报 `unauthorized`；无 Conntrack 字节估算回退 |
 | `probe` | 异步 Socket（ICMP / TCP / DNS） | 需非空 `probe_targets` 白名单 | TCP/DNS 无需特权；原始 ICMP 需 `CAP_NET_RAW` |
 | `ebpf_net` | 纯 Rust Aya TC（LAN/WAN）与 `cgroup_skb` | `allow_ebpf_tc` / `allow_ebpf_cgroup` | 挂载失败、撤权或无 `CAP_BPF`/`CAP_PERFMON` 时独立降级 |

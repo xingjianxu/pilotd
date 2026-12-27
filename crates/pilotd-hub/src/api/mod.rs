@@ -482,6 +482,7 @@ fn to_module_config_dtos(mods: Vec<crate::storage::StoredModuleConfig>) -> Vec<M
         .map(|m| ModuleConfigDto {
             module_id: m.module_id,
             enabled: m.enabled,
+            realtime_interval_ms: m.realtime_interval_ms,
             interval_ms: m.interval_ms,
             topology_every_n: m.topology_every_n,
             details_allowed: m.details_allowed,
@@ -691,6 +692,7 @@ async fn update_node_config(
         stored_mods.push(crate::storage::StoredModuleConfig {
             module_id: mid.to_string(),
             enabled: m.enabled,
+            realtime_interval_ms: m.realtime_interval_ms,
             interval_ms: m.interval_ms,
             topology_every_n: if m.topology_every_n == 0 {
                 10
@@ -720,6 +722,7 @@ async fn update_node_config(
                 .map(|m| ModuleConfig {
                     module_id: m.module_id.clone(),
                     enabled: m.enabled,
+                    realtime_interval_ms: m.realtime_interval_ms,
                     interval_ms: m.interval_ms,
                     topology_every_n: m.topology_every_n,
                     details_allowed: m.details_allowed,
@@ -799,7 +802,11 @@ async fn get_node_history(
     let retention = state.ingest.history_retention();
     let (source_tier, base_ms, retained_ms) =
         if span_ms <= 6 * BUCKET_1H_MS && query.start_ms >= now.saturating_sub(retention.raw_ms) {
-            ("10s", 10_000i64, retention.raw_ms)
+            (
+                "30s",
+                crate::ingest::aggregate::BUCKET_30S_MS,
+                retention.raw_ms,
+            )
         } else if span_ms <= retention.five_min_ms
             && query.start_ms >= now.saturating_sub(retention.five_min_ms)
             && (span_ms / BUCKET_5M_MS) <= (max_points as i64 * 4)
@@ -1271,7 +1278,9 @@ async fn get_node_metrics(
         return resp;
     }
     let now = now_ms();
-    let end = query.end_ms.unwrap_or(now + 10_000);
+    let end = query
+        .end_ms
+        .unwrap_or(now + crate::ingest::aggregate::BUCKET_30S_MS);
     let start = query
         .start_ms
         .unwrap_or(now.saturating_sub(3_600_000))

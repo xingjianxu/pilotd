@@ -147,6 +147,7 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: 1_700_000_000_000,
                 samples: vec![],
@@ -241,6 +242,7 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
             pilotd_hub::ingest::EnqueueOutcome::PendingCommit(rx) => {
                 rx.await.unwrap().unwrap();
             }
+            pilotd_hub::ingest::EnqueueOutcome::Realtime => panic!("unexpected realtime frame"),
             pilotd_hub::ingest::EnqueueOutcome::AlreadyAcked(_) => {}
         }
         assert!(
@@ -257,6 +259,7 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
         pilotd_hub::ingest::EnqueueOutcome::PendingCommit(rx) => {
             rx.await.unwrap().unwrap();
         }
+        pilotd_hub::ingest::EnqueueOutcome::Realtime => panic!("unexpected realtime frame"),
         pilotd_hub::ingest::EnqueueOutcome::AlreadyAcked(_) => {}
     }
 

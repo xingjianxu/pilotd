@@ -51,6 +51,11 @@ probe_targets = ["icmp://127.0.0.1"]
 auto_detect = true
 
 [collector]
+# Regular monitoring produces history. Live monitoring adds memory-only samples.
+# default_interval_ms = 30000
+# realtime_interval_ms = 1000
+# modules.probe.interval_ms = 60000
+# modules.probe.realtime_interval_ms = 5000
 # Request all modules with configured sources, subject to local policy and saved settings.
 enable_all_by_default = true
 

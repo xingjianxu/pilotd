@@ -53,7 +53,7 @@ async function run() {
     assert.deepEqual(ranges.at(-1), ranges[0]);
 
     // The memory panel is independent of the main chart mode.
-    await click("历史查询（不提频）");
+    await click("历史查询");
     await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()?.view === "history");
     await click("实时内存");
     await page.waitForFunction(() => {

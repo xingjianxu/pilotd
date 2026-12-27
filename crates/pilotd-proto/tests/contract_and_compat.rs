@@ -72,6 +72,7 @@ fn sample_telemetry_batch() -> TelemetryFrame {
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq: 42,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: ts_ms,
                 samples: vec![
@@ -453,6 +454,7 @@ fn round_trip_config_lease_and_golden_fixtures() {
         modules: vec![ModuleConfig {
             module_id: "sys".into(),
             enabled: true,
+            realtime_interval_ms: 0,
             interval_ms: 1000,
             topology_every_n: 10,
             details_allowed: false,

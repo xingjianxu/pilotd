@@ -191,6 +191,7 @@ async fn trend_correction_uses_the_shorter_window_and_retains_ack_continuity() {
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 1,
                 batch: Some(MetricBatch {
+                    history_only: false,
                     peer_windows: Vec::new(),
                     created_at_ms: now,
                     samples,
@@ -272,6 +273,7 @@ async fn negotiated_window_and_backfill_wait_flush_before_the_normal_interval() 
                 body: Some(TelBody::Batch(MetricBatchFrame {
                     seq: 1,
                     batch: Some(MetricBatch {
+                        history_only: false,
                         peer_windows: Vec::new(),
                         created_at_ms: now,
                         samples: vec![MetricSample {
@@ -304,8 +306,8 @@ async fn negotiated_window_and_backfill_wait_flush_before_the_normal_interval() 
 #[tokio::test]
 async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_missing_and_retention()
 {
-    let base_ts: i64 = 1_700_000_000_000; // aligned to 10s
-    let clock_val = Arc::new(AtomicI64::new(base_ts + 60_000));
+    let base_ts: i64 = 1_700_000_000_000; // 10 seconds before a 30-second boundary
+    let clock_val = Arc::new(AtomicI64::new(base_ts + 120_000));
     let clock_clone = clock_val.clone();
 
     let cfg = IngestConfig {
@@ -341,8 +343,8 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
     // - Rate net_if.rx_bytes_rate:
     //   delta = 1001 bytes over 15s [base+0, base+15000) -> bucket 0 (10s) + bucket 1 (5s), peak=120.0
     //   exact conservation: b0.delta_sum + b1.delta_sum == 1001!
-    // - Real zero rate in bucket 2 [base+20000, base+25000): delta=0, quality=OK
-    // - Missing / counter reset in bucket 3 [base+30000, base+35000): quality=NO_DATA / COUNTER_RESET, value=None
+    // - Real zero rate in bucket 2 [base+60000, base+65000): delta=0, quality=OK
+    // - Missing / counter reset in bucket 3 [base+90000, base+95000): quality=NO_DATA / COUNTER_RESET, value=None
     // - Ratio probe loss: 3/1000 in bucket 0 -> 3000 ppm; 0/0 in bucket 1 -> None
     // - Expired sample (>24h older than clock) -> dropped, NOT written to metrics_10s!
     let samples = vec![
@@ -384,7 +386,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             })),
         },
         MetricSample {
-            collected_at_ms: base_ts + 25_000,
+            collected_at_ms: base_ts + 65_000,
             metric_id: "net_if.rx_bytes_rate".into(),
             unit: MetricUnit::BytesPerSec as i32,
             kind: MetricKind::Rate as i32,
@@ -399,7 +401,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             })),
         },
         MetricSample {
-            collected_at_ms: base_ts + 35_000,
+            collected_at_ms: base_ts + 95_000,
             metric_id: "net_if.rx_bytes_rate".into(),
             unit: MetricUnit::BytesPerSec as i32,
             kind: MetricKind::Rate as i32,
@@ -410,7 +412,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             value: None,
         },
         MetricSample {
-            collected_at_ms: base_ts + 45_000,
+            collected_at_ms: base_ts + 105_000,
             metric_id: "sys.temp.millicelsius".into(),
             unit: MetricUnit::Millicelsius as i32,
             kind: MetricKind::Temperature as i32,
@@ -454,8 +456,9 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 1,
                 batch: Some(MetricBatch {
+                    history_only: false,
                     peer_windows: Vec::new(),
-                    created_at_ms: base_ts + 45_000,
+                    created_at_ms: base_ts + 105_000,
                     samples,
                     topologies: vec![],
                 }),
@@ -475,11 +478,11 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             "sys.cpu.utilization",
             Some(r#"{"cpu":"total"}"#),
             base_ts - 100_000_000,
-            base_ts + 60_000,
+            base_ts + 120_000,
         )
         .unwrap();
     assert_eq!(cpu_rows.len(), 2, "expired sample must not be written");
-    assert_eq!(cpu_rows[0].bucket_start_ms, base_ts);
+    assert_eq!(cpu_rows[0].bucket_start_ms, base_ts - 20_000);
     assert_eq!(cpu_rows[0].covered_duration_ms, 10_000);
     assert!((cpu_rows[0].weighted_mean().unwrap() - 56.0).abs() < 1e-6);
     assert_eq!(cpu_rows[0].min_val, Some(20.0));
@@ -495,21 +498,21 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             "node-agg-1",
             "net_if.rx_bytes_rate",
             Some(r#"{"iface":"eth0"}"#),
-            base_ts,
-            base_ts + 50_000,
+            base_ts - 20_000,
+            base_ts + 100_000,
         )
         .unwrap();
     assert_eq!(net_rows.len(), 4);
     assert_eq!(net_rows[0].delta_sum + net_rows[1].delta_sum, 1001);
     assert_eq!(net_rows[0].peak_rate, Some(120.0));
     // Bucket 2: real zero
-    assert_eq!(net_rows[2].bucket_start_ms, base_ts + 20_000);
+    assert_eq!(net_rows[2].bucket_start_ms, base_ts + 40_000);
     assert_eq!(net_rows[2].sample_count, 1);
     assert_eq!(net_rows[2].covered_duration_ms, 5_000);
     assert_eq!(net_rows[2].delta_sum, 0);
     assert_eq!(net_rows[2].effective_rate_per_sec(), Some(0.0));
     // Bucket 3: counter reset -> missing (no fabricated zero)
-    assert_eq!(net_rows[3].bucket_start_ms, base_ts + 30_000);
+    assert_eq!(net_rows[3].bucket_start_ms, base_ts + 70_000);
     assert_eq!(net_rows[3].sample_count, 0);
     assert_eq!(net_rows[3].covered_duration_ms, 0);
     assert_eq!(net_rows[3].min_val, None);
@@ -526,8 +529,8 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             "node-agg-1",
             "sys.temp.millicelsius",
             None,
-            base_ts,
-            base_ts + 60_000,
+            base_ts - 20_000,
+            base_ts + 120_000,
         )
         .unwrap();
     assert_eq!(temp_rows.len(), 1);
@@ -541,7 +544,13 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
     // Verify ratio loss_ppm
     let loss_rows = hub
         .db
-        .query_metrics_10s("node-agg-1", "probe.loss", None, base_ts, base_ts + 20_000)
+        .query_metrics_10s(
+            "node-agg-1",
+            "probe.loss",
+            None,
+            base_ts - 20_000,
+            base_ts + 60_000,
+        )
         .unwrap();
     assert_eq!(loss_rows[0].loss_ppm(), Some(3000));
 
@@ -557,6 +566,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
             body: Some(TelBody::Batch(MetricBatchFrame {
                 seq: 2,
                 batch: Some(MetricBatch {
+                    history_only: false,
                     peer_windows: Vec::new(),
                     created_at_ms: next_day,
                     samples: vec![MetricSample {
@@ -616,7 +626,7 @@ async fn cross_bucket_aggregation_weighted_mean_integer_conservation_zero_vs_mis
 
 #[tokio::test]
 async fn deduplication_idempotency_gap_trimming_session_isolation_and_jump_rejection() {
-    let base_ts: i64 = 1_700_000_000_000;
+    let base_ts: i64 = 1_699_999_980_000;
     let cfg = IngestConfig {
         flush_interval_ms: 40,
         clock: Arc::new(move || base_ts + 10_000),
@@ -645,6 +655,7 @@ async fn deduplication_idempotency_gap_trimming_session_isolation_and_jump_rejec
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: base_ts + 5_000,
                 samples: vec![MetricSample {
@@ -724,7 +735,7 @@ async fn deduplication_idempotency_gap_trimming_session_isolation_and_jump_rejec
 
 #[tokio::test]
 async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay_bounded() {
-    let base_ts: i64 = 1_700_000_000_000;
+    let base_ts: i64 = 1_699_999_980_000;
     let cfg = IngestConfig {
         flush_interval_ms: 40,
         max_pending_batches: 2,
@@ -760,6 +771,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq: 1,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: base_ts + 2_000,
                 samples: vec![MetricSample {
@@ -908,6 +920,7 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
         body: Some(TelBody::Batch(MetricBatchFrame {
             seq,
             batch: Some(MetricBatch {
+                history_only: false,
                 peer_windows: Vec::new(),
                 created_at_ms: base_ts + (seq as i64) * 100,
                 samples: (0..4)
@@ -958,4 +971,99 @@ async fn write_failure_rolls_back_without_ack_and_pending_budget_and_memory_stay
     assert_eq!(rx2_dup.await.unwrap().unwrap(), 2);
     ingest2.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[tokio::test]
+async fn live_frames_bypass_ack_and_history_and_stay_separate_from_aggregates() {
+    let now = 1_700_000_010_000;
+    let hub = spawn_test_hub(
+        "live",
+        "router",
+        IngestConfig {
+            clock: Arc::new(move || now),
+            flush_interval_ms: 50,
+            ..IngestConfig::default()
+        },
+        RealtimeStore::default(),
+    )
+    .await;
+    let channel = Channel::from_shared(hub.url.clone())
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut client = AgentGrpcClient::new(channel, "router", Some(hub.token.clone()));
+    let session = vec![8; 16];
+    let (_control, _events, conn, _) = handshake(&mut client, "router", session.clone()).await;
+    let (tx, rx) = mpsc::channel(16);
+    let mut acks = client.open_telemetry_stream(&conn, rx).await.unwrap();
+    let sample = |time, value, duration, cpu| MetricSample {
+        collected_at_ms: time,
+        metric_id: "sys.cpu.utilization".into(),
+        labels: vec![lbl("cpu", cpu)],
+        unit: MetricUnit::Percent as i32,
+        kind: MetricKind::Gauge as i32,
+        covered_duration_ms: Some(duration),
+        value: Some(Value::GaugeValue(value)),
+        quality: DataQuality::Ok as i32,
+        coverage: CoverageState::Full as i32,
+    };
+    for i in 0..30 {
+        let time = now - 29_000 + i * 1000;
+        tx.send(TelemetryFrame {
+            session_id: session.clone(),
+            body: Some(TelBody::Realtime(MetricBatch {
+                samples: vec![
+                    sample(time, i as f64, 1000, "total"),
+                    sample(time, 42., 1000, "cpu0"),
+                ],
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), acks.message())
+            .await
+            .is_err()
+    );
+    assert_eq!(hub.realtime.total_points(), 30);
+    assert_eq!(hub.ingest.health().pending_batches, 0);
+    assert_eq!(hub.ingest.health().committed_batches, 0);
+    assert!(hub
+        .db
+        .query_metrics_10s("router", "sys.cpu.utilization", None, 0, now + 1)
+        .unwrap()
+        .is_empty());
+    tx.send(TelemetryFrame {
+        session_id: session.clone(),
+        body: Some(TelBody::Batch(MetricBatchFrame {
+            seq: 1,
+            batch: Some(MetricBatch {
+                history_only: true,
+                samples: vec![sample(now, 14.5, 30_000, "total")],
+                ..Default::default()
+            }),
+        })),
+    })
+    .await
+    .unwrap();
+    assert_eq!(acks.message().await.unwrap().unwrap().acked_seq, 1);
+    let rows = hub
+        .db
+        .query_metrics_10s("router", "sys.cpu.utilization", None, 0, now + 1)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].weighted_mean(), Some(14.5));
+    assert_eq!(rows[0].covered_duration_ms, 30_000);
+    assert_eq!(
+        hub.realtime
+            .latest_for_node("router")
+            .values()
+            .next()
+            .unwrap()
+            .value,
+        Some(29.)
+    );
 }

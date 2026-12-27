@@ -55,6 +55,15 @@ root="$1"
 unshare -n -- sleep 120 & client=$!
 unshare -n -- sleep 120 & upstream=$!
 trap 'kill "$client" "$upstream" ${agent:+"$agent"} ${server:+"$server"} ${local_server:+"$local_server"} 2>/dev/null || true; wait || true' EXIT
+# A background PID exists before unshare(2) has moved the process. Wait
+# before creating veth peers so neither one lands in the router namespace.
+for child in "$client" "$upstream"; do
+  for _ in {1..100}; do
+    if [[ -e /proc/$child/ns/net && ! /proc/$child/ns/net -ef /proc/self/ns/net ]]; then break; fi
+    sleep .02
+  done
+  [[ -e /proc/$child/ns/net && ! /proc/$child/ns/net -ef /proc/self/ns/net ]]
+done
 in_client() { nsenter -t "$client" -n -- "$@"; }
 in_server() { nsenter -t "$upstream" -n -- "$@"; }
 ip link set lo up

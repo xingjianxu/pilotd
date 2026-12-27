@@ -10,15 +10,15 @@ pilotd 在 [GitHub Release](https://github.com/xingjianxu/pilotd/releases/latest
 
 ::: code-group
 ```bash [同机安装 Hub 和 Agent]
-curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/install.sh | bash -s -- all
+curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s -- all
 ```
 
 ```bash [仅 Hub]
-curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/install.sh | bash -s -- hub
+curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s -- hub
 ```
 
 ```bash [仅 Agent]
-curl -fsSL https://raw.githubusercontent.com/xingjianxu/pilotd/master/scripts/install.sh | bash -s -- agent
+curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s -- agent
 ```
 :::
 

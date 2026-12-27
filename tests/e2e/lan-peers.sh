@@ -265,6 +265,27 @@ for mode in "" /history; do
   fi
   api "$query&peer=198.51.100.2" | jq -e 'any(.points[];.up_bps>0 and .down_bps>.up_bps)'
 done
+if [[ $wan == ppp0 ]]; then
+  # The ingress path card comes from the LAN hook. Verify the PPP hooks
+  # independently: only IP + UDP + payload, no Ethernet header or PPPoE bytes.
+  python3 - "$root/data/hub/pilotd.db" <<'PY'
+import json, sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+counts = {}
+for labels, total in db.execute("""
+    SELECT labels_json, sum(delta_sum) FROM metric_series JOIN metrics_10s USING(series_id)
+    WHERE metric_id='ebpf.tc.traffic_bytes' GROUP BY series_id
+"""):
+    row = json.loads(labels)
+    if row["iface"] == "ppp0":
+        counts[row["obs"], row["ip_version"]] = total
+print("PPP IP bytes", counts)
+assert counts == {
+    ("wan_egress", "4"): 12 * 128, ("wan_ingress", "4"): 12 * 248,
+    ("wan_egress", "6"): 148, ("wan_ingress", "6"): 148,
+}
+PY
+fi
 if [[ -n ${PILOTD_PLAYWRIGHT_CORE:-} && -n ${PILOTD_CHROMIUM:-} ]]; then
   node tests/e2e/lan-peers-browser.cjs "${url%/api/v1}"
 fi

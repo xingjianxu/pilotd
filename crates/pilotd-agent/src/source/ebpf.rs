@@ -402,6 +402,10 @@ pub trait TcAttachmentBackend: Send + 'static {
     fn read_snapshot(&mut self) -> Result<TcMapSnapshot, SourceError>;
     fn detach(&mut self);
     fn is_attached(&self) -> bool;
+    /// True for hooks which see IP packets without a link-layer header.
+    fn is_layer3(&self, _ifindex: u32) -> bool {
+        false
+    }
 }
 
 pub struct UnavailableTcBackend {
@@ -488,6 +492,7 @@ pub mod aya_backend {
         domains: Option<crate::source::domain_live::SharedFeed>,
         bpf: Option<Ebpf>,
         links: Vec<SchedClassifierLink>,
+        ppp_ifindices: Vec<u32>,
         generation: u64,
         entries_max: u32,
         lan_iface: String,
@@ -508,6 +513,7 @@ pub mod aya_backend {
                 domains: None,
                 bpf: None,
                 links: Vec::new(),
+                ppp_ifindices: Vec::new(),
                 generation: 0,
                 entries_max: 0,
                 lan_iface: String::new(),
@@ -630,8 +636,9 @@ pub mod aya_backend {
                 let _ = tc::qdisc_add_clsact(iface);
                 let ppp = interfaces
                     .iter()
-                    .any(|d| d.name == *iface && d.hardware_type == libc::ARPHRD_PPP);
-                let (ingress, egress) = if ppp {
+                    .find(|d| d.name == *iface && d.hardware_type == libc::ARPHRD_PPP);
+                let (ingress, egress) = if let Some(link) = ppp {
+                    self.ppp_ifindices.push(link.ifindex);
                     ("pilotd_tc_ppp_ingress", "pilotd_tc_ppp_egress")
                 } else {
                     ("pilotd_tc_wan_ingress", "pilotd_tc_wan_egress")
@@ -733,7 +740,12 @@ pub mod aya_backend {
                 feed.lock().unwrap().detach();
             }
             self.links.clear();
+            self.ppp_ifindices.clear();
             self.bpf.take();
+        }
+
+        fn is_layer3(&self, ifindex: u32) -> bool {
+            self.ppp_ifindices.contains(&ifindex)
         }
 
         fn is_attached(&self) -> bool {

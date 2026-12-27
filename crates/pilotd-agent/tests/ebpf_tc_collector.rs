@@ -67,6 +67,10 @@ impl TcAttachmentBackend for MockTcBackend {
         s.attached = false;
     }
 
+    fn is_layer3(&self, ifindex: u32) -> bool {
+        ifindex == 42
+    }
+
     fn is_attached(&self) -> bool {
         self.state.lock().unwrap().attached
     }
@@ -148,7 +152,8 @@ fn unauthorized_policy_never_attaches_and_reports_unauthorized() {
 #[test]
 fn monotonic_deltas_fwmark_distinction_eviction_and_revoke_detach() {
     let k_lan = mk_key(HOOK_LAN_INGRESS, 0, [10, 202, 1, 2], [192, 0, 2, 2]);
-    let k_wan_marked = mk_key(HOOK_WAN_EGRESS, 0x1234, [192, 0, 2, 1], [192, 0, 2, 2]);
+    let mut k_wan_marked = mk_key(HOOK_WAN_EGRESS, 0x1234, [192, 0, 2, 1], [192, 0, 2, 2]);
+    k_wan_marked.ifindex = 42; // PPP, alongside an Ethernet WAN.
     let k_wan_unmarked = mk_key(HOOK_WAN_EGRESS, 0, [192, 0, 2, 1], [192, 0, 2, 2]);
 
     let st = Arc::new(Mutex::new(MockState {
@@ -275,13 +280,13 @@ fn monotonic_deltas_fwmark_distinction_eviction_and_revoke_detach() {
             panic!("expected TrafficDelta");
         };
         assert_eq!(td.source, TrafficSource::EbpfTc as i32);
-        assert_eq!(td.byte_basis, ByteBasis::L2NoFcs as i32);
         assert_eq!(
             td.ctmark, None,
             "ctmark must never be fabricated from fwmark"
         );
 
         if td.observation_point == ObservationPoint::LanIngress as i32 {
+            assert_eq!(td.byte_basis, ByteBasis::L2NoFcs as i32);
             assert_eq!(td.direction, TrafficDirection::Upload as i32);
             assert_eq!(td.client_ip, vec![10, 202, 1, 2]);
             assert_eq!(td.fwmark, None);
@@ -290,10 +295,12 @@ fn monotonic_deltas_fwmark_distinction_eviction_and_revoke_detach() {
         } else if td.observation_point == ObservationPoint::WanEgress as i32 {
             assert_eq!(td.direction, TrafficDirection::Egress as i32);
             if td.fwmark == Some(0x1234) {
+                assert_eq!(td.byte_basis, ByteBasis::L3Ip as i32);
                 assert_eq!(td.bytes_delta, 10420);
                 seen_wan_marked = true;
             } else {
                 assert_eq!(td.fwmark, None);
+                assert_eq!(td.byte_basis, ByteBasis::L2NoFcs as i32);
                 assert_eq!(td.bytes_delta, 50000);
                 assert_eq!(s.coverage, CoverageState::Partial as i32);
                 seen_wan_unmarked = true;

@@ -39,7 +39,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await page.getByRole("heading", { name: "内网设备流量排行" }).waitFor();
     const ranking = page.getByRole("region", { name: "内网设备流量排行" });
     const detail = page.locator(".lan-device-layout");
-    const breadcrumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+    const breadcrumbs = page.getByRole("navigation", { name: "面包屑导航" });
     const crumb = breadcrumbs.getByRole("link", { name: "内网设备", exact: true });
     const checkDevice = async () => {
       await ranking.getByText(/设备记录 \d+ 条/).waitFor();

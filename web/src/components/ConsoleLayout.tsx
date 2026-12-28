@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type MouseEvent, type ReactNode } from "react";
-import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, NavSubmenu, Select } from "@bixlab/mtone";
+import { AdminLayout, Breadcrumb, BreadcrumbProvider, Button, Drawer, NavGroup, NavItem, NavSubmenu, Select, Topbar, useBreadcrumbs, type BreadcrumbItem } from "@bixlab/mtone";
 import { ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
 import { detailLocation, groups, managementPages, routePath, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
 import "./console-layout.css";
@@ -34,6 +34,15 @@ function navigateFromLink(action: () => void) {
   };
 }
 
+function currentBreadcrumb(label: string, menu: NonNullable<BreadcrumbItem["menu"]>): BreadcrumbItem {
+  return { label, "aria-label": `${label}，切换页面`, menu };
+}
+
+function MobileBreadcrumb() {
+  const items = useBreadcrumbs();
+  return <Breadcrumb items={items} aria-label="面包屑导航" />;
+}
+
 export function ConsoleLayout({
   page, nodeId, nodes, onSelectNode, section, onNavigate, onSection, theme, onTheme, onLogout,
   lanDeviceLabel, onLanRanking, connection, storage, children,
@@ -43,24 +52,46 @@ export function ConsoleLayout({
   const detail = page === "detail";
   const current = detail ? section : page;
   const location = detailLocation(section);
-  const [expanded, setExpanded] = useState<string | undefined>(location.parent);
-  const title = page === "overview" ? overviewTitle : managementPages.find(({ id }) => id === page)?.title;
+  const [expanded, setExpanded] = useState<string | undefined>(location.parent?.title);
   const scopeTitle = nodeId ?? overviewTitle;
   const ScopeIcon = detail ? Server : LayoutDashboard;
-  const devicePage = detail && !!nodeId && !!lanDeviceLabel;
-  const nodeLabel = <span className="breadcrumb-node" title={nodeId ?? ""}>{nodeId}</span>;
-  const breadcrumbItems = detail ? [
-    { label: overviewTitle, href: "/", onClick: navigateFromLink(() => onNavigate("overview")), "aria-label": "返回总览" },
-    devicePage ? { label: nodeLabel, href: routePath({ page: "detail", nodeId, section: "metrics" }),
-      onClick: navigateFromLink(() => onSelectNode(nodeId)) } : { label: nodeLabel },
-    { label: location.group },
-    ...(location.parent ? [{ label: location.parent }] : []),
-    ...(devicePage ? [
+  const overviewCrumb = {
+    label: overviewTitle,
+    href: routePath({ page: "overview" }),
+    onClick: navigateFromLink(() => onNavigate("overview")),
+    "aria-label": "返回总览",
+  };
+  const sectionOption = ({ id, title }: { id: DetailSubTab; title: string }) => ({
+    key: id, label: title, onSelect: () => onSection(id),
+  });
+  const groupMenu = {
+    items: location.group.items.map(item => "children" in item
+      ? { key: item.title, label: item.title, children: item.children.map(sectionOption) }
+      : sectionOption(item)),
+  };
+  const parentMenu = location.parent && { items: location.parent.children.map(sectionOption) };
+  const globalOptions = [{ id: "overview", title: overviewTitle }, ...managementPages] as const;
+  const currentGlobal = currentBreadcrumb(
+    globalOptions.find(({ id }) => id === page)?.title ?? overviewTitle,
+    {
+      items: globalOptions.filter(({ id }) => id !== page)
+        .map(({ id, title }) => ({ key: id, label: title, onSelect: () => onNavigate(id) })),
+    },
+  );
+  const breadcrumbItems: BreadcrumbItem[] = detail && nodeId ? [
+    overviewCrumb,
+    { label: nodeId, href: routePath({ page: "detail", nodeId, section: "metrics" }),
+      onClick: navigateFromLink(() => onSelectNode(nodeId)) },
+    { label: location.group.title, "aria-label": `浏览${location.group.title}`, menu: groupMenu },
+    ...(location.parent ? [{ label: location.parent.title, "aria-label": `浏览${location.parent.title}`, menu: parentMenu }] : []),
+    ...(lanDeviceLabel ? [
       { label: location.title, href: routePath({ page: "detail", nodeId, section: "clients" }),
         onClick: navigateFromLink(onLanRanking) },
-      { label: <span className="breadcrumb-device" title={lanDeviceLabel}>{lanDeviceLabel}</span> },
-    ] : [{ label: location.title }]),
-  ] : [{ label: title }];
+      currentBreadcrumb(lanDeviceLabel, {
+        items: [{ key: "clients", label: location.title, onSelect: onLanRanking }],
+      }),
+    ] : [currentBreadcrumb(location.title, parentMenu ?? groupMenu)]),
+  ] : page === "overview" ? [currentGlobal] : [overviewCrumb, currentGlobal];
 
   useEffect(() => {
     const resize = () => {
@@ -73,7 +104,7 @@ export function ConsoleLayout({
 
   useLayoutEffect(() => {
     setOpen(false);
-    setExpanded(location.parent);
+    setExpanded(location.parent?.title);
     document.getElementById("console-content")?.scrollTo(0, 0);
   }, [current, nodeId, location.parent]);
 
@@ -142,6 +173,31 @@ export function ConsoleLayout({
     </span>
   );
   const themeLabel = theme === "light" ? "深色" : "浅色";
+  const mobileNavigation = (
+    <Drawer placement="left" size="sm" title={logo} open={open} onOpenChange={setOpen}
+      // The nested Select popup inherits pointer-events from the drawer portal.
+      styles={{ root: { pointerEvents: open ? "auto" : undefined } }}
+      trigger={<Button size="small" iconOnly aria-label="打开导航"><Menu size={18} /></Button>}>
+      {navigation}
+      {storage && <div className="drawer-storage tabular">{storage}</div>}
+    </Drawer>
+  );
+  const status = (
+    <div className="console-header-status tabular">
+      {connection}
+      {!mobile && storage && <span className="console-header-storage">{storage}</span>}
+    </div>
+  );
+  const actions = (
+    <>
+      <Button size="small" iconOnly aria-label={themeLabel} title={themeLabel} onClick={onTheme}>
+        {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+      </Button>
+      <Button size="small" iconOnly={mobile} aria-label="登出" onClick={onLogout}>
+        <LogOut size={15} />{!mobile && "登出"}
+      </Button>
+    </>
+  );
   return (
     <AdminLayout fullHeight hasSider={!mobile}>
       {!mobile && (
@@ -151,45 +207,17 @@ export function ConsoleLayout({
         </AdminLayout.Sider>
       )}
       <AdminLayout>
-        <AdminLayout.Header
-          className="console-header"
-          breadcrumb={mobile ? (
-            <div className="console-mobile-nav">
-              <Drawer placement="left" size="sm" title={logo} open={open} onOpenChange={setOpen}
-                // The nested Select popup inherits pointer-events from the drawer portal.
-                styles={{ root: { pointerEvents: open ? "auto" : undefined } }}
-                trigger={<Button iconOnly aria-label="打开导航"><Menu size={18} /></Button>}>
-                {navigation}
-                {storage && <div className="drawer-storage tabular">{storage}</div>}
-              </Drawer>
-              <div className="console-mobile-location">
-                <img src="/logo.svg" width={22} height={22} alt="" />
-                <div>
-                  <span>pilotd</span>
-                  {nodeId && <span className="muted" title={nodeId}>{nodeId}</span>}
-                </div>
-              </div>
-            </div>
+        <BreadcrumbProvider items={breadcrumbItems}>
+          {mobile ? (
+            <header>
+              <div className="console-header"><MobileBreadcrumb /></div>
+              <Topbar as="div" className="console-header" breadcrumb={mobileNavigation} status={status} extra={actions} />
+            </header>
           ) : (
-            <Breadcrumb items={breadcrumbItems} />
+            <AdminLayout.Header className="console-header" status={status} extra={actions} />
           )}
-          status={(
-            <div className="console-header-status tabular">
-              {connection}
-              {!mobile && storage && <span className="console-header-storage">{storage}</span>}
-            </div>
-          )}
-          extra={<>
-            <Button size="small" iconOnly aria-label={themeLabel} title={themeLabel} onClick={onTheme}>
-              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-            </Button>
-            <Button size="small" iconOnly={mobile} aria-label="登出" onClick={onLogout}>
-              <LogOut size={15} />{!mobile && "登出"}
-            </Button>
-          </>}
-        />
+        </BreadcrumbProvider>
         <AdminLayout.Content id="console-content">
-          {mobile && devicePage && <Breadcrumb className="console-device-crumbs" items={breadcrumbItems} />}
           {children}
         </AdminLayout.Content>
       </AdminLayout>

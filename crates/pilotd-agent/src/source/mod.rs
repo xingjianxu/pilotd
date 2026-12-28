@@ -8,6 +8,7 @@ pub mod domain_attr;
 pub(crate) mod domain_live;
 pub mod ebpf;
 pub mod ebpf_cgroup;
+pub(crate) mod hardware;
 pub mod hwmon;
 pub mod lan_clients;
 pub mod netlink;

@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -38,6 +38,7 @@ service PilotdService {
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 | `UsersStream` | `UsersResponse`（单个视图或错误码） | `UsersRequest`（请求 ID 和视图） |
 | `PortsStream` | `PortsResponse`（实时端口快照或错误码） | `PortsRequest`（仅请求 ID） |
+| `HardwareAssetsStream` | `HardwareAssetsResponse`（当前设备清单或错误码） | `HardwareAssetsRequest`（仅请求 ID） |
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
@@ -74,6 +75,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/users/{view}` | 会话 | 单次读取本地账户、在线会话、登录历史或认证失败，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/shell` | 会话 | 返回固定会话名 `session`，Hub 未授权返回 403，离线或未启用返回 503 |
 | `GET /api/v1/nodes/{node_id}/terminal` | 会话 | 返回固定 SSH 账号，Hub 未配置时返回 403，节点离线或无能力时返回 503 |
+| `GET /api/v1/nodes/{node_id}/hardware-assets` | 会话 | 查询节点硬件资产和固件版本，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
 | `GET /api/v1/nodes/{node_id}/ports` | 会话 | 查询本机 TCP 监听和 UDP 绑定，禁止缓存 |
@@ -156,6 +158,12 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 | `cancel` | `signal`、`ticket` | `status: cancelled` |
 
 `signal` 只接受 `TERM`、`KILL`、`STOP`、`CONT`。同一确认最多提交一次，确认或观察句柄最多保留 10 秒。目标不一致返回 409，目标受保护返回 403，过期或已提交的确认返回 410。结果未知时返回 504 和 `result_unknown`，请重新查询当前状态。
+
+### 硬件资产
+
+双方协商 `supports_hardware_assets` 后按当前连接和请求 ID 查询。Hub 合并同节点并发读取，最多同时处理 16 个在途资产查询，超时 8 秒。Agent 最快每秒扫描一次，单次最多返回 256 个内存槽、1024 个 PCI 功能、512 个 USB 设备和 256 个网卡接口，协议响应上限 512 KiB。未协商返回 `unsupported`，本机关闭返回 `denied`，过频返回 `busy`，离线返回 `offline`。
+
+响应的 `collected_at_secs` 为采集时间。整机摘要在 `system`，其余清单为 `memory`、`pci`、`usb`、`nics`。缺失文本为空字符串，未知数值或安装状态为 null。`identifiers_allowed` 为 false 时，序列号、UUID 和 MAC 均为空。`warnings` 按来源报告权限不足、不可用、读取不完整和截断，达到上限时 `truncated` 为 true。仅支持只读在线快照。
 
 ### 磁盘快照
 

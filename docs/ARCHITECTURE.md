@@ -153,6 +153,8 @@ pilotd/
 
 10. **监听端口查询流（`PortsStream`）** 双方协商 `supports_ports` 后在当前连接按请求 ID 交换快照。Hub 合并并发读取，最后一个请求结束即释放结果。Agent 只保留限频时刻，端口明细不进入遥测、补传、状态文件、日志、SQLite 或浏览器持久存储。
 
+11. **硬件资产查询流（`HardwareAssetsStream`）** 在双方协商 `supports_hardware_assets` 后，使用当前控制连接的身份按请求 ID 读取有界的设备清单。基础信息和设备标识由本机分别授权。并发查询共享一次读取，完成后释放快照。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -170,6 +172,7 @@ service PilotdService {
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
+  rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
@@ -300,6 +303,8 @@ max_flow_entries = 2000
 **按需用户与登录快照**。Agent 默认开启 `policy.allow_users_query`。双方协商 `supports_users` 后，Hub 通过当前连接的 `UsersStream` 请求单个视图。Agent 从固定的本地账户和登录记录、logind 系统总线或已授权的 journal 中提取展示字段，按请求限制并发、扫描量和回包大小。没有定时采集、遥测、补传或明细落库。来源、覆盖和限制见[用户与登录](guide/web-console.md#用户与登录)。
 
 **按需监听端口快照**。Agent 仅在本机 `policy.allow_ports_query` 允许时，通过 [SOCK_DIAG](https://man7.org/linux/man-pages/man7/sock_diag.7.html) 读取当前网络命名空间内的 TCP 监听和无对端 UDP 绑定。按协议、地址、端口、绑定接口聚合，仅在进程和描述符查看均获准时将套接字 inode 与 [进程描述符](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) 匹配，复核服务排除规则。分别报告端口和归属的覆盖情况。浏览器仅比较同一连接的相邻完整快照，进程跳转复用进程实例标识，所有控制仍通过原有管理入口。
+
+**按需硬件资产**。Agent 按[本机策略](reference/agent-config.md)读取 procfs、sysfs、udev 数据及只读网卡驱动信息。内存条优先使用 udev，在缺少记录或槽数不足时尝试 SMBIOS Type 17。无权读取时保留已知信息。清单不参与常规采样、实时租约、遥测、落盘或补传。
 
 **按需磁盘快照**。双方在 Hello 中协商 `supports_disk`，Agent 仅在本机 `policy.allow_disk_query` 允许时响应当前连接上的请求。直接读取 sysfs 块设备关系、主机挂载表及 Btrfs 成员和 qgroup 信息，通过校验挂载身份后的文件描述符读取容量。主机挂载表不可读时改用 Agent 视图并标记覆盖不完整。一个文件系统只报告一份容量，已挂载的 Btrfs 子卷按文件系统和子卷 ID 区分。查询有并发、时限及响应大小限制，结果不进入遥测、补传或持久化流程。
 
@@ -511,6 +516,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | :--- | :--- |
 | 磁盘 I/O | 对照整盘计数差和单调时长，验证空闲、热插拔、计数回退、历史缺口和切页释放。 |
 | 资源压力 PSI | 对照 CPU、内存和 I/O 压力窗口，验证零值、缺行、读取失败、恢复以及实时与历史切换。 |
+| 硬件资产 | 核对 CPU、主板、内存槽、PCI、USB、网卡及固件。验证按需读取、标识授权、撤权、跨节点拒绝、旧节点、热插拔、截断、故障恢复和切页释放。 |
 | 硬件健康 | 核对温度单位、风扇零转速、阈值和告警。验证同名芯片、无传感器、故障读数和历史告警峰值。 |
 | 内存分层 | 核对物理分层总量、共享缓存扣除、Swap 与参考线、跨批次采样及历史缺口。验证四图和实时独立切换、旧节点降级和切页释放 |
 | 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认允许、本机显式拒绝、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |

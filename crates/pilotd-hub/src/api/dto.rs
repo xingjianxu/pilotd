@@ -1265,6 +1265,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
     UsersSnapshotDto::export_all_to(out_dir)?;
+    HardwareAssetsResponseDto::export_all_to(out_dir)?;
     PortsResponseDto::export_all_to(out_dir)?;
     DiskResponseDto::export_all_to(out_dir)?;
     DhcpResponseDto::export_all_to(out_dir)?;
@@ -1363,4 +1364,94 @@ pub struct PortsResponseDto {
     pub truncated: bool,
     pub owners_restricted: bool,
     pub owners_partial: bool,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwareSystemDto {
+    pub cpu_model: String,
+    pub cpu_vendor: String,
+    pub arch: String,
+    pub sockets: Option<u32>,
+    pub cores: Option<u32>,
+    pub threads: Option<u32>,
+    pub microcode: String,
+    pub vendor: String,
+    pub product: String,
+    pub serial: String,
+    pub uuid: String,
+    pub board_vendor: String,
+    pub board_model: String,
+    pub board_version: String,
+    pub board_serial: String,
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub boot_mode: String,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwareMemoryDto {
+    pub slot: u32,
+    pub locator: String,
+    pub bank: String,
+    pub present: Option<bool>,
+    #[ts(type = "number | null")]
+    pub size_bytes: Option<u64>,
+    pub kind: String,
+    pub form_factor: String,
+    pub speed_mts: Option<u32>,
+    pub configured_mts: Option<u32>,
+    pub manufacturer: String,
+    pub part_number: String,
+    pub serial: String,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwarePciDto {
+    pub address: String,
+    pub class_code: String,
+    pub class_name: String,
+    pub vendor_id: String,
+    pub device_id: String,
+    pub vendor: String,
+    pub model: String,
+    pub driver: String,
+    pub serial: String,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwareUsbDto {
+    pub port: String,
+    pub vendor_id: String,
+    pub product_id: String,
+    pub manufacturer: String,
+    pub product: String,
+    pub speed_mbps: String,
+    pub drivers: String,
+    pub serial: String,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwareNicDto {
+    pub name: String,
+    pub bus: String,
+    pub model: String,
+    pub mac: String,
+    pub driver: String,
+    pub driver_version: String,
+    pub firmware: String,
+}
+
+#[derive(Serialize, TS)]
+pub struct HardwareAssetsResponseDto {
+    #[ts(type = "number")]
+    pub collected_at_secs: i64,
+    pub identifiers_allowed: bool,
+    pub system: HardwareSystemDto,
+    pub memory: Vec<HardwareMemoryDto>,
+    pub pci: Vec<HardwarePciDto>,
+    pub usb: Vec<HardwareUsbDto>,
+    pub nics: Vec<HardwareNicDto>,
+    pub warnings: Vec<String>,
+    pub truncated: bool,
 }

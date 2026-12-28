@@ -266,6 +266,8 @@ pub struct PolicyConfig {
     pub shell_socket: PathBuf,
     pub terminal_ssh_port: Option<std::num::NonZeroU16>,
     pub allow_disk_query: bool,
+    pub allow_hardware_query: bool,
+    pub allow_hardware_identifiers: bool,
     pub allow_ports_query: bool,
     pub allow_ebpf_tc: bool,
     pub allow_ebpf_cgroup: bool,
@@ -286,6 +288,8 @@ impl Default for PolicyConfig {
             shell_socket: "/run/pilotd-shell.sock".into(),
             terminal_ssh_port: None,
             allow_disk_query: true,
+            allow_hardware_query: true,
+            allow_hardware_identifiers: false,
             allow_ports_query: true,
             allow_ebpf_tc: true,
             allow_ebpf_cgroup: true,
@@ -950,7 +954,11 @@ uds_path = "/run/pilotd/hub.sock"
             assert!(cfg.collector.enable_all_by_default);
             let policy = cfg.policy;
             assert!(
-                policy.allow_disk_query && policy.allow_ports_query && policy.allow_users_query
+                policy.allow_hardware_query
+                    && !policy.allow_hardware_identifiers
+                    && policy.allow_disk_query
+                    && policy.allow_ports_query
+                    && policy.allow_users_query
             );
             assert!(policy.allow_dhcp_query && policy.allow_dhcp_leases);
             assert!(policy.allow_ebpf_tc && policy.allow_ebpf_cgroup);

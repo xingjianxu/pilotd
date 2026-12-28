@@ -61,6 +61,7 @@ import { SystemMonitor } from "./SystemMonitor";
 import { detailLocation, type DetailSubTab } from "../navigation";
 import { monitors } from "./monitors";
 import { MemoryPanel } from "./MemoryPanel";
+import { HardwareAssets } from "./HardwareAssets";
 import { DiskUsage } from "./DiskUsage";
 import { AgentDiagnostics } from "./AgentDiagnostics";
 import { ProcessManagement } from "./ProcessManagement";
@@ -1336,6 +1337,9 @@ export function NodeDetailPage({
             />
         ) : subTab === "dhcp" ? (
           <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
+        ) : subTab === "hardware-assets" ? (
+          <HardwareAssets key={JSON.stringify([nodeId, node?.connected_at_ms])} nodeId={nodeId}
+            online={node?.online === true} connected={wsState === "connected"} pageHidden={pageHidden} />
         ) : subTab === "disks" ? (
           <DiskUsage key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />
         ) : subTab === "users" ? (

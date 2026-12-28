@@ -2,6 +2,15 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 
+pub mod hardware_limits {
+    pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+    pub const MAX_TEXT: usize = 256;
+    pub const MAX_SLOTS: usize = 256;
+    pub const MAX_PCI: usize = 1024;
+    pub const MAX_USB: usize = 512;
+    pub const MAX_NICS: usize = 256;
+}
+
 pub mod ports_limits {
     pub const MAX_ENDPOINTS: usize = 2000;
     pub const MAX_OWNERS: usize = 4096;

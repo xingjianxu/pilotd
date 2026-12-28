@@ -276,6 +276,11 @@ async fn run_transport_loop(
         super::process::ProcessWorker::new(cfg.clone(), status.clone(), scheduler.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let users = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let hardware = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let scanner = Arc::new(crate::source::hardware::Scanner::new(
+        cfg.proc_root(),
+        cfg.sys_root(),
+    ));
     let ports = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
@@ -377,6 +382,7 @@ async fn run_transport_loop(
             supports_system_logs: true,
             supports_users: true,
             supports_disk: true,
+            supports_hardware_assets: true,
             supports_ports: true,
         };
         let _ = ctrl_tx
@@ -530,6 +536,13 @@ async fn run_transport_loop(
                 conn_id.clone(),
                 cfg.systemd.clone(),
                 cfg.dbus_socket(),
+            ))
+        });
+        let hardware_task = hello_ack.supports_hardware_assets.then(|| {
+            tokio::spawn(hardware.clone().run_hardware(
+                client.clone(),
+                conn_id.clone(),
+                scanner.clone(),
             ))
         });
         let ports_task = hello_ack.supports_ports.then(|| {
@@ -945,6 +958,7 @@ async fn run_transport_loop(
         }
         for task in [
             dhcp_task,
+            hardware_task,
             ports_task,
             disk_task,
             users_task,

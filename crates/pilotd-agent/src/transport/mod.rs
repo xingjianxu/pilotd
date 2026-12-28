@@ -14,9 +14,9 @@ use pilotd_proto::dhcp_limits::MAX_RESPONSE_BYTES;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, DiskRequest,
-    DiskResponse, FlowSnapshot, FlowStreamAck, HubControl, MetricAck, PortsRequest, PortsResponse,
-    ProcessRequest, ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest,
-    UsersResponse,
+    DiskResponse, FlowSnapshot, FlowStreamAck, HardwareAssetsRequest, HardwareAssetsResponse,
+    HubControl, MetricAck, PortsRequest, PortsResponse, ProcessRequest, ProcessResponse,
+    SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -200,6 +200,22 @@ impl AgentGrpcClient {
             .max_decoding_message_size(4096)
             .max_encoding_message_size(pilotd_proto::disk_limits::MAX_RESPONSE_BYTES)
             .disk_stream(req)
+            .await?
+            .into_inner())
+    }
+
+    pub async fn open_hardware_assets_stream(
+        &self,
+        conn_id: &str,
+        rx: mpsc::Receiver<HardwareAssetsResponse>,
+    ) -> Result<Streaming<HardwareAssetsRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(4096)
+            .max_encoding_message_size(pilotd_proto::hardware_limits::MAX_RESPONSE_BYTES)
+            .hardware_assets_stream(req)
             .await?
             .into_inner())
     }

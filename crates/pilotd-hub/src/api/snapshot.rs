@@ -263,65 +263,209 @@ pub(super) async fn query_ports(
     Path(node_id): Path<String>,
 ) -> Response {
     use super::dto::{PortEndpointDto, PortOwnerDto, PortsResponseDto};
+    shared_snapshot(
+        &state,
+        &headers,
+        &node_id,
+        NodeRegistry::ports_peer,
+        NodeRegistry::supports_ports_on,
+        |snapshot, conn_id| {
+            Json(PortsResponseDto {
+                session: super::process::connection_session(conn_id),
+                collected_at_secs: snapshot.collected_at_secs,
+                partial: snapshot.partial,
+                truncated: snapshot.truncated,
+                owners_restricted: snapshot.owners_restricted,
+                owners_partial: snapshot.owners_partial,
+                endpoints: snapshot
+                    .endpoints
+                    .into_iter()
+                    .map(|row| PortEndpointDto {
+                        protocol: row.protocol,
+                        address: format_ip_bytes(&row.address).expect("validated IP address"),
+                        port: row.port,
+                        ifindex: row.ifindex,
+                        owners: row
+                            .owners
+                            .into_iter()
+                            .map(|owner| PortOwnerDto {
+                                pid: owner.pid,
+                                name: owner.name,
+                                user: owner.user,
+                                start_ticks: owner.start_ticks.to_string(),
+                                unit: owner.unit,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+        },
+    )
+    .await
+}
+
+pub(super) async fn query_hardware_assets(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Response {
+    shared_snapshot(
+        &state,
+        &headers,
+        &node_id,
+        NodeRegistry::hardware_assets_peer,
+        NodeRegistry::supports_hardware_assets_on,
+        |snapshot, _| Json(super::dto::HardwareAssetsResponseDto::from(snapshot)),
+    )
+    .await
+}
+
+type ConnectedPeer<S> = fn(&NodeRegistry, &str) -> Result<(String, SnapshotPeer<S>), QueryError>;
+
+async fn shared_snapshot<S: Snapshot, D: serde::Serialize>(
+    state: &WebState,
+    headers: &HeaderMap,
+    node_id: &str,
+    peer_for: ConnectedPeer<S>,
+    current: fn(&NodeRegistry, &str, &str) -> bool,
+    render: impl FnOnce(S, &str) -> Json<D>,
+) -> Response {
     // Also bound HTTP waiters sharing a single Agent response.
     static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
     let mut response = async {
-        let (sid, _) = match require_session(&state, &headers) {
+        let (sid, _) = match require_session(state, headers) {
             Ok(auth) => auth,
             Err(response) => return response,
         };
         let Ok(_reader) = READERS.try_acquire() else {
             return request_error(QueryError::Busy);
         };
-        let (conn_id, peer) = match state.nodes.ports_peer(&node_id) {
+        let (conn_id, peer) = match peer_for(&state.nodes, node_id) {
             Ok(peer) => peer,
             Err(error) => return request_error(error),
         };
-        let result = peer.ports().await;
+        let result = peer.shared_snapshot().await;
         if state.sessions.get(&sid).is_none() {
             return json_error(StatusCode::UNAUTHORIZED, "invalid or expired session");
         }
-        if !state.nodes.supports_ports_on(&node_id, &conn_id) {
+        if !current(&state.nodes, node_id, &conn_id) {
             return request_error(QueryError::Offline);
         }
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(error) => return request_error(error),
         };
-        Json(PortsResponseDto {
-            session: super::process::connection_session(&conn_id),
-            collected_at_secs: snapshot.collected_at_secs,
-            partial: snapshot.partial,
-            truncated: snapshot.truncated,
-            owners_restricted: snapshot.owners_restricted,
-            owners_partial: snapshot.owners_partial,
-            endpoints: snapshot
-                .endpoints
-                .into_iter()
-                .map(|row| PortEndpointDto {
-                    protocol: row.protocol,
-                    address: format_ip_bytes(&row.address).expect("validated IP address"),
-                    port: row.port,
-                    ifindex: row.ifindex,
-                    owners: row
-                        .owners
-                        .into_iter()
-                        .map(|owner| PortOwnerDto {
-                            pid: owner.pid,
-                            name: owner.name,
-                            user: owner.user,
-                            start_ticks: owner.start_ticks.to_string(),
-                            unit: owner.unit,
-                        })
-                        .collect(),
-                })
-                .collect(),
-        })
-        .into_response()
+        render(snapshot, &conn_id).into_response()
     }
     .await;
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+impl From<pilotd_proto::v1::HardwareSystem> for super::dto::HardwareSystemDto {
+    fn from(r: pilotd_proto::v1::HardwareSystem) -> Self {
+        Self {
+            cpu_model: r.cpu_model,
+            cpu_vendor: r.cpu_vendor,
+            arch: r.arch,
+            sockets: r.sockets,
+            cores: r.cores,
+            threads: r.threads,
+            microcode: r.microcode,
+            vendor: r.vendor,
+            product: r.product,
+            serial: r.serial,
+            uuid: r.uuid,
+            board_vendor: r.board_vendor,
+            board_model: r.board_model,
+            board_version: r.board_version,
+            board_serial: r.board_serial,
+            bios_vendor: r.bios_vendor,
+            bios_version: r.bios_version,
+            bios_date: r.bios_date,
+            boot_mode: r.boot_mode,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::HardwareMemory> for super::dto::HardwareMemoryDto {
+    fn from(r: pilotd_proto::v1::HardwareMemory) -> Self {
+        Self {
+            slot: r.slot,
+            locator: r.locator,
+            bank: r.bank,
+            present: r.present,
+            size_bytes: r.size_bytes,
+            kind: r.kind,
+            form_factor: r.form_factor,
+            speed_mts: r.speed_mts,
+            configured_mts: r.configured_mts,
+            manufacturer: r.manufacturer,
+            part_number: r.part_number,
+            serial: r.serial,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::HardwarePci> for super::dto::HardwarePciDto {
+    fn from(r: pilotd_proto::v1::HardwarePci) -> Self {
+        Self {
+            address: r.address,
+            class_code: r.class_code,
+            class_name: r.class_name,
+            vendor_id: r.vendor_id,
+            device_id: r.device_id,
+            vendor: r.vendor,
+            model: r.model,
+            driver: r.driver,
+            serial: r.serial,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::HardwareUsb> for super::dto::HardwareUsbDto {
+    fn from(r: pilotd_proto::v1::HardwareUsb) -> Self {
+        Self {
+            port: r.port,
+            vendor_id: r.vendor_id,
+            product_id: r.product_id,
+            manufacturer: r.manufacturer,
+            product: r.product,
+            speed_mbps: r.speed_mbps,
+            drivers: r.drivers,
+            serial: r.serial,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::HardwareNic> for super::dto::HardwareNicDto {
+    fn from(r: pilotd_proto::v1::HardwareNic) -> Self {
+        Self {
+            name: r.name,
+            bus: r.bus,
+            model: r.model,
+            mac: format_mac_bytes(&r.mac),
+            driver: r.driver,
+            driver_version: r.driver_version,
+            firmware: r.firmware,
+        }
+    }
+}
+
+impl From<pilotd_proto::v1::HardwareAssetsResponse> for super::dto::HardwareAssetsResponseDto {
+    fn from(r: pilotd_proto::v1::HardwareAssetsResponse) -> Self {
+        Self {
+            collected_at_secs: r.collected_at_secs,
+            identifiers_allowed: r.identifiers_allowed,
+            system: r.system.expect("validated hardware summary").into(),
+            memory: r.memory.into_iter().map(Into::into).collect(),
+            pci: r.pci.into_iter().map(Into::into).collect(),
+            usb: r.usb.into_iter().map(Into::into).collect(),
+            nics: r.nics.into_iter().map(Into::into).collect(),
+            warnings: r.warnings,
+            truncated: r.truncated,
+        }
+    }
 }

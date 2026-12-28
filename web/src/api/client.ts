@@ -2,6 +2,7 @@ import type {
   ConntrackSummaryDto,
   DhcpResponseDto,
   DiskResponseDto,
+  HardwareAssetsResponseDto,
   HistoryQueryResponseDto,
   IssueTokenRequestDto,
   IssuedTokenResponseDto,
@@ -204,6 +205,13 @@ export function fetchPorts(nodeId: string, signal: AbortSignal) {
   return requestJson<PortsResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/ports`,
     { method: "GET", cache: "no-store", signal },
+  );
+}
+
+export function fetchHardwareAssets(nodeId: string, signal: AbortSignal) {
+  return requestJson<HardwareAssetsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/hardware-assets`,
+    { signal, cache: "no-store" },
   );
 }
 

@@ -61,7 +61,7 @@ fn read_u64_file(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
 }
 
-fn parse_mac_str(raw: &str) -> Vec<u8> {
+pub(super) fn parse_mac_str(raw: &str) -> Vec<u8> {
     let bytes: Option<Vec<u8>> = raw
         .trim()
         .split(':')

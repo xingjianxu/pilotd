@@ -30,6 +30,15 @@
   text-decoration: underline;
 }
 
+.port-cell-content {
+  /* Keep the port and the table's tree indent on the same line. */
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+
 .port-group-toggle {
   display: inline-flex;
   align-items: center;

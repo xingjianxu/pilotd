@@ -2,6 +2,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
 
+async function checkPortAlignment(row, label) {
+  const { left, offset } = await row.evaluate((row) => {
+    const port = row.cells[0].querySelector("strong").getBoundingClientRect();
+    const protocolText = document.createRange();
+    protocolText.selectNodeContents(row.cells[1]);
+    const protocol = protocolText.getBoundingClientRect();
+    return { left: port.left, offset: port.top + port.height / 2 - (protocol.top + protocol.height / 2) };
+  });
+  assert.ok(Math.abs(offset) <= 2, `${label}: port is ${offset}px from the protocol's vertical center`);
+  return left;
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
   try {
@@ -56,8 +68,14 @@ async function run() {
     await summary.getByText("混合", { exact: true }).waitFor();
     assert.equal(await exact("TCP 监听").count(), 1);
     assert.equal(await processButton.count(), 0);
+    const single = panel.getByRole("row").filter({ has: page.getByText("38182", { exact: true }) });
+    await checkPortAlignment(summary, "collapsed port group");
+    const singleLeft = await checkPortAlignment(single, "single binding");
     await expand.click();
     await processButton.waitFor();
+    const binding = panel.getByRole("row").filter({ has: processButton });
+    const bindingLeft = await checkPortAlignment(binding, "expanded binding");
+    assert.ok(bindingLeft > singleLeft, "expanded binding keeps its horizontal indent");
     await page.waitForResponse(isPorts);
     assert.equal(await collapse.getAttribute("aria-expanded"), "true");
     await collapse.click();
@@ -70,6 +88,10 @@ async function run() {
     await search.fill("");
     await panel.getByLabel("端口协议").selectOption("");
     await panel.getByLabel("端口排序").selectOption("desc");
+    await view.selectOption("flat");
+    await expand.or(collapse).waitFor({ state: "hidden" });
+    await checkPortAlignment(binding, "flat binding");
+    await view.selectOption("grouped");
     await page.setViewportSize({ width: 390, height: 844 });
     const mobile = panel.locator(".compact-list > li");
     await expand.waitFor();
@@ -122,6 +144,8 @@ async function run() {
     await exact("消失 1").waitFor();
     await exact("端口 3").waitFor();
     await exact("绑定 4").waitFor();
+    const changedGroup = panel.getByRole("row").filter({ has: page.getByText("新增 1", { exact: true }) });
+    await checkPortAlignment(changedGroup, "port group with change badges");
     await panel.getByLabel("端口变化").selectOption("gone");
     await exact("已消失").waitFor();
     assert.equal(await panel.locator(".port-owner button").count(), 0);

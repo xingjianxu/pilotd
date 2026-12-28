@@ -344,6 +344,20 @@ impl PilotdService for MockHub {
         panic!("agent must not open disk stream without negotiation");
     }
 
+    type HardwareAssetsStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::HardwareAssetsRequest, Status>>
+                + Send,
+        >,
+    >;
+
+    async fn hardware_assets_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::HardwareAssetsResponse>>,
+    ) -> Result<Response<Self::HardwareAssetsStreamStream>, Status> {
+        panic!("agent must not open hardware_assets stream without negotiation");
+    }
+
     type PortsStreamStream = Pin<
         Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::PortsRequest, Status>> + Send>,
     >;
@@ -441,6 +455,7 @@ impl PilotdService for MockHub {
                                 supports_system_logs: false,
                                 supports_users: false,
                                 supports_disk: false,
+                                supports_hardware_assets: false,
                                 supports_ports: false,
                             })),
                         }))

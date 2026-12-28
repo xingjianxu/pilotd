@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{DhcpResponse, DiskResponse, PortsResponse, UsersResponse};
+use pilotd_proto::v1::{
+    DhcpResponse, DiskResponse, HardwareAssetsResponse, PortsResponse, UsersResponse,
+};
 use tokio::sync::{mpsc, Semaphore};
 
 use super::AgentGrpcClient;
@@ -22,6 +24,25 @@ impl SnapshotWorker {
             policy: Arc::new(policy),
             slot: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    pub(super) async fn run_hardware(
+        self,
+        client: AgentGrpcClient,
+        conn_id: String,
+        scanner: Arc<crate::source::hardware::Scanner>,
+    ) {
+        self.serve(
+            |rx| client.open_hardware_assets_stream(&conn_id, rx),
+            |request| request.request_id,
+            move |policy, request, now| scanner.read(policy, request.request_id, now),
+            |request_id, error| HardwareAssetsResponse {
+                request_id,
+                error: error.into(),
+                ..Default::default()
+            },
+        )
+        .await;
     }
 
     pub(super) async fn run_ports(

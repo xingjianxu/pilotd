@@ -58,6 +58,8 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `shell_socket` | 绝对路径 | `/run/pilotd-shell.sock` | 仅对接本机受限的 pilotd-shell Unix 套接字 |
 | `terminal_ssh_port` | 1–65535 | 未设置，关闭 | 仅允许对接本机回环 SSH 服务，需配合 [Hub 指纹与账号设置](../guide/remote-terminal.md) |
 | `allow_ports_query` | bool | `true` | 允许按需查看[监听端口](../guide/web-console.md#监听端口)。设为 `false` 并重启 Agent 可关闭。进程归属还需 `process.allow_list` 与 `process.allow_fd_summary` 同时开启。被 `systemd.exclude` 排除的归属不显示，端口本身仍可见 |
+| `allow_hardware_query` | bool | `true` | 允许登录用户按需查看[硬件资产](../guide/web-console.md#硬件资产)。本机设置为 `false` 后拒绝整个查询 |
+| `allow_hardware_identifiers` | bool | `false` | 硬件查询开启时设置为 `true`，所有已登录用户均可查看完整序列号、系统 UUID 和当前网卡 MAC。修改后重启 Agent。此项仅控制硬件资产接口 |
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
 | `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |

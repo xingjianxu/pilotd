@@ -9,6 +9,7 @@ service PilotdService {
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
+  rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
@@ -203,6 +204,7 @@ message HelloReq {
   bool supports_terminal = 21;
   bool supports_shell = 22;
   bool supports_ports = 23;
+  bool supports_hardware_assets = 24;
 }
 
 message HelloAck {
@@ -223,6 +225,7 @@ message HelloAck {
   bool supports_shell = 15;
   bool supports_realtime_metrics = 16;
   bool supports_ports = 17;
+  bool supports_hardware_assets = 18;
 }
 
 message ErrorNotice {
@@ -690,6 +693,93 @@ message PortsResponse {
   bool truncated = 6;
   bool owners_restricted = 7;
   bool owners_partial = 8;
+}
+
+// Only the Agent selects sources and decides whether to include identifiers.
+message HardwareAssetsRequest { uint64 request_id = 1; }
+
+message HardwareSystem {
+  string cpu_model = 1;
+  string cpu_vendor = 2;
+  string arch = 3;
+  optional uint32 sockets = 4;
+  optional uint32 cores = 5;
+  optional uint32 threads = 6;
+  string microcode = 7;
+  string vendor = 8;
+  string product = 9;
+  string serial = 10;
+  string uuid = 11;
+  string board_vendor = 12;
+  string board_model = 13;
+  string board_version = 14;
+  string board_serial = 15;
+  string bios_vendor = 16;
+  string bios_version = 17;
+  string bios_date = 18;
+  string boot_mode = 19;
+}
+
+message HardwareMemory {
+  uint32 slot = 1;
+  string locator = 2;
+  string bank = 3;
+  optional bool present = 4;
+  optional uint64 size_bytes = 5;
+  string kind = 6;
+  string form_factor = 7;
+  optional uint32 speed_mts = 8;
+  optional uint32 configured_mts = 9;
+  string manufacturer = 10;
+  string part_number = 11;
+  string serial = 12;
+}
+
+message HardwarePci {
+  string address = 1;
+  string class_code = 2;
+  string class_name = 3;
+  string vendor_id = 4;
+  string device_id = 5;
+  string vendor = 6;
+  string model = 7;
+  string driver = 8;
+  string serial = 9;
+}
+
+message HardwareUsb {
+  string port = 1;
+  string vendor_id = 2;
+  string product_id = 3;
+  string manufacturer = 4;
+  string product = 5;
+  string speed_mbps = 6;
+  string drivers = 7;
+  string serial = 8;
+}
+
+message HardwareNic {
+  string name = 1;
+  string bus = 2;
+  string model = 3;
+  bytes mac = 4;
+  string driver = 5;
+  string driver_version = 6;
+  string firmware = 7;
+}
+
+message HardwareAssetsResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  int64 collected_at_secs = 3;
+  bool identifiers_allowed = 4;
+  HardwareSystem system = 5;
+  repeated HardwareMemory memory = 6;
+  repeated HardwarePci pci = 7;
+  repeated HardwareUsb usb = 8;
+  repeated HardwareNic nics = 9;
+  repeated string warnings = 10; // source:reason, never raw errors or device data
+  bool truncated = 11;
 }
 
 message DiskRequest {

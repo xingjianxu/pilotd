@@ -1,0 +1,49 @@
+.asset-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 292px), 1fr));
+  gap: 12px;
+}
+
+.asset-summary section {
+  padding: 14px 16px;
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+}
+
+.asset-summary h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.asset-summary svg {
+  color: var(--mt-accent-blue);
+}
+
+.asset-summary dl {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.asset-summary dl > div {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+}
+
+.asset-summary dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.asset-search {
+  width: min(100%, 320px);
+}
+
+.asset-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

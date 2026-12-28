@@ -417,6 +417,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                 supports_system_logs: true,
                 supports_users: true,
                 supports_disk: true,
+                supports_hardware_assets: true,
                 supports_ports: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
@@ -433,6 +434,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_system_logs
                     && a.supports_dhcp
                     && a.supports_users
+                    && a.supports_hardware_assets
                     && a.supports_ports
                     && a.supports_disk
             );
@@ -537,6 +539,58 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
 
     let process_session = serde_json::from_str::<Value>(&body).unwrap()["session"].clone();
+    let assets = "/api/v1/nodes/node-a/hardware-assets";
+    let (status, ..) = http_h1_request(port, "GET", assets, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) = http_h1_request(
+        port,
+        "GET",
+        "/api/v1/nodes/node-b/hardware-assets",
+        cookie(),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (_other, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_hardware_assets_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (asset_tx, asset_rx) = mpsc::channel(1);
+    let mut asset_requests = client_a
+        .open_hardware_assets_stream(&conn_id_a, asset_rx)
+        .await
+        .unwrap();
+    let answer = async {
+        let request = asset_requests.message().await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(75)).await;
+        asset_tx
+            .send(pilotd_proto::v1::HardwareAssetsResponse {
+                request_id: request.request_id,
+                collected_at_secs: 102,
+                system: Some(pilotd_proto::v1::HardwareSystem {
+                    cpu_model: "fixture".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let read_assets = || http_h1_request(port, "GET", assets, cookie(), None);
+    let ((), first, second) = tokio::join!(answer, read_assets(), read_assets());
+    for (status, headers, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["cache-control"], "no-store");
+        let result = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(result["system"]["cpu_model"], "fixture");
+        assert_eq!(result["identifiers_allowed"], false);
+    }
+
     let ports = "/api/v1/nodes/node-a/ports";
     let (status, ..) = http_h1_request(port, "GET", ports, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

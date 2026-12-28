@@ -269,7 +269,7 @@ async function run() {
     assert.equal(await main.locator(".charts-grid").first().evaluate((el) =>
       getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
     for (const name of [
-      "内存", "磁盘 I/O", "资源压力 PSI", "硬件健康", "磁盘", "监听端口", "实时连接明细", "内网设备", "域名流量",
+      "内存", "磁盘 I/O", "资源压力 PSI", "硬件健康", "硬件资产", "磁盘", "监听端口", "实时连接明细", "内网设备", "域名流量",
       "拓扑概览", "WireGuard", "DHCP", "进程管理", "系统服务", "系统日志", "用户与登录", "Agent 诊断", "远程终端", "Shell",
     ]) {
       await navigate(name);

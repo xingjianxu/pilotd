@@ -1,5 +1,5 @@
 import {
-  ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
+  Cpu, ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
   Globe, HardDrive, KeyRound, ListTree, MemoryStick,
   MonitorCog, Network, Plug, ScrollText, ServerCog,
   SlidersHorizontal, SquareTerminal, Terminal, Thermometer, Users, Waypoints,
@@ -17,6 +17,7 @@ export const groups = [
     { id: "metrics", title: "节点概览", icon: ChartNoAxesCombined },
     { id: "memory", title: "内存", icon: MemoryStick },
     ...monitors.map(({ id, title }) => ({ id, title, icon: monitorIcons[id] })),
+    { id: "hardware-assets", title: "硬件资产", icon: Cpu },
     { id: "disks", title: "磁盘", icon: HardDrive },
   ] },
   { title: "网络", items: [

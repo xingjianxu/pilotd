@@ -450,9 +450,118 @@ impl Snapshot for pilotd_proto::v1::UsersResponse {
     }
 }
 
-impl SnapshotPeer<PortsResponse> {
-    pub(crate) async fn ports(&self) -> Result<PortsResponse, QueryError> {
-        self.shared_query(0, PortsRequest::default()).await
+impl<S: Snapshot> SnapshotPeer<S> {
+    pub(crate) async fn shared_snapshot(&self) -> Result<S, QueryError> {
+        self.shared_query(0, S::Request::default()).await
+    }
+}
+
+impl Snapshot for pilotd_proto::v1::HardwareAssetsResponse {
+    type Request = pilotd_proto::v1::HardwareAssetsRequest;
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        use pilotd_proto::hardware_limits::*;
+        if self.encoded_len() > MAX_RESPONSE_BYTES {
+            return Err(QueryError::Failed);
+        }
+        check_error(&self.error)?;
+        let sys = self.system.as_ref().ok_or(QueryError::Failed)?;
+        let safe = |values: &[&str]| {
+            values
+                .iter()
+                .all(|s| s.len() <= MAX_TEXT && !s.chars().any(char::is_control))
+        };
+        let allowed = |s: &str| (self.identifiers_allowed || s.is_empty()) && safe(&[s]);
+        let hex =
+            |s: &str, n| s.is_empty() || (s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !(1..=MAX_DATE_SECS).contains(&self.collected_at_secs)
+            || self.memory.len() > MAX_SLOTS
+            || self.pci.len() > MAX_PCI
+            || self.usb.len() > MAX_USB
+            || self.nics.len() > MAX_NICS
+            || self.warnings.len() > 32
+            || self.warnings.iter().any(|w| {
+                !matches!(
+                    w.split_once(':'),
+                    Some((
+                        "cpu" | "board" | "memory" | "pci" | "usb" | "nics" | "bios",
+                        "unavailable" | "permission" | "partial" | "truncated"
+                    ))
+                )
+            })
+            || !safe(&[
+                &sys.cpu_model,
+                &sys.cpu_vendor,
+                &sys.arch,
+                &sys.microcode,
+                &sys.vendor,
+                &sys.product,
+                &sys.board_vendor,
+                &sys.board_model,
+                &sys.board_version,
+                &sys.bios_vendor,
+                &sys.bios_version,
+                &sys.bios_date,
+                &sys.boot_mode,
+            ])
+            || !allowed(&sys.serial)
+            || !allowed(&sys.uuid)
+            || !allowed(&sys.board_serial)
+            || self.memory.iter().any(|m| {
+                !allowed(&m.serial)
+                    || !safe(&[
+                        &m.locator,
+                        &m.bank,
+                        &m.kind,
+                        &m.form_factor,
+                        &m.manufacturer,
+                        &m.part_number,
+                    ])
+                    || m.size_bytes
+                        .is_some_and(|n| n == 0 || n > (1 << 53) - 1 || m.present != Some(true))
+            })
+            || self.pci.iter().any(|p| {
+                p.address.is_empty()
+                    || !allowed(&p.serial)
+                    || !safe(&[&p.address, &p.class_name, &p.vendor, &p.model, &p.driver])
+                    || !hex(&p.vendor_id, 4)
+                    || !hex(&p.device_id, 4)
+                    || !hex(&p.class_code, 6)
+            })
+            || self.usb.iter().any(|u| {
+                u.port.is_empty()
+                    || !allowed(&u.serial)
+                    || !hex(&u.vendor_id, 4)
+                    || !hex(&u.product_id, 4)
+                    || !safe(&[
+                        &u.port,
+                        &u.manufacturer,
+                        &u.product,
+                        &u.speed_mbps,
+                        &u.drivers,
+                    ])
+            })
+            || self.nics.iter().any(|n| {
+                n.name.is_empty()
+                    || (!n.mac.is_empty() && (!self.identifiers_allowed || n.mac.len() != 6))
+                    || !safe(&[
+                        &n.name,
+                        &n.bus,
+                        &n.model,
+                        &n.driver,
+                        &n.driver_version,
+                        &n.firmware,
+                    ])
+            })
+        {
+            return Err(QueryError::Failed);
+        }
+        Ok(self)
     }
 }
 
@@ -584,6 +693,36 @@ impl Snapshot for DiskResponse {
 mod tests {
     use super::*;
     use pilotd_proto::v1::{DiskDevice, DiskSubvolume};
+
+    #[test]
+    fn hardware_identifiers_and_invalid_payloads() {
+        use pilotd_proto::v1::{HardwareAssetsResponse, HardwareNic, HardwareSystem};
+        let mut snapshot = HardwareAssetsResponse {
+            collected_at_secs: 101,
+            system: Some(HardwareSystem::default()),
+            nics: vec![HardwareNic {
+                name: "eth0".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(snapshot.clone().validate().is_ok());
+        snapshot.system.as_mut().unwrap().serial = "test-serial".into();
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.system.as_mut().unwrap().serial.clear();
+        snapshot.nics[0].mac = vec![2, 1, 2, 3, 4, 5];
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.identifiers_allowed = true;
+        assert!(snapshot.clone().validate().is_ok());
+        snapshot.nics[0].mac.pop();
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.nics[0].mac.clear();
+        snapshot.nics[0].driver = "bad\nname".into();
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.nics[0].driver.clear();
+        snapshot.warnings.push("not-a-code".into());
+        assert!(snapshot.validate().is_err());
+    }
 
     #[test]
     fn validate_port_identity_and_coverage() {

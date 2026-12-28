@@ -29,3 +29,30 @@
 .port-owner button:hover {
   text-decoration: underline;
 }
+
+.port-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.port-group-toggle:hover {
+  color: var(--mt-accent-blue);
+}
+
+.port-group-bindings {
+  list-style: none;
+  margin: 4px 0 0;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--mt-border);
+}
+
+.port-group-bindings > li + li {
+  margin-top: 8px;
+}

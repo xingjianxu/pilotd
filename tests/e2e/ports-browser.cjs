@@ -41,13 +41,29 @@ async function run() {
     const owner = tcp.owners[1];
     const processButton = button(`${owner.name} · ${owner.pid}`);
     const exact = (text) => panel.getByText(text, { exact: true });
-    await exact("当前 4").waitFor();
+    await exact("绑定 4").waitFor();
+    await exact("端口 3").waitFor();
     await exact("TCP 2").waitFor();
     await exact("UDP 2").waitFor();
     assert.equal(await button("历史查询").count(), 0);
     assert.equal(await exact("新增").count(), 0);
     const search = panel.getByLabel("搜索监听端口");
+    const view = panel.getByLabel("端口视图");
+    const expand = button("展开端口 38181");
+    const collapse = button("收起端口 38181");
+    const summary = panel.getByRole("row").filter({ has: expand });
+    await summary.getByText("TCP、UDP", { exact: true }).waitFor();
+    await summary.getByText("混合", { exact: true }).waitFor();
+    assert.equal(await exact("TCP 监听").count(), 1);
+    assert.equal(await processButton.count(), 0);
+    await expand.click();
+    await processButton.waitFor();
+    await page.waitForResponse(isPorts);
+    assert.equal(await collapse.getAttribute("aria-expanded"), "true");
+    await collapse.click();
     await search.fill("38181");
+    await collapse.waitFor();
+    await exact("UDP 绑定").waitFor();
     await panel.getByLabel("端口协议").selectOption("tcp");
     await processButton.waitFor();
     assert.equal(await exact("UDP 绑定").count(), 0);
@@ -55,11 +71,19 @@ async function run() {
     await panel.getByLabel("端口协议").selectOption("");
     await panel.getByLabel("端口排序").selectOption("desc");
     await page.setViewportSize({ width: 390, height: 844 });
-    const mobile = panel.getByRole("listitem");
+    const mobile = panel.locator(".compact-list > li");
+    await expand.waitFor();
+    assert.equal(await mobile.count(), 3);
+    await expand.click();
+    await mobile.filter({ has: collapse }).getByText("UDP 绑定", { exact: true }).waitFor();
+    await view.selectOption("flat");
     await mobile.first().getByText("UDP · 38183").waitFor();
     assert.equal(await mobile.count(), 4);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await view.selectOption("grouped");
+    await collapse.waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });
+    await collapse.waitFor();
     const extra = process.argv[3] + "/extra";
     fs.writeFileSync(extra, "");
     await exact("新增").waitFor();
@@ -75,6 +99,7 @@ async function run() {
     await hidden(true);
     await noReads();
     await hidden(false);
+    await expand.click();
     await processButton.waitFor();
     assert.equal(await exact("已消失").count(), 0);
     assert.ok(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes("pd-port-fixture")));
@@ -86,7 +111,21 @@ async function run() {
     let next = data;
     await page.route("**/api/v1/nodes/dev-local/ports", (route) => route.fulfill({ json: next }));
     await button("监听端口").click();
-    await exact("当前 4").waitFor();
+    await exact("绑定 4").waitFor();
+    next = {
+      ...data,
+      endpoints: [...data.endpoints.filter((row) => row.port !== 38181 || row.protocol !== "udp"),
+        { ...tcp, ifindex: 7 }],
+    };
+    await button("刷新端口").click();
+    await exact("新增 1").waitFor();
+    await exact("消失 1").waitFor();
+    await exact("端口 3").waitFor();
+    await exact("绑定 4").waitFor();
+    await panel.getByLabel("端口变化").selectOption("gone");
+    await exact("已消失").waitFor();
+    assert.equal(await panel.locator(".port-owner button").count(), 0);
+    await panel.getByLabel("端口变化").selectOption("");
     next = { ...data, partial: true, endpoints: [] };
     await button("刷新端口").click();
     await panel.getByText(/端口采集不完整/).waitFor();

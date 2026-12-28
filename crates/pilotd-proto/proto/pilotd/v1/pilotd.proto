@@ -10,6 +10,7 @@ service PilotdService {
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
+  rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
@@ -205,6 +206,7 @@ message HelloReq {
   bool supports_shell = 22;
   bool supports_ports = 23;
   bool supports_hardware_assets = 24;
+  bool supports_packages = 25;
 }
 
 message HelloAck {
@@ -226,6 +228,7 @@ message HelloAck {
   bool supports_realtime_metrics = 16;
   bool supports_ports = 17;
   bool supports_hardware_assets = 18;
+  bool supports_packages = 19;
 }
 
 message ErrorNotice {
@@ -661,6 +664,18 @@ message UsersSnapshot {
   repeated Account accounts = 6;
   repeated Session sessions = 7;
   repeated Failure failures = 8;
+}
+
+// JSON uses the closed Request and PackageReply types in pilotd-packages.
+message PackagesRequest {
+  uint64 request_id = 1;
+  string actor = 2;
+  bytes query_json = 3;
+}
+message PackagesResponse {
+  uint64 request_id = 1;
+  string error = 2;
+  bytes reply_json = 3;
 }
 
 // A local, on-demand inventory. No probe targets, paths or operations.

@@ -1,7 +1,7 @@
 import {
   Cpu, ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
   Globe, HardDrive, KeyRound, ListTree, MemoryStick,
-  MonitorCog, Network, Plug, ScrollText, ServerCog,
+  MonitorCog, Network, Package, Plug, ScrollText, ServerCog,
   SlidersHorizontal, SquareTerminal, Terminal, Thermometer, Users, Waypoints,
 } from "lucide-react";
 import { monitors } from "./pages/monitors";
@@ -34,6 +34,7 @@ export const groups = [
   { title: "系统运维", items: [
     { id: "processes", title: "进程管理", icon: ListTree },
     { id: "systemd", title: "系统服务", icon: ServerCog },
+    { id: "packages", title: "软件包管理", icon: Package },
     { id: "systemLogs", title: "系统日志", icon: ScrollText },
     { id: "users", title: "用户与登录", icon: Users },
     { id: "agent", title: "Agent 诊断", icon: MonitorCog },

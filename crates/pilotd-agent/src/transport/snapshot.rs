@@ -45,6 +45,37 @@ impl SnapshotWorker {
         .await;
     }
 
+    pub(super) async fn run_packages(
+        self,
+        client: AgentGrpcClient,
+        conn_id: String,
+        policy: pilotd_packages::Policy,
+    ) {
+        use pilotd_proto::v1::PackagesResponse;
+        let binding = conn_id.clone();
+        self.serve(
+            |rx| client.open_packages_stream(&conn_id, rx),
+            |r| r.request_id,
+            move |_, r, _| {
+                let mut reply = PackagesResponse {
+                    request_id: r.request_id,
+                    ..Default::default()
+                };
+                match package_response(&binding, policy, r) {
+                    Ok(body) => reply.reply_json = body,
+                    Err(code) => reply.error = code.into(),
+                }
+                reply
+            },
+            |request_id, error| PackagesResponse {
+                request_id,
+                error: error.into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
     pub(super) async fn run_ports(
         self,
         client: AgentGrpcClient,
@@ -177,4 +208,51 @@ impl SnapshotWorker {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
+}
+
+fn package_response(
+    connection: &str,
+    policy: pilotd_packages::Policy,
+    r: pilotd_proto::v1::PackagesRequest,
+) -> Result<Vec<u8>, &'static str> {
+    use pilotd_packages::{Envelope, Request, LIMIT, SOCKET};
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    let request: Request = serde_json::from_slice(&r.query_json).map_err(|_| "invalid_request")?;
+    if !request.valid() || r.actor.len() != 43 {
+        return Err("invalid_request");
+    }
+    if !request.allowed(policy) {
+        return Err("denied");
+    }
+    let mut socket = UnixStream::connect(SOCKET).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "unsupported",
+        std::io::ErrorKind::PermissionDenied => "permission_denied",
+        _ => "unavailable",
+    })?;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(7)))
+        .map_err(|_| "failed")?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| "failed")?;
+    let env = Envelope {
+        actor: r.actor,
+        connection: connection.into(),
+        request,
+    };
+    let bytes = serde_json::to_vec(&env).map_err(|_| "failed")?;
+    socket
+        .write_all(&bytes)
+        .and_then(|_| socket.shutdown(std::net::Shutdown::Write))
+        .map_err(|_| "failed")?;
+    let mut buf = Vec::new();
+    socket
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "timeout")?;
+    if buf.is_empty() || buf.len() > LIMIT {
+        return Err("failed");
+    }
+    Ok(buf)
 }

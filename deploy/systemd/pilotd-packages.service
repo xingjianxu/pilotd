@@ -1,0 +1,20 @@
+[Unit]
+Description=Local pilotd Arch package transactions
+Requires=pilotd-packages.socket
+After=pilotd-packages.socket
+RefuseManualStart=yes
+RefuseManualStop=yes
+
+[Service]
+ExecStart=/usr/bin/pilotd-packages
+CacheDirectory=pilotd-packages
+CacheDirectoryMode=0711
+PrivateMounts=yes
+PrivateTmp=yes
+KillMode=mixed
+TimeoutStopSec=5min
+Nice=10
+CPUWeight=20
+IOWeight=20
+TasksMax=512
+MemoryMax=2G

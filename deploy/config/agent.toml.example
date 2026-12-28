@@ -97,3 +97,10 @@ allowed_target_uids = []
 allowed_signals = []
 min_interval_ms = 1000
 max_rows = 2000
+
+# All signed-in Hub users can change system software, including AUR builds.
+# Restrict the Hub to trusted administrators. No additional password is required.
+[packages]
+allow_query = true
+allow_manage = true
+allow_aur = true

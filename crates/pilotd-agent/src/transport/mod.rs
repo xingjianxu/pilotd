@@ -15,8 +15,9 @@ use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
     AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, DiskRequest,
     DiskResponse, FlowSnapshot, FlowStreamAck, HardwareAssetsRequest, HardwareAssetsResponse,
-    HubControl, MetricAck, PortsRequest, PortsResponse, ProcessRequest, ProcessResponse,
-    SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
+    HubControl, MetricAck, PackagesRequest, PackagesResponse, PortsRequest, PortsResponse,
+    ProcessRequest, ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest,
+    UsersResponse,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -232,6 +233,22 @@ impl AgentGrpcClient {
             .max_decoding_message_size(4096)
             .max_encoding_message_size(pilotd_proto::ports_limits::MAX_RESPONSE_BYTES)
             .ports_stream(req)
+            .await?
+            .into_inner())
+    }
+
+    pub async fn open_packages_stream(
+        &self,
+        conn_id: &str,
+        rx: mpsc::Receiver<PackagesResponse>,
+    ) -> Result<Streaming<PackagesRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(8192)
+            .max_encoding_message_size(pilotd_packages::LIMIT + 1024)
+            .packages_stream(req)
             .await?
             .into_inner())
     }

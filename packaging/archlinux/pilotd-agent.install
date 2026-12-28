@@ -1,4 +1,6 @@
 _monitoring() {
+  echo "==> WARNING: by default every Hub login can install, upgrade and remove system packages, including AUR."
+  echo "==> Restrict access before starting the Agent or disable [packages].allow_manage in agent.toml."
   modprobe nf_conntrack_netlink || echo "==> Conntrack unavailable. Check kernel modules or reboot into the installed kernel."
   echo "==> The Agent now has network, BPF and cross-user process/file read capabilities."
   echo "==> LAN traffic and visible DNS/TLS names are monitored by default. Review local policy before restart."

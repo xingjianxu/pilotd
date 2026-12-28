@@ -419,6 +419,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                 supports_disk: true,
                 supports_hardware_assets: true,
                 supports_ports: true,
+                supports_packages: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
             })),
@@ -436,6 +437,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_users
                     && a.supports_hardware_assets
                     && a.supports_ports
+                    && a.supports_packages
                     && a.supports_disk
             );
             a.conn_id
@@ -539,6 +541,74 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
 
     let process_session = serde_json::from_str::<Value>(&body).unwrap()["session"].clone();
+    let packages = "/api/v1/nodes/node-a/packages";
+    let (status, ..) = http_h1_request(port, "GET", packages, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) =
+        http_h1_request(port, "GET", "/api/v1/nodes/node-b/packages", cookie(), None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (status, ..) =
+        http_h1_request(port, "POST", &format!("{packages}/updates"), cookie(), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let invalid = serde_json::json!({
+        "action": "install", "name": "--config", "recursive": false, "source": "core"
+    });
+    let (status, ..) = http_h1_request(
+        port,
+        "POST",
+        &format!("{packages}/prepare"),
+        authorized(),
+        Some(invalid),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_packages_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (pkg_tx, pkg_rx) = mpsc::channel(1);
+    let mut requests = client_a
+        .open_packages_stream(&conn_id_a, pkg_rx)
+        .await
+        .unwrap();
+    let answer = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), requests.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.actor.len(), 43);
+        let query: pilotd_packages::Request = serde_json::from_slice(&req.query_json).unwrap();
+        assert!(matches!(query, pilotd_packages::Request::List { .. }));
+        pkg_tx
+            .send(pilotd_proto::v1::PackagesResponse {
+                request_id: req.request_id,
+                reply_json: serde_json::to_vec(&pilotd_packages::PackageReply {
+                    installed: 123,
+                    ..Default::default()
+                })
+                .unwrap(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let ((), (status, headers, body)) = tokio::join!(
+        answer,
+        http_h1_request(port, "GET", packages, cookie(), None)
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["installed"],
+        123
+    );
+
     let assets = "/api/v1/nodes/node-a/hardware-assets";
     let (status, ..) = http_h1_request(port, "GET", assets, vec![], None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=20
+pkgrel=21
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -69,12 +69,15 @@ build() {
   export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/usr/src/${pkgbase}"
 
-  cargo build --frozen --release --features pilotd-agent/ebpf --bin pilotd-hub --bin pilotd-agent --bin pilotd-shell
+  cargo build --frozen --release --features pilotd-agent/ebpf,pilotd-packages/arch --bin pilotd-packages --bin pilotd-hub --bin pilotd-agent --bin pilotd-shell
 }
 
 check() {
   cd "${pkgbase}-${pkgver}"
 
+  CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}" CARGO_TARGET_DIR="$srcdir/target" \
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${srcdir}=/usr/src/${pkgbase}" \
+    cargo test --frozen --release -p pilotd-packages --features arch
   local bin_dir="$srcdir/target/release"
   "$bin_dir/pilotd-hub" --version-json > /dev/null
   "$bin_dir/pilotd-agent" --version-json > /dev/null
@@ -106,7 +109,7 @@ package_pilotd-hub() {
 
 package_pilotd-agent() {
   pkgdesc='Lightweight distributed telemetry agent for pilotd'
-  depends=('glibc' 'libgcc' 'polkit' 'systemd-libs' 'kmod')
+  depends=('glibc' 'libgcc' 'polkit' 'systemd-libs' 'kmod' 'pacman' 'libalpm.so' 'arch-install-scripts' 'curl' 'systemd')
   options=('!strip' '!debug' '!lto')  # Preserve the relocatable BPF ELF.
   optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket'
               'zellij: persistent sessions for the optional Shell page')
@@ -119,6 +122,10 @@ package_pilotd-agent() {
   install -Dm0644 deploy/systemd/pilotd-agent-monitoring.conf \
     "$pkgdir/usr/lib/systemd/system/pilotd-agent.service.d/10-monitoring.conf"
   install -Dm0644 deploy/modules-load.d/pilotd-agent.conf "$pkgdir/usr/lib/modules-load.d/pilotd-agent.conf"
+  install -Dm0755 "$srcdir/target/release/pilotd-packages" "$pkgdir/usr/bin/pilotd-packages"
+  install -Dm0644 deploy/systemd/pilotd-agent-packages.conf "$pkgdir/usr/lib/systemd/system/pilotd-agent.service.d/20-packages.conf"
+  install -Dm0644 deploy/systemd/pilotd-packages.socket "$pkgdir/usr/lib/systemd/system/pilotd-packages.socket"
+  install -Dm0644 deploy/systemd/pilotd-packages.service "$pkgdir/usr/lib/systemd/system/pilotd-packages.service"
   install -Dm0755 "$srcdir/target/release/pilotd-shell" "$pkgdir/usr/bin/pilotd-shell"
   install -Dm0644 deploy/config/shell.kdl "$pkgdir/usr/share/pilotd/shell.kdl"
   install -Dm0644 deploy/systemd/pilotd-shell.socket "$pkgdir/usr/lib/systemd/system/pilotd-shell.socket"

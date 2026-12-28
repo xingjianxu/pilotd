@@ -2,6 +2,16 @@
 
 本页参数严格对照 `crates/pilotd-agent/src/main.rs` 与 `crates/pilotd-agent/src/config.rs`。所有配置节均启用 `#[serde(deny_unknown_fields)]`，存在未知字段时启动与 `--check-config` 均会拒绝。
 
+## `[packages]` 本机软件包策略
+
+[Arch 软件包管理](../guide/packages.md)使用独立套接字。新装和升级时缺省值相同，Hub 不能远程放宽策略。
+
+| 字段 | 类型 | 默认 | 作用 |
+| --- | --- | --- | --- |
+| `allow_query` | bool | `true` | 允许浏览、搜索与检查更新，关闭后拒绝全部包管理操作 |
+| `allow_manage` | bool | `true` | 允许安装、升级、卸载与任务控制，主机变更需要网页确认 |
+| `allow_aur` | bool | `true` | 允许查询 AUR、匹配外部包名并在具备管理权限时审阅、构建和安装 |
+
 ## 命令行参数
 
 ```text

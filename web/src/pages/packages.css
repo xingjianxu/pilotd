@@ -1,0 +1,80 @@
+.pkg-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  padding-block: 8px 16px;
+  border-bottom: 1px solid var(--mt-border);
+}
+.pkg-stats > div,
+.pkg-name {
+  display: grid;
+  gap: 4px;
+}
+.pkg-stats strong {
+  font-size: 1.35rem;
+}
+.pkg-name,
+.pkg-version,
+.pkg-task,
+.pkg-change,
+.pkg-review {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.pkg-name small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.pkg-task,
+.pkg-review {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.pkg-task {
+  border-top: 1px solid var(--mt-border);
+  padding-block: 14px;
+}
+.pkg-task progress {
+  width: 100%;
+  accent-color: var(--mt-accent-blue);
+}
+.pkg-review summary {
+  cursor: pointer;
+  color: var(--mt-accent-blue);
+}
+.pkg-review pre {
+  padding: 12px;
+  max-height: 55vh;
+  white-space: pre-wrap;
+  overflow: auto;
+  border: 1px solid var(--mt-border);
+}
+.pkg-changes {
+  max-height: 55vh;
+  overflow: auto;
+}
+.pkg-change {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--mt-border);
+}
+.pkg-change b {
+  flex: 0 1 220px;
+}
+.pkg-change small {
+  flex-basis: 100%;
+}
+@media (max-width: 760px) {
+  .pkg-stats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .pkg-panel .topbar-group {
+    flex-wrap: wrap;
+  }
+}

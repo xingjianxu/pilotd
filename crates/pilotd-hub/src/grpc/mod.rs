@@ -9,8 +9,9 @@ use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
     FlowStreamAck, HardwareAssetsRequest, HardwareAssetsResponse, HelloAck, HubControl, MetricAck,
-    ModuleConfig, PortsRequest, PortsResponse, ProcessRequest, ProcessResponse, ShellFrame,
-    SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
+    ModuleConfig, PackagesRequest, PackagesResponse, PortsRequest, PortsResponse, ProcessRequest,
+    ProcessResponse, ShellFrame, SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame,
+    UsersRequest, UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -298,6 +299,7 @@ impl PilotdService for PilotdGrpcService {
 
     type UsersStreamStream = SnapshotStream<UsersRequest>;
     type HardwareAssetsStreamStream = SnapshotStream<HardwareAssetsRequest>;
+    type PackagesStreamStream = SnapshotStream<PackagesRequest>;
     type PortsStreamStream = SnapshotStream<PortsRequest>;
     type DiskStreamStream = SnapshotStream<DiskRequest>;
     type ShellStreamStream = SnapshotStream<ShellFrame>;
@@ -480,6 +482,7 @@ impl PilotdService for PilotdGrpcService {
                                 supports_disk: hello.supports_disk,
                                 supports_hardware_assets: hello.supports_hardware_assets,
                                 supports_ports: hello.supports_ports,
+                                supports_packages: hello.supports_packages,
                                 supports_realtime_metrics: true,
                             })),
                         };
@@ -879,6 +882,17 @@ impl PilotdService for PilotdGrpcService {
         request: Request<Streaming<PortsResponse>>,
     ) -> Result<Response<Self::PortsStreamStream>, Status> {
         self.open_snapshot(request, &self.nodes.ports, NodeRegistry::supports_ports_on)
+    }
+
+    async fn packages_stream(
+        &self,
+        request: Request<Streaming<PackagesResponse>>,
+    ) -> Result<Response<Self::PackagesStreamStream>, Status> {
+        self.open_snapshot(
+            request,
+            &self.nodes.packages,
+            NodeRegistry::supports_packages_on,
+        )
     }
 
     async fn users_stream(

@@ -45,6 +45,10 @@ grep -q '^SocketGroup=pilotd-agent$' deploy/systemd/pilotd-shell.socket
 grep -q '^User=pilotd-shell-disabled$' deploy/systemd/pilotd-shell.service
 grep -q '^NoNewPrivileges=yes$' deploy/systemd/pilotd-shell.service
 test -f deploy/config/hub.toml.example
+grep -Fxq 'SocketMode=0660' deploy/systemd/pilotd-packages.socket
+grep -Fxq 'SocketGroup=pilotd-agent' deploy/systemd/pilotd-packages.socket
+grep -Fxq 'Wants=pilotd-packages.socket' deploy/systemd/pilotd-agent-packages.conf
+grep -Fq 'pilotd-packages/arch' packaging/archlinux/PKGBUILD
 test -f deploy/config/agent.toml.example
 
 grep -q '^g pilotd-ipc ' deploy/sysusers.d/pilotd.conf
@@ -77,7 +81,7 @@ grep -q '^AmbientCapabilities=$' deploy/systemd/pilotd-hub.service
 
 if command -v systemd-analyze >/dev/null 2>&1; then
   # systemd-analyze verify may warn on host-missing users/binaries; check syntax parsing explicitly.
-  for unit in deploy/systemd/pilotd-hub.service deploy/systemd/pilotd-agent.service deploy/systemd/pilotd-shell.{service,socket}; do
+  for unit in deploy/systemd/pilotd-hub.service deploy/systemd/pilotd-agent.service deploy/systemd/pilotd-shell.{service,socket} deploy/systemd/pilotd-packages.{service,socket}; do
     out="$(systemd-analyze verify "$unit" 2>&1 || true)"
     if echo "$out" | grep -qiE 'Failed to parse|Unknown lvalue|Assignment outside of section|Invalid syntax'; then
       echo "error: systemd syntax issue in $unit:" >&2

@@ -1266,6 +1266,8 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
     UsersSnapshotDto::export_all_to(out_dir)?;
     HardwareAssetsResponseDto::export_all_to(out_dir)?;
+    pilotd_packages::PackageReply::export_all_to(out_dir)?;
+    pilotd_packages::PackagePlan::export_all_to(out_dir)?;
     PortsResponseDto::export_all_to(out_dir)?;
     DiskResponseDto::export_all_to(out_dir)?;
     DhcpResponseDto::export_all_to(out_dir)?;

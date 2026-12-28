@@ -369,6 +369,20 @@ impl PilotdService for MockHub {
         panic!("agent must not open ports stream without negotiation");
     }
 
+    type PackagesStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::PackagesRequest, Status>>
+                + Send,
+        >,
+    >;
+
+    async fn packages_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::PackagesResponse>>,
+    ) -> Result<Response<Self::PackagesStreamStream>, Status> {
+        panic!("agent must not open packages stream without negotiation");
+    }
+
     type UsersStreamStream = Pin<
         Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::UsersRequest, Status>> + Send>,
     >;
@@ -457,6 +471,7 @@ impl PilotdService for MockHub {
                                 supports_disk: false,
                                 supports_hardware_assets: false,
                                 supports_ports: false,
+                                supports_packages: false,
                             })),
                         }))
                         .await;
@@ -572,6 +587,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
     let cfg = AgentConfig {
         systemd: Default::default(),
         process: Default::default(),
+        packages: Default::default(),
         node: NodeConfig {
             node_id: "n-evict".into(),
             state_dir: dir.join("state"),

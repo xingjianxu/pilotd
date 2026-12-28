@@ -127,6 +127,7 @@ export default defineConfig({
             { text: '硬件健康', link: '/guide/hardware' },
             { text: 'Agent 自身诊断', link: '/guide/agent-diagnostics' },
             { text: '深入查看进程', link: '/guide/process-details' },
+            { text: '软件包管理', link: '/guide/packages' },
             { text: 'Shell 与 Zellij', link: '/guide/shell' },
             { text: '远程终端', link: '/guide/remote-terminal' },
             { text: '进程操作', link: '/guide/process-actions' },

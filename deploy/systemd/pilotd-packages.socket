@@ -1,0 +1,10 @@
+[Unit]
+Description=Local pilotd Arch package management socket
+
+[Socket]
+ListenStream=/run/pilotd-packages.sock
+SocketUser=root
+SocketGroup=pilotd-agent
+SocketMode=0660
+RemoveOnStop=yes
+Accept=no

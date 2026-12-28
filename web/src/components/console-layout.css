@@ -17,6 +17,7 @@
 
 .console-header .mt-topbar-status {
   flex: none;
+  margin-inline-start: auto;
 }
 
 .console-header-status {

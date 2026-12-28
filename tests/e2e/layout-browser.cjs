@@ -70,6 +70,18 @@ async function run() {
     await page.getByLabel("返回总览").click();
     await checkPage("多节点对比总览");
     checkPath("/");
+    const header = page.locator(".console-header");
+    const ws = header.getByTestId("ws-state-tag").filter({ hasText: "WS 已连接" });
+    const storage = header.getByText(/^SQLite /);
+    const checkHeaderStatus = async (lastStatus) => {
+      await ws.waitFor();
+      await lastStatus.waitFor();
+      const statusBox = await lastStatus.boundingBox();
+      const themeBox = await header.getByRole("button", { name: "深色" }).boundingBox();
+      const gap = themeBox.x - (statusBox.x + statusBox.width);
+      assert.ok(gap >= 0 && gap <= 24, `Status to theme button gap: ${gap}px`);
+    };
+    await checkHeaderStatus(storage);
     const nodes = main.getByRole("region", { name: "节点列表" });
     const nodeName = (id) => nodes.getByRole("button", { name: id, exact: true });
     await nodeName(secondId).waitFor();
@@ -248,6 +260,7 @@ async function run() {
     await button("恢复明细").waitFor();
     assert.deepEqual(await demands(), ["sys", "net_if"]);
     await resize(390);
+    await checkHeaderStatus(ws);
     const navigate = async (name, title = name) => {
       await button("打开导航").click();
       if (["拓扑概览", "WireGuard"].includes(name) && await network.getAttribute("aria-expanded") === "false") {

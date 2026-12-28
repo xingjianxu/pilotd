@@ -61,6 +61,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await page.locator(".device-facts").filter({ hasText: mac }).first().waitFor();
     await device.click();
     await detail.getByRole("heading", { level: 1, name: "office-pc" }).waitFor();
+    assert.equal(await detail.getByRole("button", { name: "返回设备排行", exact: true }).count(), 0);
     const deviceUrl = new URL(page.url());
     assert.equal(deviceUrl.pathname, "/nodes/dev-local/clients/device");
     assert.equal(deviceUrl.searchParams.get("mac"), mac);
@@ -126,7 +127,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await detail.getByText("30 天 · 按小时统计").waitFor();
     await detail.getByText("对端记录 5 条").waitFor();
     assert.equal(await detail.locator(".chart-host canvas").count(), 0);
-    await click("返回设备排行");
+    await crumb.click();
     await checkDevice();
 
     // Exercise the same ranking with a second server page while keeping the

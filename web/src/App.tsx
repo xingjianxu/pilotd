@@ -530,7 +530,6 @@ export default function App() {
             clientsHistoryMode={clientsHistoryMode}
             lanDevice={lanDevice}
             onLanDevice={handleLanDevice}
-            onLanRanking={handleLanRanking}
             onLanDeviceTitle={handleDeviceTitle}
             domainsHistoryMode={domainsHistoryMode}
             flowPaused={flowPaused}

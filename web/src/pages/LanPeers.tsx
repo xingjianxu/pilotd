@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Alert, Button, Card, DataTable, Input, PageLayout, Tag, type DataTableColumn } from "@bixlab/mtone";
-import { ArrowLeft, ChevronDown, ChevronUp, Monitor, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Monitor, Search } from "lucide-react";
 import type uPlot from "uplot";
 import { requestJson } from "../api/client";
 import type { LanPeerRowDto as Row, LanPeersDto } from "../generated";
@@ -240,12 +240,11 @@ function PeerTrend({ result, theme, peer, days }: {
     emptyLabel="所选区间暂无采样" timeMode={days ? "range" : "latest"} />;
 }
 
-export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, onRanking, onTitle, children, ...source }: Source & {
+export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, onTitle, children, ...source }: Source & {
   selection: LanDeviceRoute["selection"];
   initialRow?: Row;
   theme: "light" | "dark";
   rangeControl: ReactNode;
-  onRanking: () => void;
   onTitle: (label: string) => void;
   children: ReactNode;
 }) {
@@ -296,7 +295,6 @@ export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, on
   const paths = summary?.interfaces ?? [];
 
   return <PageLayout className="lan-device-layout" title={<span ref={titleElement} tabIndex={-1}>{title}</span>}
-    topbar={<Button variant="ghost" size="small" onClick={onRanking}><ArrowLeft size={16} />返回设备排行</Button>}
     icon={<Monitor size={24} aria-hidden="true" />} actions={rangeControl}
     description={<dl className="lan-device-facts tabular">
       <div><dt>IP</dt><dd>{device?.ips.length ? device.ips.join("、") : address || "—"}</dd></div>

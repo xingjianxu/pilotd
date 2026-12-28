@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, NavSubmenu, Select } from "@bixlab/mtone";
 import { ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
-import { detailLocation, groups, managementPages, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
+import { detailLocation, groups, managementPages, routePath, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
 import "./console-layout.css";
 
 const overviewTitle = "多节点总览";
@@ -14,6 +14,8 @@ type Props = {
   section: DetailSubTab;
   onNavigate: (page: GlobalPage) => void;
   onSection: (section: DetailSubTab) => void;
+  lanDeviceLabel?: string;
+  onLanRanking: () => void;
   theme: "light" | "dark";
   onTheme: () => void;
   onLogout: () => void;
@@ -24,9 +26,17 @@ type Props = {
 
 const mobileQuery = window.matchMedia("(max-width: 767px)");
 
+function navigateFromLink(action: () => void) {
+  return (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    action();
+  };
+}
+
 export function ConsoleLayout({
   page, nodeId, nodes, onSelectNode, section, onNavigate, onSection, theme, onTheme, onLogout,
-  connection, storage, children,
+  lanDeviceLabel, onLanRanking, connection, storage, children,
 }: Props) {
   const [mobile, setMobile] = useState(mobileQuery.matches);
   const [open, setOpen] = useState(false);
@@ -37,6 +47,20 @@ export function ConsoleLayout({
   const title = page === "overview" ? overviewTitle : managementPages.find(({ id }) => id === page)?.title;
   const scopeTitle = nodeId ?? overviewTitle;
   const ScopeIcon = detail ? Server : LayoutDashboard;
+  const devicePage = detail && !!nodeId && !!lanDeviceLabel;
+  const nodeLabel = <span className="breadcrumb-node" title={nodeId ?? ""}>{nodeId}</span>;
+  const breadcrumbItems = detail ? [
+    { label: overviewTitle, href: "/", onClick: navigateFromLink(() => onNavigate("overview")), "aria-label": "返回总览" },
+    devicePage ? { label: nodeLabel, href: routePath({ page: "detail", nodeId, section: "metrics" }),
+      onClick: navigateFromLink(() => onSelectNode(nodeId)) } : { label: nodeLabel },
+    { label: location.group },
+    ...(location.parent ? [{ label: location.parent }] : []),
+    ...(devicePage ? [
+      { label: location.title, href: routePath({ page: "detail", nodeId, section: "clients" }),
+        onClick: navigateFromLink(onLanRanking) },
+      { label: <span className="breadcrumb-device" title={lanDeviceLabel}>{lanDeviceLabel}</span> },
+    ] : [{ label: location.title }]),
+  ] : [{ label: title }];
 
   useEffect(() => {
     const resize = () => {
@@ -147,13 +171,7 @@ export function ConsoleLayout({
               </div>
             </div>
           ) : (
-            <Breadcrumb items={detail ? [
-              { label: overviewTitle, onClick: () => onNavigate("overview"), "aria-label": "返回总览" },
-              { label: <span className="breadcrumb-node" title={nodeId ?? ""}>{nodeId}</span> },
-              { label: location.group },
-              ...(location.parent ? [{ label: location.parent }] : []),
-              { label: location.title },
-            ] : [{ label: title }]} />
+            <Breadcrumb items={breadcrumbItems} />
           )}
           status={(
             <div className="console-header-status tabular">
@@ -170,7 +188,10 @@ export function ConsoleLayout({
             </Button>
           </>}
         />
-        <AdminLayout.Content id="console-content">{children}</AdminLayout.Content>
+        <AdminLayout.Content id="console-content">
+          {mobile && devicePage && <Breadcrumb className="console-device-crumbs" items={breadcrumbItems} />}
+          {children}
+        </AdminLayout.Content>
       </AdminLayout>
     </AdminLayout>
   );

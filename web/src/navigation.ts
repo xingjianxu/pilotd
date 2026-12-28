@@ -46,6 +46,10 @@ export const groups = [
 export type GlobalPage = "overview" | typeof managementPages[number]["id"];
 export type ActiveTab = GlobalPage | "detail";
 
+export type LanDeviceSelection = { mac: string; scope?: string; ip?: string };
+export type LanDays = 0 | 1 | 7 | 30;
+export type LanDeviceRoute = { selection: LanDeviceSelection; days: LanDays };
+
 // Only leaf items have routes. Keep their titles and ancestors together for breadcrumbs.
 const detailPages = groups.flatMap(group => group.items.flatMap(item => {
   const parent = "children" in item ? item.title : undefined;
@@ -62,14 +66,23 @@ export function detailLocation(section: DetailSubTab) {
 
 export type Route =
   | { page: GlobalPage }
-  | { page: "detail"; nodeId: string; section: DetailSubTab };
+  | { page: "detail"; nodeId: string; section: DetailSubTab; lanDevice?: LanDeviceRoute };
 
 export function routePath(route: Route): string {
   if (route.page === "detail") {
     // Browsers collapse dot segments, even percent-encoded ones. A literal @ in an ID encodes as %40.
     const id = route.nodeId;
     const segment = id === "." || id === ".." ? `@${id}` : encodeURIComponent(id);
-    return `/nodes/${segment}/${route.section}`;
+    const base = `/nodes/${segment}/${route.section}`;
+    if (route.section !== "clients" || !route.lanDevice) return base;
+    const { selection, days } = route.lanDevice;
+    const query = new URLSearchParams({ mac: selection.mac });
+    if (selection.scope && selection.ip) {
+      query.set("scope", selection.scope);
+      query.set("ip", selection.ip);
+    }
+    if (days) query.set("days", String(days));
+    return `${base}/device?${query}`;
   }
   return route.page === "overview" ? "/" : `/${route.page}`;
 }
@@ -79,7 +92,7 @@ export function readRoute(): Route {
   const global = managementPages.find(({ id }) => path === `/${id}`);
   if (global) return { page: global.id };
 
-  const match = /^\/nodes\/([^/]+)\/([^/]+)$/.exec(path);
+  const match = /^\/nodes\/([^/]+)\/([^/]+)(\/device)?$/.exec(path);
   if (match) {
     // Bookmarks from before the split pointed to a section within the topology page.
     const section = match[2] === "topology" && window.location.hash === "#wireguard" ? "wireguard" : match[2];
@@ -88,7 +101,18 @@ export function readRoute(): Route {
       try {
         const segment = match[1];
         const nodeId = segment === "@." || segment === "@.." ? segment.slice(1) : decodeURIComponent(segment);
-        return { page: "detail", nodeId, section: item.id };
+        const route: Route = { page: "detail", nodeId, section: item.id };
+        if (match[3] && item.id === "clients") {
+          const query = new URLSearchParams(window.location.search);
+          const mac = query.get("mac")?.toLowerCase();
+          const scope = query.get("scope");
+          const ip = query.get("ip");
+          const days = Number(query.get("days"));
+          const selection = mac === "unknown" && scope && ip ? { mac, scope, ip }
+            : mac && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) ? { mac } : undefined;
+          if (selection) route.lanDevice = { selection, days: days === 1 || days === 7 || days === 30 ? days : 0 };
+        }
+        return route;
       } catch {
         // An incomplete percent escape in a pasted URL is not a node ID.
       }

@@ -11,7 +11,7 @@ import type {
 } from "./generated";
 import { useTheme } from "./useTheme";
 import { ConsoleLayout } from "./components/ConsoleLayout";
-import { readRoute, routePath, type DetailSubTab, type Route } from "./navigation";
+import { readRoute, routePath, type DetailSubTab, type LanDeviceRoute, type Route } from "./navigation";
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
@@ -53,6 +53,7 @@ export default function App() {
   const [detailCpuMode, setDetailCpuMode] = useState<"total" | "cores">("total");
   const [memoryLive, setMemoryLive] = useState(false);
   const [clientsHistoryMode, setClientsHistoryMode] = useState(false);
+  const [deviceTitle, setDeviceTitle] = useState<{ key: string; label: string }>();
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
   const [trendNode, setTrendNode] = useState<string | null>(null);
   const [flowPaused, setFlowPaused] = useState(false);
@@ -163,6 +164,9 @@ export default function App() {
   const activeTab = pendingNode ? "overview" : route.page;
   const detailNodeId = route.page === "detail" && !pendingNode ? route.nodeId : null;
   const detailSubTab = route.page === "detail" ? route.section : "metrics";
+  const lanDevice = route.page === "detail" ? route.lanDevice : undefined;
+  const lanDeviceKey = lanDevice && JSON.stringify([detailNodeId, lanDevice.selection]);
+  const lanHistory = lanDevice ? lanDevice.days > 0 : clientsHistoryMode;
 
   // Only the charts with a common time range share a history selection.
   const detailHistoryMode = rangeHistory && hasTimeRange(detailSubTab);
@@ -197,7 +201,7 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
-      const history = subscriptionTab === "clients" ? clientsHistoryMode
+      const history = subscriptionTab === "clients" ? lanHistory
         : subscriptionTab === "domains" ? domainsHistoryMode
         : subscriptionTab === "memory" ? !memoryLive
         : detailHistoryMode;
@@ -291,7 +295,7 @@ export default function App() {
     activeTab,
     trendNode,
     canProbe,
-    clientsHistoryMode,
+    lanHistory,
     cpuDetailsRequested,
     detailHistoryMode,
     detailNodeId,
@@ -364,11 +368,11 @@ export default function App() {
     };
   }, []);
 
-  const navigate = useCallback((next: Route, replace = false) => {
+  const navigate = useCallback((next: Route, replace = false, state: object | null = null) => {
     const path = routePath(next);
-    if (window.location.pathname !== path) {
-      if (replace) window.history.replaceState(null, "", path);
-      else window.history.pushState(null, "", path);
+    if (window.location.pathname + window.location.search !== path) {
+      if (replace) window.history.replaceState(state, "", path);
+      else window.history.pushState(state, "", path);
     }
     const changingNode = next.page !== "detail" || next.nodeId !== detailNodeId;
     if (changingNode || !hasTimeRange(next.section)) setRangeHistory(false);
@@ -395,15 +399,34 @@ export default function App() {
   useEffect(() => {
     // Canonicalize a pasted URL without adding an invalid entry to history.
     const path = routePath(readRoute());
-    if (window.location.pathname !== path) window.history.replaceState(null, "", path);
+    if (window.location.pathname + window.location.search !== path) {
+      window.history.replaceState(window.history.state, "", path);
+    }
   }, []);
 
   const handleOpenNodeDetail = (nodeId: string) => {
     navigate({ page: "detail", nodeId, section: "metrics" });
   };
 
+  const handleLanDevice = (device: LanDeviceRoute) => {
+    if (!detailNodeId) return;
+    navigate({ page: "detail", nodeId: detailNodeId, section: "clients", lanDevice: device },
+      !!lanDevice, lanDevice ? window.history.state : { fromLanRanking: true });
+  };
+
+  const handleDeviceTitle = useCallback((label: string) => {
+    if (lanDeviceKey) setDeviceTitle({ key: lanDeviceKey, label });
+  }, [lanDeviceKey]);
+
+  const handleLanRanking = () => {
+    if (!detailNodeId) return;
+    if (window.history.state?.fromLanRanking) window.history.back();
+    else navigate({ page: "detail", nodeId: detailNodeId, section: "clients" }, true);
+  };
+
   const handleSectionChange = (section: DetailSubTab) => {
-    if (detailNodeId) navigate({ page: "detail", nodeId: detailNodeId, section });
+    if (section === "clients" && lanDevice) handleLanRanking();
+    else if (detailNodeId) navigate({ page: "detail", nodeId: detailNodeId, section });
   };
 
   const handleLogout = async () => {
@@ -459,6 +482,9 @@ export default function App() {
         nodes={nodeOptions}
         onSelectNode={handleOpenNodeDetail}
         section={detailSubTab}
+        lanDeviceLabel={lanDevice && (deviceTitle?.key === lanDeviceKey ? deviceTitle?.label
+          : lanDevice.selection.ip ?? lanDevice.selection.mac)}
+        onLanRanking={handleLanRanking}
         onNavigate={(page) => navigate({ page })}
         onSection={handleSectionChange}
         theme={theme}
@@ -502,6 +528,10 @@ export default function App() {
             cpuDetailsLive={cpuDetailsRequested && !detailHistoryMode && !pageHidden
               && wsState === "connected" && detailNode?.online === true}
             clientsHistoryMode={clientsHistoryMode}
+            lanDevice={lanDevice}
+            onLanDevice={handleLanDevice}
+            onLanRanking={handleLanRanking}
+            onLanDeviceTitle={handleDeviceTitle}
             domainsHistoryMode={domainsHistoryMode}
             flowPaused={flowPaused}
             csrfToken={session.csrf_token}

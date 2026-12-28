@@ -91,14 +91,24 @@ type Props = {
   ip: string; mac?: string; hostname?: string; scope?: string; port?: number;
   ips?: string[]; scopes?: string[];
   reverse?: boolean; onClick?: () => void; selected?: boolean; detail?: ReactNode;
+  expanded?: boolean;
 };
 const known = (s?: string) => s && s !== "unknown" && s !== "*" && s !== "-" ? s : undefined;
 
-export function DeviceAddress({ ip, ips, mac, hostname, scope, scopes, port, reverse, onClick, selected, detail }: Props) {
+function useLease(ip: string, ips?: string[], mac?: string) {
   const leases = useContext(Leases);
-  const addresses = ips?.length ? ips : [ip];
-  const local = addresses.map(addr => leases.get(addr)).find(lease =>
+  return (ips?.length ? ips : [ip]).map(addr => leases.get(addr)).find(lease =>
     lease && (!known(mac) || mac?.toLowerCase() === lease.mac.toLowerCase()));
+}
+
+export function useDeviceHostname({ ip, ips, mac, hostname }: Pick<Props, "ip" | "ips" | "mac" | "hostname">) {
+  const local = useLease(ip, ips, mac);
+  return known(hostname) ?? known(local?.hostname);
+}
+
+export function DeviceAddress({ ip, ips, mac, hostname, scope, scopes, port, reverse, onClick, selected, expanded, detail }: Props) {
+  const local = useLease(ip, ips, mac);
+  const addresses = ips?.length ? ips : [ip];
   const network = scopes?.length ? scopes.join("、") : scope;
   const ipList = addresses.join("、");
   const host = known(hostname) ?? known(local?.hostname);
@@ -110,7 +120,8 @@ export function DeviceAddress({ ip, ips, mac, hostname, scope, scopes, port, rev
   return <span ref={ref} className="device-address">
     <HoverCard withArrow openDelay={180} align="start"
       trigger={onClick
-        ? <button type="button" className="device-link" aria-pressed={selected} onClick={onClick}>{text}</button>
+        ? <button type="button" className="device-link" aria-pressed={selected} aria-expanded={expanded}
+          onClick={onClick}>{text}</button>
         : <span tabIndex={0} className="device-label">{text}</span>}
       title={label ?? (addresses.length > 1 ? mac : ip)}
       content={<div className="device-facts tabular">

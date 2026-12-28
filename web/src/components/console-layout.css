@@ -104,3 +104,24 @@
     min-block-size: 36px;
   }
 }
+
+.breadcrumb-device {
+  display: block;
+  max-inline-size: min(20vw, 280px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-device-crumbs {
+  margin: 4px 6px 8px;
+}
+
+.console-device-crumbs ol {
+  flex-wrap: wrap;
+}
+
+.console-device-crumbs .breadcrumb-node,
+.console-device-crumbs .breadcrumb-device {
+  max-inline-size: 60vw;
+}

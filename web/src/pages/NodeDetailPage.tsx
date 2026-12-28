@@ -2,7 +2,7 @@ import { DetailTable, type DetailColumn } from "../components/DetailTable";
 import { DeviceAddress, NetworkNames } from "../components/DeviceAddress";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type uPlot from "uplot";
-import { Alert, Button, Card, PageLayout, Tag, Toolbar } from "@bixlab/mtone";
+import { Alert, Button, Card, Collapse, PageLayout, Tag, Toolbar } from "@bixlab/mtone";
 import {
   fetchNodeConntrack,
   fetchNodeDetailSeries,
@@ -24,6 +24,7 @@ import type {
   LanClientHourlyRankDto,
   LanClientPolicyRankDto,
   LanClientRankDto,
+  LanPeerRowDto,
   ModuleHealthDto,
   NodeDetailSeriesDto,
   NodeDomainsHistoryResponseDto,
@@ -56,10 +57,10 @@ import { FlowPanel } from "./FlowPanel";
 import { TopologyPanel } from "./TopologyPanel";
 import { TopologySnapshot } from "./TopologySnapshot";
 import { WireGuardPanel } from "./WireGuardPanel";
-import { LanPeers } from "./LanPeers";
+import { LanDeviceDetail, LanRanking } from "./LanPeers";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
-import { detailLocation, type DetailSubTab } from "../navigation";
+import { detailLocation, type DetailSubTab, type LanDeviceRoute, type LanDeviceSelection } from "../navigation";
 import { monitors } from "./monitors";
 import { MemoryPanel } from "./MemoryPanel";
 import { HardwareAssets } from "./HardwareAssets";
@@ -77,8 +78,10 @@ function TrafficRange({ history, days, onHistory, onDays }: {
 }) {
   return <div className="topbar-group">
     <div className="mode-switch" role="group" aria-label="流量模式">
-      <Button size="small" aria-pressed={!history} onClick={() => onHistory(false)}>实时监控</Button>
-      <Button size="small" aria-pressed={history} onClick={() => onHistory(true)}>历史查询</Button>
+      <Button size="small" tone={!history ? "accent" : "neutral"} aria-pressed={!history}
+        onClick={() => onHistory(false)}>实时监控</Button>
+      <Button size="small" tone={history ? "accent" : "neutral"} aria-pressed={history}
+        onClick={() => onHistory(true)}>历史查询</Button>
     </div>
     {history && (
       <div className="mode-switch" role="group" aria-label="历史天数">
@@ -141,6 +144,10 @@ type Props = {
   cpuDetailsSupported: boolean;
   cpuDetailsLive: boolean;
   clientsHistoryMode: boolean;
+  lanDevice?: LanDeviceRoute;
+  onLanDevice: (device: LanDeviceRoute) => void;
+  onLanRanking: () => void;
+  onLanDeviceTitle: (title: string) => void;
   domainsHistoryMode: boolean;
   flowPaused: boolean;
   csrfToken: string;
@@ -218,6 +225,10 @@ export function NodeDetailPage({
   cpuDetailsSupported,
   cpuDetailsLive,
   clientsHistoryMode,
+  lanDevice,
+  onLanDevice,
+  onLanRanking,
+  onLanDeviceTitle,
   domainsHistoryMode,
   flowPaused,
   csrfToken,
@@ -252,11 +263,17 @@ export function NodeDetailPage({
   const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
   const [probesFallback, setProbesFallback] = useState<ProbeTargetSummaryDto[]>([]);
   const [conntrackFallback, setConntrackFallback] = useState<ConntrackSummaryDto | null>(null);
-  const [showPolicies, setShowPolicies] = useState(false);
+  const [openPoliciesFor, setOpenPoliciesFor] = useState<string>();
+  const lanDeviceKey = lanDevice ? JSON.stringify(lanDevice.selection) : undefined;
+  const policyScope = lanDeviceKey ?? "ranking";
+  const showPolicies = openPoliciesFor === policyScope;
+  const [selectedLanRow, setSelectedLanRow] = useState<{ key: string; days: number; row: LanPeerRowDto }>();
   const [lanClients, setLanClients] = useState<NodeLanClientsResponseDto | null>(null);
   const [lanClientsHistory, setLanClientsHistory] =
     useState<NodeLanClientsHistoryResponseDto | null>(null);
   const [lanClientsRangeDays, setLanClientsRangeDays] = useState<Days>(30);
+  const [detailHistoryDays, setDetailHistoryDays] = useState<Days>();
+  const effectiveLanDays = lanDevice?.days ?? (clientsHistoryMode ? lanClientsRangeDays : 0);
   const [lanClientsHistoryErr, setLanClientsHistoryErr] = useState<string | null>(null);
   const [domainsLive, setDomainsLive] = useState<NodeDomainsResponseDto | null>(null);
   const [domainsHistory, setDomainsHistory] = useState<NodeDomainsHistoryResponseDto | null>(null);
@@ -376,7 +393,7 @@ export function NodeDetailPage({
   }, [nodeId, cpuRequest, activeIface, historyMode, aggregateRefresh, cpuDetailsLive, fetchMemory, showOverview, pageHidden]);
 
   useEffect(() => {
-    if (!showPolicies || pageHidden || subTab !== "clients" || clientsHistoryMode) return;
+    if (!showPolicies || pageHidden || subTab !== "clients" || effectiveLanDays) return;
     let alive = true;
     fetchNodeLanClients(nodeId)
       .then((res) => {
@@ -386,15 +403,15 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, overview.deltaCount, overview.snapshotCount]);
+  }, [nodeId, subTab, showPolicies, pageHidden, effectiveLanDays, overview.deltaCount, overview.snapshotCount]);
 
   useEffect(() => {
-    if (!showPolicies || pageHidden || subTab !== "clients" || !clientsHistoryMode) return;
+    if (!showPolicies || pageHidden || subTab !== "clients" || !effectiveLanDays) return;
     let alive = true;
     setLanClientsHistoryErr(null);
     setLanClientsHistory(null);
     const endMs = Date.now();
-    const startMs = endMs - lanClientsRangeDays * 24 * 3_600_000;
+    const startMs = endMs - effectiveLanDays * 24 * 3_600_000;
     fetchNodeLanClientsHistory(nodeId, { startMs, endMs, limit: 200 })
       .then((res) => {
         if (alive) setLanClientsHistory(res);
@@ -407,7 +424,7 @@ export function NodeDetailPage({
     return () => {
       alive = false;
     };
-  }, [nodeId, subTab, showPolicies, pageHidden, clientsHistoryMode, lanClientsRangeDays]);
+  }, [nodeId, subTab, showPolicies, pageHidden, effectiveLanDays]);
 
   useEffect(() => {
     setDomainsLive(null);
@@ -896,7 +913,7 @@ export function NodeDetailPage({
   const showRange = showOverview || !!monitor;
   const showTopology = subTab === "topology" || subTab === "wireguard";
   const showNames = !pageHidden && node?.online && (subTab === "flows" || showTopology
-    || (subTab === "clients" && !clientsHistoryMode));
+    || (subTab === "clients" && !effectiveLanDays));
   const realtimeOnly = subTab === "ports" || subTab === "processes" || subTab === "flows" || subTab === "agent";
   const issues = node?.modules.filter(m => ["degraded", "error", "permission_denied"].includes(m.state)) ?? [];
   const domains = domainsHistoryMode ? domainsHistory : domainsLive;
@@ -907,9 +924,102 @@ export function NodeDetailPage({
   const cpuContext = activeCpu === "total" ? "整机" : activeCpu;
   const ifaceContext = activeIface || "无接口";
 
+  const lanTcReason = node?.online ? node.modules.find(m => m.module_id === "ebpf_net")?.reason : undefined;
+  function openLanDevice(selection: LanDeviceSelection, row: LanPeerRowDto) {
+    setSelectedLanRow({ key: JSON.stringify(selection), days: effectiveLanDays, row });
+    onLanDevice({ selection, days: effectiveLanDays });
+  }
+
+  function matchesDevice(row: LanClientRankDto | LanClientHourlyRankDto) {
+    const selection = lanDevice?.selection;
+    if (!selection) return true;
+    return !("is_overflow" in row && row.is_overflow) && row.mac.toLowerCase() === selection.mac
+      && (selection.mac !== "unknown" || row.scope === selection.scope && row.ip === selection.ip);
+  }
+
+  const liveIdentityRows = showPolicies ? (lanClients?.clients ?? []).filter(matchesDevice) : [];
+  const historyIdentityRows = showPolicies ? (lanClientsHistory?.clients ?? []).filter(matchesDevice) : [];
+  const lanPolicies = subTab === "clients" && (
+    <Collapse size="sm" variant="bordered" indicatorPlacement="end"
+      value={showPolicies ? ["identity"] : []}
+      onValueChange={values => setOpenPoliciesFor(values.length ? policyScope : undefined)}
+      items={[{
+        value: "identity",
+        label: "设备身份与策略明细",
+        content: showPolicies && (effectiveLanDays ? (
+            <div className="page-stack">
+              {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
+              {lanClientsHistory?.truncated && (
+                <Alert
+                  tone="info"
+                  title={`当前显示 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。${
+                    lanClientsHistory.merged_rows
+                      ? `已合并 ${lanClientsHistory.merged_rows} 条记录（${formatBytes(lanClientsHistory.merged_bytes)}）。`
+                      : ""
+                  }`}
+                />
+              )}
+              <div className="module-badges tabular">
+                <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
+                <Tag>{`身份记录 ${lanDevice ? historyIdentityRows.length : lanClientsHistory?.total_clients ?? 0}`}</Tag>
+                {!lanDevice && <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>}
+                {!lanDevice && <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>}
+                <span className="muted">
+                  {lanClientsHistory?.source_note ?? "按小时汇总历史流量。"}
+                </span>
+              </div>
+              <div>
+                <h3 className="section-title" style={{ marginBottom: 6 }}>
+                  按地址与策略统计的历史流量
+                </h3>
+                <DetailTable<LanClientHourlyRankDto>
+                  rowKey={(r) =>
+                    `${r.scope}-${r.observation_point}-${r.source}-${r.ip}-${r.mac}-${r.hostname}-${r.evidence}-${r.policy}-${r.is_overflow ? "ov" : "n"}`
+                  }
+                  columns={lanClientHistoryColumns}
+                  dataSource={historyIdentityRows}
+                  width={1220}
+                />
+              </div>
+              {!lanDevice && <div>
+                <h3 className="section-title" style={{ marginBottom: 6 }}>
+                  策略流量排行
+                </h3>
+                <DetailTable<LanClientPolicyRankDto>
+                  rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}-${r.policy}`}
+                  columns={lanPolicyColumns}
+                  dataSource={lanClientsHistory?.policies ?? []}
+                  width={760}
+                />
+              </div>}
+            </div>
+          ) : (
+            <div className="page-stack">
+              {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
+              <div className="module-badges tabular">
+                <Tag>
+                  {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
+                </Tag>
+                <Tag>
+                  {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
+                </Tag>
+                <Tag>{`身份记录 ${liveIdentityRows.length}`}</Tag>
+                {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
+              </div>
+              <DetailTable<LanClientRankDto>
+                rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
+                columns={lanClientColumns}
+                dataSource={liveIdentityRows}
+                width={1080}
+              />
+            </div>
+          )),
+      }]} />
+  );
+
   return (
     <NetworkNames node={showNames ? nodeId : undefined}>
-    <PageLayout
+    <PageLayout hidden={!!lanDevice} style={lanDevice ? { display: "none" } : undefined}
       title={detailLocation(subTab).title}
       actions={
         <div className="topbar-group node-actions">
@@ -1233,80 +1343,9 @@ export function NodeDetailPage({
             lease={effectiveLeases.find(lease => lease.module_id === "conntrack")} />
         ) : subTab === "clients" ? (
           <div className="page-stack">
-            <LanPeers key={nodeId} nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0}
-              tcReason={node?.online ? node.modules.find(m => m.module_id === "ebpf_net")?.reason : undefined}
-              theme={theme} hidden={pageHidden} />
-            <details className="node-diagnostics" open={showPolicies} onToggle={event => setShowPolicies(event.currentTarget.open)}>
-              <summary>设备身份与策略明细</summary>
-              {showPolicies && (clientsHistoryMode ? (
-                <div className="page-stack">
-                  {lanClientsHistoryErr && <Alert tone="error" title={lanClientsHistoryErr} />}
-                  {lanClientsHistory?.truncated && (
-                    <Alert
-                      tone="info"
-                      title={`当前显示 ${lanClientsHistory.returned_clients} / ${lanClientsHistory.total_clients} 项。${
-                        lanClientsHistory.merged_rows
-                          ? `已合并 ${lanClientsHistory.merged_rows} 条记录（${formatBytes(lanClientsHistory.merged_bytes)}）。`
-                          : ""
-                      }`}
-                    />
-                  )}
-                  <div className="module-badges tabular">
-                    <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
-                    <Tag>{`身份记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
-                    <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
-                    <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
-                    <span className="muted">
-                      {lanClientsHistory?.source_note ?? "按小时汇总历史流量。"}
-                    </span>
-                  </div>
-                  <div>
-                    <h3 className="section-title" style={{ marginBottom: 6 }}>
-                      按地址与策略统计的历史流量
-                    </h3>
-                    <DetailTable<LanClientHourlyRankDto>
-                      rowKey={(r) =>
-                        `${r.scope}-${r.observation_point}-${r.source}-${r.ip}-${r.mac}-${r.hostname}-${r.evidence}-${r.policy}-${r.is_overflow ? "ov" : "n"}`
-                      }
-                      columns={lanClientHistoryColumns}
-                      dataSource={lanClientsHistory?.clients ?? []}
-                      width={1220}
-                    />
-                  </div>
-                  <div>
-                    <h3 className="section-title" style={{ marginBottom: 6 }}>
-                      策略流量排行
-                    </h3>
-                    <DetailTable<LanClientPolicyRankDto>
-                      rowKey={(r) => `${r.scope}-${r.observation_point}-${r.source}-${r.policy}`}
-                      columns={lanPolicyColumns}
-                      dataSource={lanClientsHistory?.policies ?? []}
-                      width={760}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="page-stack">
-                  {lanClients?.reason && <Alert tone="info" title={lanClients.reason} />}
-                  <div className="module-badges tabular">
-                    <Tag>
-                      {`状态 ${formatModuleStateLabel(lanClients?.module_state ?? "no_data")}`}
-                    </Tag>
-                    <Tag>
-                      {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
-                    </Tag>
-                    <Tag>{`身份记录 ${lanClients?.clients.length ?? 0}`}</Tag>
-                    {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
-                  </div>
-                  <DetailTable<LanClientRankDto>
-                    rowKey={(r) => `${r.scope}-${r.ip}-${r.mac}-${r.hostname}-${r.policy}`}
-                    columns={lanClientColumns}
-                    dataSource={lanClients?.clients ?? []}
-                    width={1080}
-                  />
-                </div>
-              ))}
-            </details>
+            <LanRanking nodeId={nodeId} days={clientsHistoryMode ? lanClientsRangeDays : 0}
+              active={!lanDevice} hidden={pageHidden} tcReason={lanTcReason} onSelect={openLanDevice} />
+            {!lanDevice && lanPolicies}
           </div>
         ) : subTab === "domains" ? (
           domainsErr ? <Alert tone="error" title={domainsErr} />
@@ -1376,6 +1415,21 @@ export function NodeDetailPage({
         ) : null}
       </div>
     </PageLayout>
+    {lanDevice && <LanDeviceDetail key={lanDeviceKey} selection={lanDevice.selection}
+      initialRow={selectedLanRow?.key === lanDeviceKey && selectedLanRow?.days === lanDevice.days
+        ? selectedLanRow?.row : undefined}
+      nodeId={nodeId} days={lanDevice.days} tcReason={lanTcReason} hidden={pageHidden} theme={theme}
+      onRanking={onLanRanking} onTitle={onLanDeviceTitle}
+      rangeControl={<TrafficRange history={lanDevice.days > 0}
+        days={lanDevice.days || detailHistoryDays || lanClientsRangeDays}
+        onHistory={history => {
+          if (history === (lanDevice.days > 0)) return;
+          if (lanDevice.days) setDetailHistoryDays(lanDevice.days);
+          onLanDevice({ ...lanDevice, days: history ? detailHistoryDays ?? lanClientsRangeDays : 0 });
+        }}
+        onDays={days => onLanDevice({ ...lanDevice, days })} />}>
+      {lanPolicies}
+    </LanDeviceDetail>}
     </NetworkNames>
   );
 }

@@ -1,0 +1,94 @@
+.traffic-panel {
+  container-type: inline-size;
+  font-size: 13px;
+}
+
+.traffic-panel .topbar {
+  justify-content: space-between;
+}
+
+.traffic-identity {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.traffic-identity .device-link {
+  text-align: start;
+}
+
+.traffic-up { color: var(--mt-accent-blue); }
+.traffic-down { color: var(--mt-accent-teal); }
+
+.traffic-data-table tr[data-active="true"] > td {
+  background: color-mix(in srgb, var(--mt-accent-blue) 9%, var(--mt-bg));
+}
+
+.traffic-data-table .traffic-row:has(.device-link) { cursor: pointer; }
+
+.traffic-compact .chart-panel,
+.traffic-compact .compact-row-heading > strong {
+  min-inline-size: 0;
+}
+
+.lan-device-layout h1 {
+  overflow-wrap: anywhere;
+}
+
+.lan-device-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.lan-device-facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-inline-size: 0;
+}
+
+.lan-device-facts dt { color: var(--mt-fg-secondary); }
+.lan-device-facts dd { margin: 0; color: var(--mt-fg-text); }
+
+.lan-device-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lan-device-metric dl { margin: 0; }
+.lan-device-metric dt { color: var(--mt-fg-secondary); }
+
+.lan-device-metric dd {
+  margin: 4px 0 0;
+  font-size: clamp(16px, 3cqi, 26px);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.lan-device-interfaces {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lan-device-peers .section-title { margin: 0; }
+.lan-device-peers .lan-peer-search { inline-size: min(240px, 100%); }
+
+.traffic-selected-trend > button {
+  justify-self: start;
+}
+
+.traffic-trend-status { padding-inline: 8px; }
+
+@container (max-width: 590px) {
+  .lan-device-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

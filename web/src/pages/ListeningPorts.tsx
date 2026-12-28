@@ -285,9 +285,9 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
   </>;
   const columns: DataTableColumn<ListItem>[] = [
     { title: "端口", dataIndex: "port", width: 156, render: (_, item) =>
-      <div className="module-badges">{item.binding
+      <span className="port-cell-content">{item.binding
         ? <><strong className="tabular">{item.port}</strong>{badge(item.binding)}</>
-        : <>{groupButton(item)}{groupBadges(item)}</>}</div> },
+        : <>{groupButton(item)}<span className="module-badges">{groupBadges(item)}</span></>}</span> },
     { title: "协议", key: "protocol", width: 110, render: (_, item) =>
       item.binding ? protocolLabel(item.binding) : groupProtocols(item) },
     { title: "本机地址", key: "address", width: 220, render: (_, item) =>

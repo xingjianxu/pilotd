@@ -24,7 +24,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     }
     // Use the observed MAC in the simulated lease. Traffic comes from the actual Agent.
     const endpoint = "/api/v1/nodes/dev-local/lan_clients/peers";
-    const mac = await page.evaluate(async url => (await (await fetch(url)).json()).rows.find(r => r.ip === "192.0.2.2").mac, endpoint);
+    const mac = await page.evaluate(async url => (await (await fetch(url)).json()).rows.find(r => r.ips.includes("192.0.2.2")).mac, endpoint);
     await page.route("**/dhcp", route => route.fulfill({ json: {
       leases: [{ ip: "192.0.2.2", hostname: "office-pc", mac, expires_at_secs: 0 }],
     } }));
@@ -35,7 +35,19 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     });
     await click("内网设备");
     await page.getByRole("heading", { name: "内网设备流量排行" }).waitFor();
-    await page.getByText(/设备记录 \d+ 条/).waitFor();
+    const checkDevice = async () => {
+      await page.getByText(/设备记录 \d+ 条/).waitFor();
+      const row = page.locator(".traffic-row").filter({ hasText: "192.0.2.2" });
+      assert.equal(await row.count(), 1);
+      const text = await row.innerText();
+      for (const value of ["192.0.2.3", "2001:db8::2", mac, "2.26 KiB", "3.66 KiB", "5.92 KiB"]) {
+        assert(text.includes(value), text);
+      }
+    };
+    await checkDevice();
+    await page.setViewportSize({width:390,height:844});
+    assert(await page.locator(".traffic-panel").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await page.setViewportSize({width:1280,height:800});
     await page.getByText("设备身份与策略明细").click();
     await page.getByText("识别依据", { exact: true }).first().waitFor();
     const device = page.locator(".device-link").filter({hasText:"office-pc"});
@@ -43,7 +55,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await page.locator(".device-facts").filter({hasText:mac}).first().waitFor();
     await device.click();
     await page.locator("button.traffic-path").filter({hasText:process.env.PILOTD_TEST_PPPOE === "1" ? "ppp0" : "wan0"}).click();
-    await page.getByText("对端记录 1 条").waitFor();
+    await page.getByText("对端记录 2 条").waitFor();
     const peer = page.locator(".device-link").filter({hasText:"upstream.example"});
     await peer.focus();
     await page.keyboard.press("Shift+Tab");
@@ -55,7 +67,7 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     if (process.env.PILOTD_SCREENSHOTS) await page.screenshot({path:process.env.PILOTD_SCREENSHOTS+"/mobile.png",fullPage:true});
     await page.setViewportSize({width:1280,height:800});
     await page.locator("button.traffic-path").filter({hasText:"设备合计"}).click();
-    await page.getByText("对端记录 3 条").waitFor();
+    await page.getByText("对端记录 5 条").waitFor();
     if (process.env.PILOTD_SCREENSHOTS) await page.screenshot({path:process.env.PILOTD_SCREENSHOTS+"/desktop.png",fullPage:true});
     await click("接收速率");
     const search = page.getByLabel("搜索对端 IP");
@@ -68,7 +80,13 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await page.getByText("24 小时 · 按分钟统计").waitFor();
     await page.locator(".chart-host canvas").first().waitFor();
     await click("返回设备排行");
-    await click("192.0.2.3");
+    await checkDevice();
+    for (const days of [7, 30]) {
+      await click(days + "天");
+      await page.getByText(days + " 天 · 按小时统计").waitFor();
+      await checkDevice();
+    }
+    await page.locator(".traffic-row .device-link").filter({hasText: "192.0.2.3"}).click();
     await peer.click();
     await page.locator(".chart-host canvas").first().waitFor();
     await click("实时监控");

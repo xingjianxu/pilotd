@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::dto::{LanPeerPointDto, LanPeerRowDto, LanPeersDto};
 use super::{
@@ -27,6 +27,51 @@ pub(super) struct Filter {
     asc: bool,
 }
 
+// dnsmasq can prefix an Ethernet address with its hardware type.
+fn device_mac(raw: &str) -> Option<&str> {
+    let mac = raw.strip_prefix("01-").unwrap_or(raw);
+    (mac.len() == 17
+        && mac.bytes().enumerate().all(|(i, b)| {
+            if i % 3 == 2 {
+                b == b':'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+        && mac != "00:00:00:00:00:00"
+        && !mac.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff"))
+    .then_some(mac)
+}
+
+impl Filter {
+    fn selected(&self) -> bool {
+        !self.mac.is_empty()
+    }
+
+    fn valid(&self) -> bool {
+        if !matches!(self.days, 0 | 1 | 7 | 30)
+            || (self.via.is_some() && (self.days != 0 || !self.selected()))
+        {
+            return false;
+        }
+        if !self.selected() {
+            return self.scope.is_empty() && self.ip.is_empty() && self.peer.is_empty();
+        }
+        if self.ip.is_empty() {
+            return self.scope.is_empty() && device_mac(&self.mac).is_some();
+        }
+        !self.scope.is_empty()
+            && self.ip.parse::<std::net::IpAddr>().is_ok()
+            && (self.mac == "unknown" || device_mac(&self.mac).is_some())
+    }
+
+    // An explicit scope + IP remains an exact address query for older clients.
+    fn matches(&self, ip: &str, mac: &str) -> bool {
+        !self.selected()
+            || ((self.ip.is_empty() || self.ip == ip) && mac.eq_ignore_ascii_case(&self.mac))
+    }
+}
+
 pub(super) async fn live(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -48,19 +93,15 @@ pub(super) async fn history(
     respond(state, headers, node, q).await
 }
 
-async fn respond(state: WebState, headers: HeaderMap, node: String, q: Filter) -> Response {
+async fn respond(state: WebState, headers: HeaderMap, node: String, mut q: Filter) -> Response {
     if let Err(resp) = require_session(&state, &headers) {
         return resp;
     }
-    if !matches!(q.days, 0 | 1 | 7 | 30)
-        || (q.via.is_some() && (q.days != 0 || q.ip.is_empty()))
-        || (q.ip.is_empty() && (!q.peer.is_empty() || !q.scope.is_empty() || !q.mac.is_empty()))
-        || (!q.ip.is_empty()
-            && (q.scope.is_empty()
-                || q.mac.is_empty()
-                || q.ip.parse::<std::net::IpAddr>().is_err()))
-    {
+    if !q.valid() {
         return json_error(StatusCode::BAD_REQUEST, "invalid LAN peer selection");
+    }
+    if q.selected() {
+        q.mac = device_mac(&q.mac).unwrap_or("unknown").to_ascii_lowercase();
     }
     let offline = state.nodes.get(&node).is_none_or(|n| !n.online);
     match tokio::task::spawn_blocking(move || query(&state.db, &node, &q, now_ms(), offline)).await
@@ -70,7 +111,7 @@ async fn respond(state: WebState, headers: HeaderMap, node: String, q: Filter) -
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Tick {
     duration: u64,
     partial: bool,
@@ -78,31 +119,101 @@ struct Tick {
     up: u64,
     down: u64,
 }
+type Series = BTreeMap<i64, Tick>;
+type Clocks = BTreeMap<String, Series>;
+
 #[derive(Default)]
 struct Entry {
     row: LanPeerRowDto,
     current: (u64, u64),
+    ips: BTreeSet<String>,
+    scopes: BTreeSet<String>,
 }
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
-    Device,
+    Mac(String),
+    Address(String, String),
     Interface(String),
     Peer(String),
 }
-type Key = (String, String, String, Group);
 #[derive(Default)]
 struct Report {
-    clocks: BTreeMap<String, BTreeMap<i64, Tick>>,
-    rows: BTreeMap<Key, Entry>,
+    clocks: Clocks,
+    rows: BTreeMap<Group, Entry>,
+    selected_scopes: BTreeSet<String>,
     partial: bool,
     found_pair: bool,
 }
 
-impl Report {
-    fn add(&mut self, q: &Filter, mut r: LanPeerRowDto) {
-        if !q.ip.is_empty() && (q.scope != r.scope || q.ip != r.ip || q.mac != r.mac) {
-            return;
+// All LAN interfaces in a TC scan share one time interval. Fold simultaneous
+// samples only after accounting for missing parts on each individual interface.
+fn combined_clock(clocks: &Clocks, scopes: &BTreeSet<String>) -> Series {
+    let mut series = Series::new();
+    for source in scopes.iter().filter_map(|scope| clocks.get(scope)) {
+        for (&ts, t) in source {
+            let tick = series.entry(ts).or_default();
+            tick.duration = tick.duration.max(t.duration);
+            tick.partial |= t.partial;
+            if t.missing != 0 || t.duration == 0 {
+                tick.missing = 1;
+            }
+            tick.up += t.up;
+            tick.down += t.down;
         }
+    }
+    series
+}
+
+fn summarize(
+    series: &Series,
+    step: i64,
+    trend: bool,
+    now: i64,
+    res: &mut LanPeersDto,
+) -> (i64, Tick, u64) {
+    let mut sum = 0;
+    let mut previous = 0;
+    for (&ts, t) in series {
+        let broken = t.missing != 0 || t.duration == 0;
+        let gap = previous > 0
+            && ts - previous
+                > if step > 0 {
+                    step
+                } else {
+                    t.duration as i64 + 500
+                };
+        res.partial |= broken
+            || gap
+            || t.partial
+            || (step > 0 && ts + step <= now && t.duration + 500 < step as u64);
+        if trend {
+            if gap {
+                res.points.push(LanPeerPointDto {
+                    ts: previous + 1,
+                    up_bps: None,
+                    down_bps: None,
+                });
+            }
+            let available = !broken && (!t.partial || t.up + t.down > 0);
+            res.points.push(LanPeerPointDto {
+                ts,
+                up_bps: available.then(|| rate(t.up, t.duration)),
+                down_bps: available.then(|| rate(t.down, t.duration)),
+            });
+        }
+        sum += t.duration;
+        previous = ts;
+    }
+    res.last_ms = res.last_ms.max(previous);
+    (
+        previous,
+        series.get(&previous).copied().unwrap_or_default(),
+        sum,
+    )
+}
+
+impl Report {
+    fn add(&mut self, q: &Filter, r: LanPeerRowDto) {
         if !q.peer.is_empty() {
             if r.peer == q.peer {
                 if let Some(t) = self
@@ -117,17 +228,30 @@ impl Report {
             }
             return;
         }
-        if q.ip.is_empty() {
-            r.peer.clear();
-            self.record(Group::Device, r);
+        if !q.selected() {
+            self.device(r);
         } else if r.peer.contains(&q.search) {
             self.record(Group::Peer(r.peer.clone()), r);
         }
     }
 
+    fn device(&mut self, mut r: LanPeerRowDto) {
+        r.peer.clear();
+        let group = if r.mac == "unknown" {
+            Group::Address(r.scope.clone(), r.ip.clone())
+        } else {
+            Group::Mac(r.mac.clone())
+        };
+        self.record(group, r);
+    }
+
     fn record(&mut self, group: Group, r: LanPeerRowDto) {
-        let key = (r.scope.clone(), r.ip.clone(), r.mac.clone(), group);
-        let e = self.rows.entry(key).or_default();
+        let device = matches!(group, Group::Mac(_) | Group::Address(..));
+        let e = self.rows.entry(group).or_default();
+        if device {
+            e.ips.insert(r.ip.clone());
+            e.scopes.insert(r.scope.clone());
+        }
         if r.last_ms > e.row.last_ms {
             e.current = (0, 0);
             e.row.last_ms = r.last_ms;
@@ -152,68 +276,49 @@ impl Report {
             offline,
             ..Default::default()
         };
-        let mut clocks = BTreeMap::new();
-        for (scope, series) in &self.clocks {
-            let mut sum = 0;
-            let mut previous = 0;
-            for (&ts, t) in series {
-                let broken = t.missing != 0 || t.duration == 0;
-                let gap = previous > 0
-                    && ts - previous
-                        > if step > 0 {
-                            step
-                        } else {
-                            t.duration as i64 + 500
-                        };
-                res.partial |= broken
-                    || gap
-                    || t.partial
-                    || (step > 0 && ts + step <= now && t.duration + 500 < step as u64);
-                if !q.peer.is_empty() && self.found_pair {
-                    if gap {
-                        res.points.push(LanPeerPointDto {
-                            ts: previous + 1,
-                            up_bps: None,
-                            down_bps: None,
-                        });
-                    }
-                    let available = !broken && (!t.partial || t.up + t.down > 0);
-                    res.points.push(LanPeerPointDto {
-                        ts,
-                        up_bps: available.then(|| rate(t.up, t.duration)),
-                        down_bps: available.then(|| rate(t.down, t.duration)),
-                    });
-                }
-                sum += t.duration;
-                previous = ts;
+        // Reuse the device's clock for every peer and forwarding path, including
+        // idle intervals. A trend must emit just one point per timestamp.
+        let mut summaries = BTreeMap::new();
+        let selected = if !self.selected_scopes.is_empty() {
+            let series = combined_clock(&self.clocks, &self.selected_scopes);
+            Some(summarize(&series, step, self.found_pair, now, &mut res))
+        } else {
+            for (scope, series) in &self.clocks {
+                summaries.insert(
+                    BTreeSet::from([scope.clone()]),
+                    summarize(series, step, false, now, &mut res),
+                );
             }
-            if let Some((&ts, t)) = series.last_key_value() {
-                res.last_ms = res.last_ms.max(ts);
-                clocks.insert(scope, (ts, t, sum));
-            }
-        }
-        for ((_, _, _, group), mut e) in self.rows {
+            None
+        };
+        for (group, mut e) in self.rows {
+            let (ts, t, total) = selected.unwrap_or_else(|| {
+                *summaries.entry(e.scopes.clone()).or_insert_with(|| {
+                    let series = combined_clock(&self.clocks, &e.scopes);
+                    summarize(&series, step, false, now, &mut res)
+                })
+            });
             let row = &mut e.row;
-            if let Some(&(ts, t, total)) = clocks.get(&row.scope) {
-                if step > 0 && total > 0 {
-                    row.up_bps = Some(rate(row.upload, total));
-                    row.down_bps = Some(rate(row.download, total));
-                } else if step == 0
-                    && !offline
-                    && t.duration > 0
-                    && t.missing == 0
-                    && now - ts <= (3 * t.duration as i64).max(20_000)
-                    && (ts == row.last_ms || !t.partial)
-                {
-                    let (up, down) = if row.last_ms == ts { e.current } else { (0, 0) };
-                    row.up_bps = Some(rate(up, t.duration));
-                    row.down_bps = Some(rate(down, t.duration));
-                } else {
-                    res.partial = true
-                }
+            row.ips = e.ips.into_iter().collect();
+            row.scopes = e.scopes.into_iter().collect();
+            if step > 0 && total > 0 {
+                row.up_bps = Some(rate(row.upload, total));
+                row.down_bps = Some(rate(row.download, total));
+            } else if step == 0
+                && !offline
+                && t.duration > 0
+                && t.missing == 0
+                && now - ts <= (3 * t.duration as i64).max(20_000)
+                && (ts == row.last_ms || !t.partial)
+            {
+                let (up, down) = if row.last_ms == ts { e.current } else { (0, 0) };
+                row.up_bps = Some(rate(up, t.duration));
+                row.down_bps = Some(rate(down, t.duration));
+            } else {
+                res.partial = true
             }
             match group {
-                Group::Device if !q.ip.is_empty() => res.device = Some(e.row),
+                Group::Mac(_) | Group::Address(..) if q.selected() => res.device = Some(e.row),
                 Group::Interface(name) => {
                     e.row.via = name;
                     res.interfaces.push(e.row);
@@ -272,13 +377,14 @@ fn query(
                 t.duration += w.duration_ms;
             }
             for r in &w.rows {
-                if !q.ip.is_empty() && (q.ip != r.ip || q.mac != r.mac) {
+                let mac = device_mac(&r.mac).unwrap_or("unknown");
+                if !q.matches(&r.ip, mac) {
                     continue;
                 }
                 let mut row = LanPeerRowDto {
                     scope: w.scope.clone(),
                     ip: r.ip.clone(),
-                    mac: r.mac.clone(),
+                    mac: mac.to_ascii_lowercase(),
                     hostname: r.hostname.clone(),
                     peer: r.peer.clone(),
                     upload: r.upload,
@@ -286,11 +392,10 @@ fn query(
                     last_ms: w.collected_at_ms,
                     ..Default::default()
                 };
-                if !q.ip.is_empty() {
+                if q.selected() {
+                    report.selected_scopes.insert(w.scope.clone());
                     if q.peer.is_empty() {
-                        let mut device = row.clone();
-                        device.peer.clear();
-                        report.record(Group::Device, device);
+                        report.device(row.clone());
                     }
                     let mut remaining = (r.upload, r.download);
                     let mut selected = (0, 0);
@@ -371,50 +476,75 @@ fn read_history(
         );
     }
 
+    // Include idle buckets after a device changes LAN, even if only its previous
+    // network saw the selected peer. Match the device list's coverage interval.
+    const MAC_FILTER: &str = " AND k.mac COLLATE NOCASE IN (?, '01-' || ?)";
+    if !q.peer.is_empty() && q.ip.is_empty() && report.clocks.len() > 1 {
+        let mut scopes = tx.prepare_cached(&format!(
+            "SELECT DISTINCT k.scope FROM lan_peer_keys k WHERE k.node=?{MAC_FILTER}
+             AND EXISTS (SELECT 1 FROM lan_peer_buckets b WHERE b.pair=k.id
+                         AND b.step=? AND b.ts>=? AND b.ts<?)"
+        ))?;
+        let mut rows = scopes.query(params![node, q.mac, q.mac, step, start, now])?;
+        while let Some(r) = rows.next()? {
+            report.selected_scopes.insert(r.get(0)?);
+        }
+    }
+
     // The single MAX aggregate selects the hostname from the newest contributing bucket.
-    // Keep the client filter indexable when drilling into one terminal.
-    let conditions = if q.ip.is_empty() {
-        ""
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&node, &step, &start, &now];
+    let mut sql = if q.peer.is_empty() {
+        String::from("SELECT k.scope,k.ip,k.mac,k.peer,b.hostname,MAX(b.last_ms),SUM(up),SUM(down),SUM(merged)")
     } else {
-        " AND scope=?5 AND ip=?6 AND mac=?7"
+        String::from("SELECT k.scope,k.ip,k.mac,k.peer,b.hostname,b.ts,up,down,merged")
     };
-    let sql = if q.peer.is_empty() {
-        format!("SELECT k.scope,k.ip,k.mac,k.peer,b.hostname,MAX(b.last_ms),SUM(up),SUM(down),SUM(merged)
-            FROM lan_peer_keys k JOIN lan_peer_buckets b ON b.pair=k.id
-            WHERE k.node=?1 AND step=?2 AND ts>=?3 AND ts<?4{conditions} GROUP BY k.id")
+    sql.push_str(
+        " FROM lan_peer_keys k JOIN lan_peer_buckets b ON b.pair=k.id
+        WHERE k.node=? AND step=? AND ts>=? AND ts<?",
+    );
+    if !q.ip.is_empty() {
+        sql.push_str(" AND k.scope=? AND k.ip=?");
+        args.push(&q.scope);
+        args.push(&q.ip);
+    }
+    if q.selected() && q.mac != "unknown" {
+        sql.push_str(MAC_FILTER);
+        args.push(&q.mac);
+        args.push(&q.mac);
+    }
+    if q.peer.is_empty() {
+        sql.push_str(" GROUP BY k.id");
     } else {
-        "SELECT k.scope,k.ip,k.mac,k.peer,b.hostname,b.ts,up,down,merged
-         FROM lan_peer_keys k JOIN lan_peer_buckets b ON b.pair=k.id
-         WHERE k.node=?1 AND step=?2 AND ts>=?3 AND ts<?4
-         AND scope=?5 AND ip=?6 AND mac=?7 AND peer=?8"
-            .into()
-    };
+        sql.push_str(" AND k.peer=?");
+        args.push(&q.peer);
+    }
     let mut stmt = tx.prepare_cached(&sql)?;
-    let mut rows = if q.ip.is_empty() {
-        stmt.query(params![node, step, start, now])?
-    } else if q.peer.is_empty() {
-        stmt.query(params![node, step, start, now, q.scope, q.ip, q.mac])?
-    } else {
-        stmt.query(params![
-            node, step, start, now, q.scope, q.ip, q.mac, q.peer
-        ])?
-    };
+    let mut rows = stmt.query(args.as_slice())?;
     while let Some(r) = rows.next()? {
-        report.add(
-            q,
-            LanPeerRowDto {
-                scope: r.get(0)?,
-                ip: r.get(1)?,
-                mac: r.get(2)?,
-                peer: r.get(3)?,
-                hostname: r.get(4)?,
-                last_ms: r.get(5)?,
-                upload: r.get(6)?,
-                download: r.get(7)?,
-                merged: r.get(8)?,
-                ..Default::default()
-            },
-        );
+        let row = LanPeerRowDto {
+            scope: r.get(0)?,
+            ip: r.get(1)?,
+            mac: device_mac(r.get_ref(2)?.as_str()?)
+                .unwrap_or("unknown")
+                .to_ascii_lowercase(),
+            peer: r.get(3)?,
+            hostname: r.get(4)?,
+            last_ms: r.get(5)?,
+            upload: r.get(6)?,
+            download: r.get(7)?,
+            merged: r.get(8)?,
+            ..Default::default()
+        };
+        if !q.matches(&row.ip, &row.mac) {
+            continue;
+        }
+        if q.selected() {
+            report.selected_scopes.insert(row.scope.clone());
+            if q.peer.is_empty() {
+                report.device(row.clone());
+            }
+        }
+        report.add(q, row);
     }
     Ok(())
 }
@@ -451,6 +581,154 @@ mod tests {
             paths: vec![],
         }
     }
+    #[test]
+    fn mac_combines_addresses_scopes_and_peers_before_pagination() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HubDb::open(&dir.path().join("mac.db"), "NORMAL").unwrap();
+        let now = BOUNDARY + 10_000;
+        let peer = "192.0.2.1";
+        let a = pair(peer, 100, 200);
+        let mut b = pair(peer, 200, 100);
+        b.ip = "2001:db8::2".into();
+        b.mac = a.mac.to_ascii_uppercase();
+        let mut c = pair("192.0.2.2", 100, 100);
+        c.mac = format!("01-{}", a.mac);
+        let mut guest = scan(now, 0, 1, vec![b.clone(), c]);
+        Arc::make_mut(&mut guest.1).scope = "guest".into();
+        let mut clients = vec![a.clone()];
+        for i in 1..=50 {
+            let mut other = pair(peer, 300, 300);
+            other.mac = format!("02:00:00:00:00:{i:02x}");
+            other.ip = format!("10.0.1.{i}");
+            clients.push(other);
+        }
+        let mut another_node = scan(now, 0, 1, vec![a.clone()]);
+        another_node.0 = "another".into();
+        let windows = [
+            scan(now - 5000, 0, 1, vec![a.clone()]),
+            scan(now, 0, 1, clients),
+            guest,
+            another_node,
+        ];
+        db.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            write(&tx, &windows)?;
+            tx.commit()
+        })
+        .unwrap();
+        db.peers.lock().unwrap().publish(&windows, now);
+        let read = |q: &Filter| query(&db, "router", q, now, false).unwrap();
+        for days in [0, 1, 7, 30] {
+            let mut q = Filter {
+                days,
+                ..Default::default()
+            };
+            let res = read(&q);
+            assert_eq!((res.total, res.rows.len()), (51, 50));
+            let first = &res.rows[0];
+            assert_eq!(first.mac, a.mac);
+            assert_eq!(first.scopes, ["guest", "lan"]);
+            assert_eq!(first.ips, [a.ip.clone(), b.ip.clone()]);
+            assert_eq!((first.upload, first.download), (500, 600));
+            let rates = if days == 0 {
+                (Some(80.), Some(80.))
+            } else {
+                (Some(50.), Some(60.))
+            };
+            assert_eq!((first.up_bps, first.down_bps), rates);
+            q.offset = 50;
+            q.asc = true;
+            let page = read(&q);
+            assert_eq!(page.rows.len(), 1);
+            assert_eq!(page.rows[0].mac, a.mac);
+            q.mac = a.mac.clone();
+            q.offset = 0;
+            q.search = peer.into();
+            let detail = read(&q);
+            let device = detail.device.unwrap();
+            assert_eq!((device.upload, device.download), (500, 600));
+            assert_eq!((device.up_bps, device.down_bps), rates);
+            assert_eq!(detail.total, 1);
+            let row = &detail.rows[0];
+            assert_eq!((row.upload, row.download), (400, 500));
+            q.peer = peer.into();
+            let points = read(&q).points;
+            assert_eq!(points.len(), if days == 0 { 2 } else { 1 });
+            let last = points.last().unwrap();
+            assert_eq!(
+                (last.up_bps, last.down_bps),
+                if days == 0 {
+                    (Some(60.), Some(60.))
+                } else {
+                    (Some(40.), Some(50.))
+                }
+            );
+        }
+        // A peer only seen on the guest network was idle in the first LAN scan.
+        let q = Filter {
+            mac: a.mac.clone(),
+            peer: "192.0.2.2".into(),
+            days: 1,
+            ..Default::default()
+        };
+        assert_eq!(read(&q).points[0].up_bps, Some(10.));
+        let mut broken = scan(now + 5000, 0, 2, vec![b]);
+        Arc::make_mut(&mut broken.1).scope = "guest".into();
+        db.peers.lock().unwrap().publish(
+            &[broken, scan(now + 5000, 0, 1, vec![a.clone()])],
+            now + 5000,
+        );
+        let q = Filter {
+            mac: a.mac,
+            peer: peer.into(),
+            ..Default::default()
+        };
+        let report = query(&db, "router", &q, now + 5000, false).unwrap();
+        assert!(report.partial && report.points.last().unwrap().up_bps.is_none());
+    }
+
+    #[test]
+    fn reused_ip_and_unknown_devices_stay_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HubDb::open(&dir.path().join("unknown.db"), "NORMAL").unwrap();
+        let a = pair("192.0.2.1", 100, 0);
+        let mut b = a.clone();
+        b.mac = "02:11:22:33:44:55".into();
+        let mut unknown = a.clone();
+        unknown.mac = "unknown".into();
+        let mut missing = unknown.clone();
+        missing.mac.clear();
+        missing.ip = "10.0.0.3".into();
+        let now = BOUNDARY;
+        let mut guest = scan(now, 0, 1, vec![unknown.clone()]);
+        Arc::make_mut(&mut guest.1).scope = "guest".into();
+        let windows = [scan(now, 0, 1, vec![a, b, unknown, missing]), guest];
+        db.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            write(&tx, &windows)?;
+            tx.commit()
+        })
+        .unwrap();
+        db.peers.lock().unwrap().publish(&windows, now);
+        for days in [0, 1, 7, 30] {
+            let mut q = Filter {
+                days,
+                ..Default::default()
+            };
+            let report = query(&db, "router", &q, now, false).unwrap();
+            assert_eq!(report.total, 5);
+            assert_eq!(report.rows.iter().filter(|r| r.mac == "unknown").count(), 3);
+            q.mac = "unknown".into();
+            assert!(!q.valid());
+            q.ip = "10.0.0.3".into();
+            q.scope = "lan".into();
+            assert!(q.valid());
+            let detail = query(&db, "router", &q, now, false).unwrap();
+            assert_eq!(detail.device.unwrap().upload, 100);
+            assert_eq!(detail.rows[0].upload, 100);
+        }
+    }
+
     #[test]
     fn interface_filter_preserves_totals_unknown_and_direction() {
         let dir = tempfile::tempdir().unwrap();

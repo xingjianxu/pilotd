@@ -9,7 +9,10 @@ import type uPlot from "uplot";
 
 type Props = { nodeId: string; days: number; hidden: boolean; theme: "light" | "dark"; tcReason?: string };
 
-const keyOf = (r: Row) => JSON.stringify([r.scope, r.ip, r.mac, r.peer]);
+const identity = (r: Row): Record<string, string> => r.mac === "unknown"
+  ? { mac: r.mac, scope: r.scope, ip: r.ip }
+  : { mac: r.mac };
+const keyOf = (r: Row) => JSON.stringify([identity(r), r.peer]);
 
 function usePeers(url: string | null, { days, hidden }: Props) {
   const [result, setResult] = useState<{ url: string; data?: LanPeersDto; error?: string }>();
@@ -61,7 +64,7 @@ export function LanPeers(props: Props) {
   const [offset, setOffset] = useState(0);
   useEffect(() => { setOffset(0); }, [days]);
   const endpoint = "/api/v1/nodes/" + encodeURIComponent(nodeId) + "/lan_clients/peers" + (days ? "/history?" : "?");
-  const selection = { ...(!days && via !== null ? { via } : {}), days: String(days), scope: client?.scope ?? "", ip: client?.ip ?? "", mac: client?.mac ?? "" };
+  const selection = { ...(!days && via !== null ? { via } : {}), days: String(days), ...(client && identity(client)) };
   const result = usePeers(endpoint + new URLSearchParams({ ...selection, search: search.trim().toLowerCase(),
     sort, asc: String(asc), offset: String(offset) }), props);
   const trend = usePeers(peer ? endpoint + new URLSearchParams({ ...selection, peer }) : null, props);
@@ -112,6 +115,7 @@ export function LanPeers(props: Props) {
       <div className="muted">点击接口筛选对端。↑ 发送按转发出口估算，↓ 接收按实际来向统计。本机地址与无法匹配的流量单列。</div>
     </>}
     <div className="traffic-tools">
+      {!client && <span className="muted">按 MAC 合并设备流量，MAC 未知时按网络和 IP 区分</span>}
       {client && <Input aria-label="搜索对端 IP" placeholder="搜索对端 IP" value={search}
         onChange={event => { setSearch(event.target.value); setOffset(0); setPeer(""); }} />}
       <span className="muted">{client ? "选择对端查看收发曲线" : "选择设备查看通信明细"} · {days ? "有效观测时段均速" : "约每秒刷新"}</span>
@@ -141,7 +145,7 @@ export function LanPeers(props: Props) {
               detail={<><span>发送 / 接收</span><b>{formatBytes(r.upload)} / {formatBytes(r.download)}</b>
                 <span>最近通信</span><b>{new Date(r.last_ms).toLocaleString()}</b></>}
               onClick={() => client ? setPeer(peer === r.peer ? "" : r.peer) : select(r)} />}
-          {!client && <span className="muted">{r.scope} · {r.mac === "unknown" ? "MAC 未知" : r.mac}</span>}
+          {!client && <span className="muted">{r.scopes.join("、")} · {r.mac === "unknown" ? "MAC 未知" : r.mac}</span>}
         </div>
         {fields.map(([key, name]) => <span role="cell" key={key} data-label={name}
           className={key === "up_bps" ? "traffic-up" : key === "down_bps" ? "traffic-down" : ""}>

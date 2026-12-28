@@ -1231,7 +1231,7 @@ export function NodeDetailPage({
                   )}
                   <div className="module-badges tabular">
                     <Tag>{`保留期 ${lanClientsHistory?.retention_days ?? 30} 天`}</Tag>
-                    <Tag>{`设备记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
+                    <Tag>{`身份记录 ${lanClientsHistory?.total_clients ?? 0}`}</Tag>
                     <Tag>{`策略记录 ${lanClientsHistory?.policies.length ?? 0}`}</Tag>
                     <Tag>{`每小时统计记录 ${lanClientsHistory?.hourly.length ?? 0}`}</Tag>
                     <span className="muted">
@@ -1240,7 +1240,7 @@ export function NodeDetailPage({
                   </div>
                   <div>
                     <h3 className="section-title" style={{ marginBottom: 6 }}>
-                      设备历史流量排行
+                      按地址与策略统计的历史流量
                     </h3>
                     <DetailTable<LanClientHourlyRankDto>
                       rowKey={(r) =>
@@ -1273,7 +1273,7 @@ export function NodeDetailPage({
                     <Tag>
                       {`计量覆盖 ${formatCoverageLabel(lanClients?.coverage ?? "unspecified")}`}
                     </Tag>
-                    <Tag>{`设备记录 ${lanClients?.clients.length ?? 0}`}</Tag>
+                    <Tag>{`身份记录 ${lanClients?.clients.length ?? 0}`}</Tag>
                     {lanClients?.source_note && <span className="muted">{lanClients.source_note}</span>}
                   </div>
                   <DetailTable<LanClientRankDto>

@@ -41,7 +41,7 @@ async function run() {
     await search.fill("private-usb");
     await exact("ASSET-PRIVATE-USB").waitFor();
     await search.fill("02:13:37:99:22:81");
-    await exact("asset0").waitFor();
+    await exact("enx021337992281").waitFor();
     await search.fill("");
     await button("PCI 23").click();
     await exact("0000:01:00.0").waitFor();

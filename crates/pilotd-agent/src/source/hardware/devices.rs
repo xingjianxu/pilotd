@@ -239,6 +239,15 @@ impl Scan<'_> {
                     }
                 }
             }
+            // systemd net_id can put a permanent MAC directly into the
+            // interface name (e.g. enx001122334455), even after an address change.
+            if !self.identifiers && mac_named_interface(&row.name) {
+                row.name = self
+                    .attr("nics", &path, "ifindex")
+                    .parse::<u32>()
+                    .map(|index| format!("ifindex {index}"))
+                    .unwrap_or_else(|_| format!("NIC {}", rows.len() + 1));
+            }
             if row.driver.is_empty() {
                 self.warn("nics", "partial");
             }
@@ -246,6 +255,11 @@ impl Scan<'_> {
         }
         rows
     }
+}
+
+fn mac_named_interface(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 15 && bytes[2] == b'x' && bytes[3..].iter().all(u8::is_ascii_hexdigit)
 }
 
 // Linux UAPI <linux/ethtool.h> struct ethtool_drvinfo. Keep all reserved

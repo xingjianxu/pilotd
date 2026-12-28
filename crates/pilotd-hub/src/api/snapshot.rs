@@ -263,10 +263,12 @@ pub(super) async fn query_ports(
     Path(node_id): Path<String>,
 ) -> Response {
     use super::dto::{PortEndpointDto, PortOwnerDto, PortsResponseDto};
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
     shared_snapshot(
         &state,
         &headers,
         &node_id,
+        &READERS,
         NodeRegistry::ports_peer,
         NodeRegistry::supports_ports_on,
         |snapshot, conn_id| {
@@ -309,10 +311,12 @@ pub(super) async fn query_hardware_assets(
     headers: HeaderMap,
     Path(node_id): Path<String>,
 ) -> Response {
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
     shared_snapshot(
         &state,
         &headers,
         &node_id,
+        &READERS,
         NodeRegistry::hardware_assets_peer,
         NodeRegistry::supports_hardware_assets_on,
         |snapshot, _| Json(super::dto::HardwareAssetsResponseDto::from(snapshot)),
@@ -326,18 +330,17 @@ async fn shared_snapshot<S: Snapshot, D: serde::Serialize>(
     state: &WebState,
     headers: &HeaderMap,
     node_id: &str,
+    readers: &tokio::sync::Semaphore,
     peer_for: ConnectedPeer<S>,
     current: fn(&NodeRegistry, &str, &str) -> bool,
     render: impl FnOnce(S, &str) -> Json<D>,
 ) -> Response {
-    // Also bound HTTP waiters sharing a single Agent response.
-    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
     let mut response = async {
         let (sid, _) = match require_session(state, headers) {
             Ok(auth) => auth,
             Err(response) => return response,
         };
-        let Ok(_reader) = READERS.try_acquire() else {
+        let Ok(_reader) = readers.try_acquire() else {
             return request_error(QueryError::Busy);
         };
         let (conn_id, peer) = match peer_for(&state.nodes, node_id) {

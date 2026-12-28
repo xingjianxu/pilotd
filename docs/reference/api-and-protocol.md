@@ -161,7 +161,7 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 
 ### 硬件资产
 
-双方协商 `supports_hardware_assets` 后按当前连接和请求 ID 查询。Hub 合并同节点并发读取，最多同时处理 16 个在途资产查询，超时 8 秒。Agent 最快每秒扫描一次，单次最多返回 256 个内存槽、1024 个 PCI 功能、512 个 USB 设备和 256 个网卡接口，协议响应上限 512 KiB。未协商返回 `unsupported`，本机关闭返回 `denied`，过频返回 `busy`，离线返回 `offline`。
+双方协商 `supports_hardware_assets` 后按当前连接和请求 ID 查询。Hub 合并同节点并发读取，最多同时处理 16 个在途资产查询和 64 个等待中的 HTTP 资产请求，超时 8 秒。Agent 最快每秒扫描一次，单次最多返回 256 个内存槽、1024 个 PCI 功能、512 个 USB 设备和 256 个网卡接口，协议响应上限 512 KiB。未协商返回 `unsupported`，本机关闭返回 `denied`，过频返回 `busy`，离线返回 `offline`。
 
 响应的 `collected_at_secs` 为采集时间。整机摘要在 `system`，其余清单为 `memory`、`pci`、`usb`、`nics`。缺失文本为空字符串，未知数值或安装状态为 null。`identifiers_allowed` 为 false 时，序列号、UUID 和 MAC 均为空。`warnings` 按来源报告权限不足、不可用、读取不完整和截断，达到上限时 `truncated` 为 true。仅支持只读在线快照。
 

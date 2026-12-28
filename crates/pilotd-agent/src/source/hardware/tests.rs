@@ -49,11 +49,12 @@ fn local_policy_topology_identifiers_and_hotplug() {
             "private-pci",
         );
     }
-    file("class/net/eth0/address", "02:01:02:03:04:05");
+    file("class/net/enx020102030405/address", "02:01:02:03:04:05");
+    file("class/net/enx020102030405/ifindex", "17");
     file("class/net/lo/address", "00:00:00:00:00:00");
     symlink(
         base.join("bus/pci/devices/0000:01:00.0"),
-        base.join("class/net/eth0/device"),
+        base.join("class/net/enx020102030405/device"),
     )
     .unwrap();
     symlink("igb", base.join("bus/pci/devices/0000:01:00.0/driver")).unwrap();
@@ -70,12 +71,14 @@ fn local_policy_topology_identifiers_and_hotplug() {
     assert_eq!(data.nics[0].driver, "igb");
     assert_eq!(data.nics[0].model, "1d0f:0001");
     assert!(data.nics[0].mac.is_empty());
+    assert_eq!(data.nics[0].name, "ifindex 17");
     assert!(!data.encode_to_vec().windows(7).any(|w| w == b"private"));
     policy.allow_hardware_identifiers = true;
     let full = scanner().read(&policy, 3, 3);
     assert_eq!(full.system.unwrap().uuid, "private-uuid");
     assert_eq!(full.usb[0].serial, "private-usb");
     assert_eq!(full.pci[0].serial, "private-pci");
+    assert_eq!(full.nics[0].name, "enx020102030405");
     assert_eq!(full.nics[0].mac, [2, 1, 2, 3, 4, 5]);
     fs::remove_dir_all(base.join("bus/usb/devices/1-2")).unwrap();
     assert!(scanner().read(&policy, 4, 4).usb.is_empty());

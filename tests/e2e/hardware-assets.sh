@@ -81,12 +81,13 @@ stop_agent
 wait_for '.error=="offline"'
 # Synthetic records keep the opt-in test independent of host serials and privileges.
 sys="$root/sys"
-mkdir -p "$sys"/{class/dmi/id,firmware/dmi/tables,firmware/efi,class/net/asset0,bus/usb/devices/1-3,bus/usb/devices/1-3:1.0}
+mkdir -p "$sys"/{class/dmi/id,firmware/dmi/tables,firmware/efi,class/net/enx021337992281,bus/usb/devices/1-3,bus/usb/devices/1-3:1.0}
 echo TestBoard >"$sys/class/dmi/id/board_name"
 echo ASSET-PRIVATE-BOARD >"$sys/class/dmi/id/board_serial"
 echo 43210000-0000-4000-8000-000000000087 >"$sys/class/dmi/id/product_uuid"
 echo TEST-BIOS >"$sys/class/dmi/id/bios_version"
-echo 02:13:37:99:22:81 >"$sys/class/net/asset0/address"
+echo 27 >"$sys/class/net/enx021337992281/ifindex"
+echo 02:13:37:99:22:81 >"$sys/class/net/enx021337992281/address"
 echo aaaa >"$sys/bus/usb/devices/1-3/idVendor"
 echo bbbb >"$sys/bus/usb/devices/1-3/idProduct"
 echo ASSET-PRIVATE-USB >"$sys/bus/usb/devices/1-3/serial"
@@ -114,19 +115,20 @@ for i in range(23):
     (dev/"device").write_text("0x5678")
     (dev/"driver").symlink_to("testnic")
     if not i:
-        (root/"class/net/asset0/device").symlink_to(dev)
+        (root/"class/net/enx021337992281/device").symlink_to(dev)
 PY
 printf '\n[collector]\nsys_root = "%s"\n' "$sys" >>"$root/etc/agent.toml"
 start_agent
 wait_for '.system.board_model=="TestBoard" and .system.uuid=="" and .system.board_serial==""
-  and .usb[0].serial=="" and .memory[0].serial=="" and .nics[0].mac==""'
+  and .usb[0].serial=="" and .memory[0].serial=="" and .nics[0].name=="ifindex 27" and .nics[0].mac==""'
 stop_agent
 wait_for '.error=="offline"'
 sed -i '/^\[policy\]/a allow_hardware_identifiers = true' "$root/etc/agent.toml"
 start_agent
 wait_for '.identifiers_allowed and .system.board_serial=="ASSET-PRIVATE-BOARD" and
   .usb[0].drivers=="usbhid" and .memory[0].size_bytes==8589934592 and .memory[1].present==false and
-  .memory[0].serial=="ASSET-PRIVATE-RAM" and .nics[0].mac=="02:13:37:99:22:81"'
+  .memory[0].serial=="ASSET-PRIVATE-RAM" and .nics[0].name=="enx021337992281" and
+  .nics[0].mac=="02:13:37:99:22:81"'
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" ]]; then
   sleep 1.1
   node tests/e2e/hardware-assets-browser.cjs "http://127.0.0.1:$port" "$root"
@@ -140,7 +142,8 @@ stop_agent
 wait_for '.error=="offline"'
 sed -i 's/allow_hardware_identifiers = true/allow_hardware_identifiers = false/' "$root/etc/agent.toml"
 start_agent
-wait_for '(.identifiers_allowed|not) and .system.board_serial=="" and .memory[0].serial==""'
+wait_for '(.identifiers_allowed|not) and .system.board_serial=="" and
+  .memory[0].serial=="" and .nics[0].name=="ifindex 27" and .nics[0].mac==""'
 stop_agent
 wait_for '.error=="offline"'
 sed -i '/^\[policy\]/a allow_hardware_query = false' "$root/etc/agent.toml"

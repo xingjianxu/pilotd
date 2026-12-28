@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { ApiError, fetchPorts } from "../api/client";
 import type { ProcessTarget } from "../api/process";
 import { CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
@@ -21,10 +22,67 @@ type Props = {
 };
 
 type Row = PortEndpointDto & { change?: "new" | "gone"; changedAt?: number };
+type BindingItem = { port: number; binding: Row; children?: never };
+type PortGroup = { port: number; binding?: never; children: BindingItem[] };
+type ListItem = BindingItem | PortGroup;
 type Frame = { snapshot: PortsResponseDto; rows: Row[] };
 
 function key(row: PortEndpointDto) {
   return [row.protocol, row.address, row.port, row.ifindex].join("/");
+}
+
+function itemKey(item: ListItem) {
+  return item.binding ? key(item.binding) : String(item.port);
+}
+
+function portItems(rows: Row[], grouped: boolean): ListItem[] {
+  const items = rows.map((binding) => ({ port: binding.port, binding }));
+  if (!grouped) return items;
+  const byPort = new Map<number, BindingItem[]>();
+  for (const item of items) {
+    const entries = byPort.get(item.port);
+    if (entries) entries.push(item);
+    else byPort.set(item.port, [item]);
+  }
+  return Array.from(byPort, ([port, children]) => children.length === 1
+    ? children[0] : { port, children });
+}
+
+function protocolLabel(row: Row) {
+  return row.protocol === "tcp" ? "TCP 监听" : "UDP 绑定";
+}
+
+function groupRanges(group: PortGroup) {
+  const ranges = new Set(group.children.map(({ binding }) => scope(binding)));
+  return ranges.size === 1 ? Array.from(ranges)[0] : "混合";
+}
+
+function groupProtocols(group: PortGroup) {
+  const protocols = new Set(group.children.map(({ binding }) => binding.protocol.toUpperCase()));
+  return Array.from(protocols).sort().join("、");
+}
+
+function groupOwners(group: PortGroup, restricted: boolean) {
+  const processes = new Map<string, string>();
+  const services = new Set<string>();
+  let unknown = 0;
+  let current = 0;
+  for (const { binding } of group.children) {
+    if (binding.change === "gone") continue;
+    current++;
+    if (!binding.owners.length) unknown++;
+    for (const owner of binding.owners) {
+      processes.set(`${owner.pid}/${owner.start_ticks}`, `${owner.name} · ${owner.pid}`);
+      if (owner.unit) services.add(owner.unit);
+    }
+  }
+  if (!current) return "—";
+  if (!processes.size) return restricted ? "未授权" : "未识别";
+  return [
+    processes.size > 2 ? `${processes.size} 个进程` : Array.from(processes.values()).join("、"),
+    services.size > 2 ? `${services.size} 个服务` : Array.from(services).join("、"),
+    unknown ? `${unknown} 个绑定归属未识别` : "",
+  ].filter(Boolean).join(" / ");
 }
 
 function scope(row: PortEndpointDto) {
@@ -90,6 +148,10 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
   const [status, setStatus] = useState("");
   const [order, setOrder] = useState("port");
   const [page, setPage] = useState(1);
+  const [grouped, setGrouped] = useState(true);
+  const [expandedPorts, setExpandedPorts] = useState<Set<number>>(() => new Set());
+  const [collapsedSearchPorts, setCollapsedSearchPorts] = useState<Set<number>>(() => new Set());
+  const searching = search.trim() !== "";
   const nextAllowed = useRef(0);
   const available = online && connected && !pageHidden;
 
@@ -97,6 +159,8 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
     if (!available) {
       setFrame(null);
       setError("");
+      setExpandedPorts(new Set());
+      setCollapsedSearchPorts(new Set());
     }
     if (paused || !available) {
       setLoading(false);
@@ -153,7 +217,25 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
     });
   }, [frame, order, protocol, search, status]);
 
+  const items = useMemo(() => portItems(visible, grouped), [visible, grouped]);
+  const expandedRowKeys = items.flatMap((item) => item.children && isExpanded(item.port) ? [itemKey(item)] : []);
+
+  function isExpanded(port: number) {
+    return searching ? !collapsedSearchPorts.has(port) : expandedPorts.has(port);
+  }
+
+  function togglePort(port: number) {
+    const setPorts = searching ? setCollapsedSearchPorts : setExpandedPorts;
+    setPorts((previous) => {
+      const next = new Set(previous);
+      if (next.has(port)) next.delete(port);
+      else next.add(port);
+      return next;
+    });
+  }
+
   const endpoints = snapshot?.endpoints ?? [];
+  const portCount = new Set(endpoints.map((row) => row.port)).size;
   const tcp = endpoints.filter((row) => row.protocol === "tcp").length;
   const changes = frame?.rows.filter((row) => row.change).length ?? 0;
   const badge = (row: Row) => row.change === "gone" ? <Tag tone="warning">已消失</Tag>
@@ -173,13 +255,48 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
       </div>
     ));
   };
-  const columns: DataTableColumn<Row>[] = [
-    { title: "端口", dataIndex: "port", width: 138, render: (_, row) =>
-      <div className="module-badges"><strong className="tabular">{row.port}</strong>{badge(row)}</div> },
-    { title: "协议", dataIndex: "protocol", width: 110, render: (_, row) => row.protocol === "tcp" ? "TCP 监听" : "UDP 绑定" },
-    { title: "本机地址", dataIndex: "address", width: 220, render: (_, row) => address(row) },
-    { title: "绑定范围", key: "scope", width: 110, render: (_, row) => scope(row) },
-    { title: "进程 · PID / 用户 / 系统服务", key: "owners", width: 350, render: (_, row) => owners(row) },
+  const groupButton = (group: PortGroup) => {
+    const expanded = isExpanded(group.port);
+    const Chevron = expanded ? ChevronDown : ChevronRight;
+    return <button type="button" className="port-group-toggle tabular" aria-expanded={expanded}
+      aria-label={`${expanded ? "收起" : "展开"}端口 ${group.port}`} onClick={() => togglePort(group.port)}>
+      <Chevron size={16} aria-hidden="true" /><strong>{group.port}</strong>
+    </button>;
+  };
+  const groupBadges = (group: PortGroup) => {
+    const added = group.children.filter(({ binding }) => binding.change === "new").length;
+    const gone = group.children.filter(({ binding }) => binding.change === "gone").length;
+    return <>
+      {added > 0 && <Tag tone="success">新增 {added}</Tag>}
+      {gone > 0 && <Tag tone="warning">消失 {gone}</Tag>}
+    </>;
+  };
+  const groupAddresses = (group: PortGroup) => {
+    const addresses = new Set(group.children.map(({ binding }) => binding.address));
+    if (addresses.size > 2) return `${group.children.length} 个绑定`;
+    return <>
+      <code className="port-address">{Array.from(addresses).join("、")}</code>
+      {addresses.size < group.children.length && <span className="muted"> · {group.children.length} 个绑定</span>}
+    </>;
+  };
+  const bindingDetails = (row: Row) => <>
+    <div>{address(row)} · {scope(row)}</div>
+    {owners(row)}
+  </>;
+  const columns: DataTableColumn<ListItem>[] = [
+    { title: "端口", dataIndex: "port", width: 156, render: (_, item) =>
+      <div className="module-badges">{item.binding
+        ? <><strong className="tabular">{item.port}</strong>{badge(item.binding)}</>
+        : <>{groupButton(item)}{groupBadges(item)}</>}</div> },
+    { title: "协议", key: "protocol", width: 110, render: (_, item) =>
+      item.binding ? protocolLabel(item.binding) : groupProtocols(item) },
+    { title: "本机地址", key: "address", width: 220, render: (_, item) =>
+      item.binding ? address(item.binding) : groupAddresses(item) },
+    { title: "绑定范围", key: "scope", width: 110, render: (_, item) =>
+      item.binding ? scope(item.binding) : groupRanges(item) },
+    { title: "进程 · PID / 用户 / 系统服务", key: "owners", width: 350, render: (_, item) =>
+      item.binding ? owners(item.binding)
+        : <span className="port-owner">{groupOwners(item, snapshot?.owners_restricted ?? false)}</span> },
   ];
   const emptyText = search || status || protocol ? "没有符合筛选条件的端口"
     : snapshot && complete(snapshot) ? "当前没有监听或绑定的端口" : "本次采集范围内没有端口记录";
@@ -190,7 +307,7 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
     <div className="topbar">
       <div className="module-badges tabular">
         {snapshot && <>
-          <Tag>当前 {endpoints.length}</Tag><Tag>TCP {tcp}</Tag><Tag>UDP {endpoints.length - tcp}</Tag>
+          <Tag>端口 {portCount}</Tag><Tag>绑定 {endpoints.length}</Tag><Tag>TCP {tcp}</Tag><Tag>UDP {endpoints.length - tcp}</Tag>
           <Tag>非回环 {endpoints.filter((row) => scope(row) !== "回环").length}</Tag>
           {changes > 0 && <Tag>最近变化 {changes}</Tag>}
         </>}
@@ -203,7 +320,11 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
     </div>
     <div className="topbar-group">
       <Input className="ops-search" aria-label="搜索监听端口" placeholder="端口、地址、进程、用户或服务"
-        autoComplete="off" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        autoComplete="off" value={search} onChange={(e) => { setSearch(e.target.value); setCollapsedSearchPorts(new Set()); setPage(1); }} />
+      <select className="detail-select" aria-label="端口视图" value={grouped ? "grouped" : "flat"}
+        onChange={(e) => { setGrouped(e.target.value === "grouped"); setPage(1); }}>
+        <option value="grouped">按端口聚合</option><option value="flat">平铺明细</option>
+      </select>
       <select className="detail-select" aria-label="端口协议" value={protocol}
         onChange={(e) => { setProtocol(e.target.value); setPage(1); }}>
         <option value="">全部协议</option><option value="tcp">TCP</option><option value="udp">UDP</option>
@@ -227,14 +348,28 @@ export function ListeningPorts({ nodeId, online, connected, pageHidden, onProces
     {snapshot?.owners_restricted && <Alert tone="info" title="Agent 本机未授权查询进程归属。" />}
     {snapshot?.owners_partial && <span className="muted">进程归属仅覆盖权限和扫描额度内可读取的部分。</span>}
     {!snapshot && !error && !paused && <span role="status">正在读取监听端口…</span>}
-    {snapshot && (compact ? <CompactList rows={visible} rowKey={key} pageSize={PAGE_SIZE} page={page}
-      onPageChange={setPage} emptyText={emptyText} render={(row) => (
-        <CompactRow label={`${row.protocol.toUpperCase()} · ${row.port}`} badge={badge(row)}>
-          <div>{address(row)} · {scope(row)}</div>{owners(row)}
+    {snapshot && (compact ? <CompactList rows={items} rowKey={itemKey} pageSize={PAGE_SIZE} page={page}
+      onPageChange={setPage} emptyText={emptyText} render={(item) => item.binding ? (
+        <CompactRow label={`${item.binding.protocol.toUpperCase()} · ${item.port}`} badge={badge(item.binding)}>
+          {bindingDetails(item.binding)}
         </CompactRow>
-      )} /> : <DataTable<Row> rowKey={key} size="small" columns={columns} dataSource={visible}
-        locale={{ emptyText }} scroll={{ x: 928 }} pagination={{
-          current: Math.min(page, Math.max(1, Math.ceil(visible.length / PAGE_SIZE))),
+      ) : (
+        <CompactRow label={groupButton(item)} badge={<div className="module-badges">{groupBadges(item)}</div>}>
+          <div>{groupProtocols(item)} · {groupAddresses(item)} · {groupRanges(item)}</div>
+          <div className="port-owner">{groupOwners(item, snapshot.owners_restricted)}</div>
+          {isExpanded(item.port) && <ul className="port-group-bindings">
+            {item.children.map(({ binding }) => (
+              <li key={key(binding)}>
+                <div className="module-badges"><strong>{protocolLabel(binding)}</strong>{badge(binding)}</div>
+                {bindingDetails(binding)}
+              </li>
+            ))}
+          </ul>}
+        </CompactRow>
+      )} /> : <DataTable<ListItem> rowKey={itemKey} size="small" columns={columns} dataSource={items}
+        expandable={{ expandedRowKeys, expandIcon: () => null }}
+        locale={{ emptyText }} scroll={{ x: 946 }} pagination={{
+          current: Math.min(page, Math.max(1, Math.ceil(items.length / PAGE_SIZE))),
           onPageChange: setPage, pageSize: PAGE_SIZE, hideOnSinglePage: true, showSizeChanger: false, size: "sm",
         }} />)}
   </section>;

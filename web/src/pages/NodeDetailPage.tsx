@@ -51,6 +51,8 @@ import { Users } from "./Users";
 import { DomainsPanel } from "./DomainsPanel";
 import { FlowPanel } from "./FlowPanel";
 import { TopologyPanel } from "./TopologyPanel";
+import { TopologySnapshot } from "./TopologySnapshot";
+import { WireGuardPanel } from "./WireGuardPanel";
 import { LanPeers } from "./LanPeers";
 import { DhcpLeases } from "./DhcpLeases";
 import { SystemMonitor } from "./SystemMonitor";
@@ -880,7 +882,8 @@ export function NodeDetailPage({
   const probeModule = node?.modules.find((m) => m.module_id === "probe");
 
   const showRange = showOverview || !!monitor;
-  const showNames = !pageHidden && node?.online && (subTab === "flows" || subTab === "topology"
+  const showTopology = subTab === "topology" || subTab === "wireguard";
+  const showNames = !pageHidden && node?.online && (subTab === "flows" || showTopology
     || (subTab === "clients" && !clientsHistoryMode));
   const realtimeOnly = subTab === "processes" || subTab === "flows" || subTab === "agent";
   const issues = node?.modules.filter(m => ["degraded", "error", "permission_denied"].includes(m.state)) ?? [];
@@ -1342,9 +1345,13 @@ export function NodeDetailPage({
             followJournal={followJournal}
             initialTarget={serviceTarget?.nodeId === nodeId ? serviceTarget : undefined}
           />
-        ) : (
-          <TopologyPanel topology={topology} online={node?.online === true} />
-        )}
+        ) : showTopology ? (
+          <TopologySnapshot topology={topology} online={node?.online === true}>
+            {snapshot => subTab === "wireguard"
+              ? <WireGuardPanel peers={snapshot.wg_peers} />
+              : <TopologyPanel topology={snapshot} />}
+          </TopologySnapshot>
+        ) : null}
       </div>
     </PageLayout>
     </NetworkNames>

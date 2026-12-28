@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, Select } from "@bixlab/mtone";
+import { AdminLayout, Breadcrumb, Button, Drawer, NavGroup, NavItem, NavSubmenu, Select } from "@bixlab/mtone";
 import { ChevronDown, LayoutDashboard, LogOut, Menu, Moon, Server, Sun } from "lucide-react";
 import { detailLocation, groups, managementPages, type ActiveTab, type DetailSubTab, type GlobalPage } from "../navigation";
 import "./console-layout.css";
@@ -33,6 +33,7 @@ export function ConsoleLayout({
   const detail = page === "detail";
   const current = detail ? section : page;
   const location = detailLocation(section);
+  const [expanded, setExpanded] = useState<string | undefined>(location.parent);
   const title = page === "overview" ? overviewTitle : managementPages.find(({ id }) => id === page)?.title;
   const scopeTitle = nodeId ?? overviewTitle;
   const ScopeIcon = detail ? Server : LayoutDashboard;
@@ -48,8 +49,14 @@ export function ConsoleLayout({
 
   useLayoutEffect(() => {
     setOpen(false);
+    setExpanded(location.parent);
     document.getElementById("console-content")?.scrollTo(0, 0);
-  }, [current, nodeId]);
+  }, [current, nodeId, location.parent]);
+
+  const sectionItem = ({ id, title }: { id: DetailSubTab; title: string }, icon?: ReactNode) => (
+    <NavItem key={id} icon={icon} active={section === id}
+      onClick={() => { setOpen(false); onSection(id); }}>{title}</NavItem>
+  );
 
   const navigation = (
     <nav className="console-nav" aria-label="主导航">
@@ -87,10 +94,12 @@ export function ConsoleLayout({
       </NavGroup>
       {detail ? groups.map(({ title, items }) => (
         <NavGroup label={title} key={title}>
-          {items.map(({ id, title, icon: Icon }) => (
-            <NavItem key={id} icon={<Icon size={16} />} active={section === id}
-              onClick={() => { setOpen(false); onSection(id); }}>{title}</NavItem>
-          ))}
+          {items.map(item => "children" in item ? (
+            <NavSubmenu key={item.title} label={item.title} icon={<item.icon size={16} />} boldWhenChildActive
+              expanded={expanded === item.title} onExpandedChange={value => setExpanded(value ? item.title : undefined)}>
+              {item.children.map(child => sectionItem(child))}
+            </NavSubmenu>
+          ) : sectionItem(item, <item.icon size={16} />))}
         </NavGroup>
       )) : (
         <NavGroup>
@@ -142,6 +151,7 @@ export function ConsoleLayout({
               { label: overviewTitle, onClick: () => onNavigate("overview"), "aria-label": "返回总览" },
               { label: <span className="breadcrumb-node" title={nodeId ?? ""}>{nodeId}</span> },
               { label: location.group },
+              ...(location.parent ? [{ label: location.parent }] : []),
               { label: location.title },
             ] : [{ label: title }]} />
           )}

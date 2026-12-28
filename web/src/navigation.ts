@@ -23,7 +23,10 @@ export const groups = [
     { id: "flows", title: "实时连接明细", icon: Waypoints },
     { id: "clients", title: "内网设备", icon: ChartPie },
     { id: "domains", title: "域名流量", icon: Globe },
-    { id: "topology", title: "网络与拓扑", icon: Network },
+    { title: "网络与拓扑", icon: Network, children: [
+      { id: "topology", title: "拓扑概览" },
+      { id: "wireguard", title: "WireGuard" },
+    ] },
     { id: "dhcp", title: "DHCP", icon: EthernetPort },
   ] },
   { title: "系统运维", items: [
@@ -39,14 +42,19 @@ export const groups = [
 
 export type GlobalPage = "overview" | typeof managementPages[number]["id"];
 export type ActiveTab = GlobalPage | "detail";
-export type DetailSubTab = typeof groups[number]["items"][number]["id"];
+
+// Only leaf items have routes. Keep their titles and ancestors together for breadcrumbs.
+const detailPages = groups.flatMap(group => group.items.flatMap(item => {
+  const parent = "children" in item ? item.title : undefined;
+  const pages = "children" in item ? item.children : [item];
+  return pages.map(({ id, title }) => ({ id, title, group: group.title, parent }));
+}));
+export type DetailSubTab = typeof detailPages[number]["id"];
 
 export function detailLocation(section: DetailSubTab) {
-  for (const group of groups) {
-    const item = group.items.find(({ id }) => id === section);
-    if (item) return { group: group.title, title: item.title };
-  }
-  throw new Error("Unknown node section");
+  const page = detailPages.find(({ id }) => id === section);
+  if (!page) throw new Error("Unknown node section");
+  return page;
 }
 
 export type Route =
@@ -70,16 +78,16 @@ export function readRoute(): Route {
 
   const match = /^\/nodes\/([^/]+)\/([^/]+)$/.exec(path);
   if (match) {
-    for (const group of groups) {
-      const item = group.items.find(({ id }) => id === match[2]);
-      if (!item) continue;
+    // Bookmarks from before the split pointed to a section within the topology page.
+    const section = match[2] === "topology" && window.location.hash === "#wireguard" ? "wireguard" : match[2];
+    const item = detailPages.find(({ id }) => id === section);
+    if (item) {
       try {
         const segment = match[1];
         const nodeId = segment === "@." || segment === "@.." ? segment.slice(1) : decodeURIComponent(segment);
         return { page: "detail", nodeId, section: item.id };
       } catch {
         // An incomplete percent escape in a pasted URL is not a node ID.
-        break;
       }
     }
   }

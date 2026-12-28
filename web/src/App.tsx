@@ -184,6 +184,8 @@ export default function App() {
   const cpuDetailsRequested = detailCpuMode === "cores"
     && detailSubTab === "metrics" && cpuDetailsSupported;
 
+  // Resubscribing would make the Hub send the same topology snapshot again.
+  const subscriptionTab = detailSubTab === "wireguard" ? "topology" : detailSubTab;
   const computeSubscription = useCallback((): SubscribeMessage => {
     if (pageHidden) {
       return {
@@ -195,9 +197,9 @@ export default function App() {
       };
     }
     if (activeTab === "detail" && detailNodeId) {
-      const history = detailSubTab === "clients" ? clientsHistoryMode
-        : detailSubTab === "domains" ? domainsHistoryMode
-        : detailSubTab === "memory" ? !memoryLive
+      const history = subscriptionTab === "clients" ? clientsHistoryMode
+        : subscriptionTab === "domains" ? domainsHistoryMode
+        : subscriptionTab === "memory" ? !memoryLive
         : detailHistoryMode;
       if (history) {
         return {
@@ -208,7 +210,7 @@ export default function App() {
           view: "history",
         };
       }
-      if (detailSubTab === "memory" || monitors.some((m) => m.id === detailSubTab)) {
+      if (subscriptionTab === "memory" || monitors.some((m) => m.id === subscriptionTab)) {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],
@@ -217,15 +219,15 @@ export default function App() {
           view: "detail",
         };
       }
-      const baseCharts = detailSubTab === "metrics" || detailSubTab === "flows";
+      const baseCharts = subscriptionTab === "metrics" || subscriptionTab === "flows";
       const requests: SubscribeMessage["requests"] = baseCharts ? [
         { node_id: detailNodeId, module_id: "sys", interval_ms: 1000, include_details: cpuDetailsRequested },
         { node_id: detailNodeId, module_id: "net_if", interval_ms: 1000, include_details: false },
       ] : [];
-      if (detailSubTab === "metrics" && canProbe) {
+      if (subscriptionTab === "metrics" && canProbe) {
         requests.push({ node_id: detailNodeId, module_id: "probe", interval_ms: 1000, include_details: false });
       }
-      if (detailSubTab === "flows" && !flowPaused) {
+      if (subscriptionTab === "flows" && !flowPaused) {
         requests.push({
           node_id: detailNodeId,
           module_id: "conntrack",
@@ -233,7 +235,7 @@ export default function App() {
           include_details: true,
         });
       }
-      if (detailSubTab === "clients") {
+      if (subscriptionTab === "clients") {
         requests.push({
           node_id: detailNodeId,
           module_id: "ebpf_net",
@@ -246,7 +248,7 @@ export default function App() {
           include_details: false,
         });
       }
-      if (detailSubTab === "domains" && domainAttrEnabled) {
+      if (subscriptionTab === "domains" && domainAttrEnabled) {
         requests.push({
           node_id: detailNodeId,
           module_id: "ebpf_net",
@@ -293,7 +295,7 @@ export default function App() {
     cpuDetailsRequested,
     detailHistoryMode,
     detailNodeId,
-    detailSubTab,
+    subscriptionTab,
     memoryLive,
     domainAttrEnabled,
     domainsHistoryMode,

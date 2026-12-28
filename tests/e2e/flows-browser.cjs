@@ -11,10 +11,22 @@ async function run() {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
 
-    let consoleSocket;
+    let consoleSocket, offline = false;
+    let topologyReads = 0, subscriptions = 0;
+    await page.route("**/api/v1/nodes/dev-local/topology", route => {
+      topologyReads++;
+      return route.fulfill({ json: { snapshot_seq: 0 } });
+    });
+    await page.route("**/api/v1/nodes/dev-local/dhcp", route => route.fulfill({ json: {
+      leases: [{ ip: "192.0.2.4", hostname: "vpn-host", expires_at_secs: 0 }],
+    } }));
     await page.routeWebSocket("**/api/v1/ws", (socket) => {
       consoleSocket = socket;
       const hub = socket.connectToServer();
+      socket.onMessage(frame => {
+        if (JSON.parse(frame.toString()).type === "subscribe") subscriptions++;
+        hub.send(frame);
+      });
       hub.onMessage((frame) => {
         const message = JSON.parse(frame.toString());
         if (message.type === "topology") return;
@@ -25,9 +37,13 @@ async function run() {
         if (message.type === "lease_status") {
           message.leases = otherLeases(message.leases);
         } else if (message.type === "snapshot") {
-          for (const node of message.snapshot.nodes) node.active_leases = otherLeases(node.active_leases);
+          for (const node of message.snapshot.nodes) {
+            node.active_leases = otherLeases(node.active_leases);
+            if (offline) node.online = false;
+          }
         } else if (message.type === "delta") {
           message.node.active_leases = otherLeases(message.node.active_leases);
+          if (offline) message.node.online = false;
         }
         socket.send(JSON.stringify(message));
       });
@@ -112,13 +128,25 @@ async function run() {
     await row.waitFor({ state: "hidden" });
     // The compact route filter belongs to the route section only.
     await button("网络与拓扑").click();
+    await button("拓扑概览").click();
+    await main.getByText("等待网络拓扑快照…").waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
-    consoleSocket.send(JSON.stringify({ type: "topology", topology: {
+    const peer = {
+      iface: "wg0", public_key_b64: Buffer.alloc(32, 1).toString("base64"),
+      endpoint_ip: "2001:db8:1234:5678:1234:5678:1234:5678", endpoint_port: 51820,
+      latest_handshake_sec: 0, tx_bytes: 2048, rx_bytes: 1024,
+    };
+    const topology = (fields = {}) => consoleSocket.send(JSON.stringify({ type: "topology", topology: {
       node_id: nodeId, snapshot_seq: 1234, collected_at_ms: Date.now(), coverage: "full", degraded_reason: "",
-      interfaces: [{ name: "test0", ifindex: 5, mtu: 1500, kind: "veth", operstate: "up", pppoe_uptime_secs: null }],
-      wg_peers: [], neighbors: [],
+      interfaces: [
+        { name: "test0", ifindex: 5, mtu: 1500, kind: "veth", operstate: "up", pppoe_uptime_secs: null },
+        { name: "wg0", ifindex: 6, mtu: 1420, kind: "wireguard", operstate: "unknown", pppoe_uptime_secs: null },
+      ],
+      wg_peers: [peer], neighbors: [{ iface: "test0", ip: "192.0.2.3", mac: "00:11:22:33:44:55", state: 2 }],
       routes: [{ dst_ip: "192.0.2.0", prefix_len: 24, gateway_ip: "", out_iface: "test0", metric: 1, table_id: 254 }],
+      ...fields,
     } }));
+    topology();
     await main.getByText(/快照 #1234/).waitFor();
     await main.getByText("已连接", { exact: true }).waitFor();
     await main.getByRole("link", { name: "路由 1" }).click();
@@ -129,7 +157,48 @@ async function run() {
     await filter.fill("test0");
     await routes.getByText("192.0.2.0/24").waitFor();
     await main.getByRole("region", { name: /网络接口/ }).getByText("test0").waitFor();
-    assert.equal(await main.getByRole("region", { name: /WireGuard/ }).getByRole("table").count(), 0);
+    await main.getByRole("region", { name: /网络接口/ }).getByText("wg0").waitFor();
+    await main.getByRole("region", { name: /邻居表/ }).getByText("192.0.2.3").waitFor();
+    assert.equal(await main.getByRole("region", { name: /WireGuard/ }).count(), 0);
+    assert.equal(await main.getByRole("link", { name: /WireGuard/ }).count(), 0);
+
+    const previousSubscriptions = subscriptions;
+    await button("打开导航").click();
+    await button("WireGuard").click();
+    const peers = main.getByRole("region", { name: /WireGuard 对端/ });
+    await peers.getByText(`[${peer.endpoint_ip}]:51820`).waitFor();
+    await peers.getByText("从未").waitFor();
+    await peers.getByText("2 KiB / 1 KiB").waitFor();
+    await peers.getByText("详情").click();
+    await peers.getByText(peer.public_key_b64).waitFor();
+    assert.ok(await main.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.equal(await routes.count(), 0);
+    assert.equal(await main.getByLabel("拓扑分区").count(), 0);
+    assert.equal(topologyReads, 1);
+    assert.equal(subscriptions, previousSubscriptions);
+    assert.deepEqual(await page.evaluate(() => window.__PILOTD_APP__.getSubscription().requests), []);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const handshake = 1700000000;
+    topology({ wg_peers: [{ ...peer, endpoint_ip: "192.0.2.4", latest_handshake_sec: handshake }] });
+    await peers.getByRole("table").getByText("vpn-host").waitFor();
+    await peers.getByText(await page.evaluate(t => new Date(t * 1000).toLocaleString(), handshake)).waitFor();
+    topology({ node_id: "another-node", wg_peers: [] });
+    await page.waitForFunction(() => window.__PILOTD_APP__.getTopologyState()["another-node"]);
+    await peers.getByText(peer.public_key_b64).waitFor();
+    topology({ wg_peers: [] });
+    await peers.getByText("暂无记录").waitFor();
+    assert.equal(await peers.getByRole("table").count(), 0);
+    topology({ wg_peers: [], coverage: "partial", degraded_reason: "wireguard: permission denied" });
+    await main.getByText(/拓扑采集不完整/).waitFor();
+    await main.getByText("采集诊断").click();
+    await main.getByText("wireguard: permission denied").waitFor();
+    topology();
+    await peers.getByText(peer.public_key_b64).waitFor();
+    assert.equal(await main.getByText("采集诊断").count(), 0);
+    // Keep the next real Hub updates offline until the cached peer is checked.
+    offline = true;
+    await main.getByText(/离线快照 #1234/).waitFor();
+    await peers.getByText(peer.public_key_b64).waitFor();
     assert.deepEqual(errors, []);
     console.log("Conntrack permission, frozen filtering and topology navigation PASS");
   } finally {

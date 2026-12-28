@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -37,6 +37,7 @@ service PilotdService {
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 | `UsersStream` | `UsersResponse`（单个视图或错误码） | `UsersRequest`（请求 ID 和视图） |
+| `PortsStream` | `PortsResponse`（实时端口快照或错误码） | `PortsRequest`（仅请求 ID） |
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
@@ -75,6 +76,7 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/terminal` | 会话 | 返回固定 SSH 账号，Hub 未配置时返回 403，节点离线或无能力时返回 503 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
+| `GET /api/v1/nodes/{node_id}/ports` | 会话 | 查询本机 TCP 监听和 UDP 绑定，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
 | `POST /api/v1/nodes/{node_id}/systemd/actions` | 会话 + CSRF | 请求体 `{ "unit": "nginx.service", "action": "start" }`，仅允许 start、stop。结果未知时重新查状态 |
@@ -126,6 +128,14 @@ service PilotdService {
 Hello 双方协商 `supports_users`，Hub 按节点当前连接和请求 ID 匹配响应。只接受 `accounts`、`sessions`、`history` 和 `failures` 四种 `view`。每节点最多一个在途查询，全局最多 16 个，超时 8 秒。旧节点返回 `unsupported`，本机关闭返回 `denied`。数据源不可用时区分 `permission_denied`、`not_found`、`unsupported` 和 `failed`。
 
 响应含 `collected_at_secs`、`view`、`source`、`warnings`、`truncated`。仅填充当前视图的 `accounts`、`sessions`（含历史）或 `failures` 数组。时间戳为 Unix 秒，缺失的最后登录、退出和空闲秒数为 null。每次最多 1024 行，协议响应最多 512 KiB。会话枚举最多检查 256 项，二进制登录文件和 journal 分别最多扫描最近 4096 条候选。前端筛选和统计只覆盖返回结果。
+
+### 监听端口
+
+双方在 Hello 中协商 `supports_ports`。每节点合并并发请求，全局最多 64 个等待中的 HTTP 查询和 16 个在途读取，8 秒超时。Agent 每秒最多扫描一次，端口与进程归属各限 200 毫秒，最多检查 8192 个套接字、8192 个 procfs 目录项和 32768 个描述符。最多返回 2000 个端点、4096 项进程归属，协议响应不超过 512 KiB。未协商返回 `unsupported`，本机关闭返回 `denied`，过频返回 `busy`。
+
+`session` 与进程接口共用连接标识，`collected_at_secs` 为采集时间。`endpoints` 含 `protocol`（`tcp` 或 `udp`）、`address`、`port`、`ifindex`（0 表示未指定接口）和 `owners`。各归属含 `pid`、十进制字符串 `start_ticks`、`name`、`user` 和可为空的 `unit`。不会返回命令行、文件路径或套接字 inode。
+
+`partial` 或 `truncated` 表示端口读取不完整或数量受限。仅归属受限时分别用 `owners_restricted` 和 `owners_partial` 表示本机策略关闭和部分可读。快照只供实时查询，不写入监控历史或断网队列。
 
 ### 进程快照
 

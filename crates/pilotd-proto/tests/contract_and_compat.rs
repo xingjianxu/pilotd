@@ -62,6 +62,7 @@ fn sample_hello() -> HelloReq {
         supports_system_logs: false,
         supports_users: false,
         supports_disk: false,
+        supports_ports: false,
     }
 }
 
@@ -341,7 +342,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
     assert_eq!(file.service.len(), 1);
     let svc = &file.service[0];
     assert_eq!(svc.name(), "PilotdService");
-    assert_eq!(svc.method.len(), 11);
+    assert_eq!(svc.method.len(), 12);
 
     let methods: Vec<(&str, bool, bool)> = svc
         .method
@@ -356,6 +357,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
             ("FlowStream", true, false),
             ("CpuDetailStream", true, false),
             ("UsersStream", true, true),
+            ("PortsStream", true, true),
             ("DiskStream", true, true),
             ("ProcessStream", true, true),
             ("DhcpStream", true, true),

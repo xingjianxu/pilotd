@@ -57,6 +57,7 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `allow_shell` | bool | `true` | 允许接通[本机 Zellij 服务](../guide/shell.md)，Agent 连接 Hub 时检查套接字，显式设为 `false` 可禁用 |
 | `shell_socket` | 绝对路径 | `/run/pilotd-shell.sock` | 仅对接本机受限的 pilotd-shell Unix 套接字 |
 | `terminal_ssh_port` | 1–65535 | 未设置，关闭 | 仅允许对接本机回环 SSH 服务，需配合 [Hub 指纹与账号设置](../guide/remote-terminal.md) |
+| `allow_ports_query` | bool | `true` | 允许按需查看[监听端口](../guide/web-console.md#监听端口)。设为 `false` 并重启 Agent 可关闭。进程归属还需 `process.allow_list` 与 `process.allow_fd_summary` 同时开启。被 `systemd.exclude` 排除的归属不显示，端口本身仍可见 |
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
 | `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |

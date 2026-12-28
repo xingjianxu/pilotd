@@ -1,0 +1,31 @@
+.port-address,
+.port-owner {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.port-owner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.port-owner + .port-owner {
+  margin-top: 4px;
+}
+
+.port-owner button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--mt-accent-blue);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.port-owner button:hover {
+  text-decoration: underline;
+}

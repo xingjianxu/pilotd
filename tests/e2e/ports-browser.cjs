@@ -1,0 +1,111 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
+
+async function run() {
+  const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(12000);
+    const errors = [];
+    let reads = 0;
+    const isPorts = (r) => r.url().endsWith("/api/v1/nodes/dev-local/ports");
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("request", (r) => {
+      if (isPorts(r)) {
+        reads++;
+        assert.equal(r.method(), "GET");
+      }
+    });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const panel = page.getByRole("region", { name: "节点监听端口" });
+    const noReads = async () => {
+      const count = reads;
+      await page.waitForTimeout(5400);
+      assert.equal(reads, count);
+    };
+    const hidden = (value) => page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    await page.goto(process.argv[2]);
+    await page.getByPlaceholder("输入访问密码").fill("1");
+    await button("登录").click();
+    await button("dev-local").click();
+    assert.equal(reads, 0);
+    const [response] = await Promise.all([page.waitForResponse(isPorts), button("监听端口").click()]);
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()["cache-control"], "no-store");
+    const data = await response.json();
+    const tcp = data.endpoints.find((row) => row.address === "127.91.82.73");
+    const owner = tcp.owners[1];
+    const processButton = button(`${owner.name} · ${owner.pid}`);
+    const exact = (text) => panel.getByText(text, { exact: true });
+    await exact("当前 4").waitFor();
+    await exact("TCP 2").waitFor();
+    await exact("UDP 2").waitFor();
+    assert.equal(await button("历史查询").count(), 0);
+    assert.equal(await exact("新增").count(), 0);
+    const search = panel.getByLabel("搜索监听端口");
+    await search.fill("38181");
+    await panel.getByLabel("端口协议").selectOption("tcp");
+    await processButton.waitFor();
+    assert.equal(await exact("UDP 绑定").count(), 0);
+    await search.fill("");
+    await panel.getByLabel("端口协议").selectOption("");
+    await panel.getByLabel("端口排序").selectOption("desc");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobile = panel.getByRole("listitem");
+    await mobile.first().getByText("UDP · 38183").waitFor();
+    assert.equal(await mobile.count(), 4);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const extra = process.argv[3] + "/extra";
+    fs.writeFileSync(extra, "");
+    await exact("新增").waitFor();
+    await button("暂停刷新").click();
+    fs.unlinkSync(extra);
+    await noReads();
+    await exact("38185").waitFor();
+    await button("恢复刷新").click();
+    await exact("已消失").waitFor();
+    await panel.getByLabel("端口变化").selectOption("gone");
+    assert.equal(await panel.locator(".port-owner button").count(), 0);
+    await panel.getByLabel("端口变化").selectOption("");
+    await hidden(true);
+    await noReads();
+    await hidden(false);
+    await processButton.waitFor();
+    assert.equal(await exact("已消失").count(), 0);
+    assert.ok(await page.evaluate(() => !JSON.stringify([localStorage, sessionStorage]).includes("pd-port-fixture")));
+    await processButton.click();
+    await page.locator("#process-details h3").getByText(owner.name).waitFor();
+    await noReads();
+
+    // Deterministic edge cases that cannot be forced by a local listener alone.
+    let next = data;
+    await page.route("**/api/v1/nodes/dev-local/ports", (route) => route.fulfill({ json: next }));
+    await button("监听端口").click();
+    await exact("当前 4").waitFor();
+    next = { ...data, partial: true, endpoints: [] };
+    await button("刷新端口").click();
+    await panel.getByText(/端口采集不完整/).waitFor();
+    assert.equal(await exact("已消失").count(), 0);
+    next = { ...data, endpoints: [{ ...tcp, owners: [{ ...owner, start_ticks: "0", unit: "example.service" }] }] };
+    await button("刷新端口").click();
+    await button("example.service").waitFor();
+    assert.equal(await exact("新增").count(), 0);
+    await processButton.click();
+    await page.getByText(/未找到端口对应的原进程实例/).waitFor();
+    assert.equal(await page.locator("#process-details").count(), 0);
+    await button("监听端口").click();
+    await button("example.service").click();
+    await page.getByLabel("搜索服务名称").waitFor();
+    assert.equal(await page.getByLabel("搜索服务名称").inputValue(), "example.service");
+    assert.deepEqual(errors, []);
+    console.log("Ports browser E2E PASS");
+  } finally {
+    await browser.close();
+  }
+}
+run().catch((error) => { console.error(error); process.exitCode = 1; });

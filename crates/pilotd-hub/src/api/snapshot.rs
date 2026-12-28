@@ -256,3 +256,72 @@ pub(super) fn request_error(error: QueryError) -> Response {
     };
     json_error(status, error.code())
 }
+
+pub(super) async fn query_ports(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(node_id): Path<String>,
+) -> Response {
+    use super::dto::{PortEndpointDto, PortOwnerDto, PortsResponseDto};
+    // Also bound HTTP waiters sharing a single Agent response.
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+    let mut response = async {
+        let (sid, _) = match require_session(&state, &headers) {
+            Ok(auth) => auth,
+            Err(response) => return response,
+        };
+        let Ok(_reader) = READERS.try_acquire() else {
+            return request_error(QueryError::Busy);
+        };
+        let (conn_id, peer) = match state.nodes.ports_peer(&node_id) {
+            Ok(peer) => peer,
+            Err(error) => return request_error(error),
+        };
+        let result = peer.ports().await;
+        if state.sessions.get(&sid).is_none() {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid or expired session");
+        }
+        if !state.nodes.supports_ports_on(&node_id, &conn_id) {
+            return request_error(QueryError::Offline);
+        }
+        let snapshot = match result {
+            Ok(snapshot) => snapshot,
+            Err(error) => return request_error(error),
+        };
+        Json(PortsResponseDto {
+            session: super::process::connection_session(&conn_id),
+            collected_at_secs: snapshot.collected_at_secs,
+            partial: snapshot.partial,
+            truncated: snapshot.truncated,
+            owners_restricted: snapshot.owners_restricted,
+            owners_partial: snapshot.owners_partial,
+            endpoints: snapshot
+                .endpoints
+                .into_iter()
+                .map(|row| PortEndpointDto {
+                    protocol: row.protocol,
+                    address: format_ip_bytes(&row.address).expect("validated IP address"),
+                    port: row.port,
+                    ifindex: row.ifindex,
+                    owners: row
+                        .owners
+                        .into_iter()
+                        .map(|owner| PortOwnerDto {
+                            pid: owner.pid,
+                            name: owner.name,
+                            user: owner.user,
+                            start_ticks: owner.start_ticks.to_string(),
+                            unit: owner.unit,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+        .into_response()
+    }
+    .await;
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}

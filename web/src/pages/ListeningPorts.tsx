@@ -1,0 +1,241 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Button, DataTable, Input, Tag, type DataTableColumn } from "@bixlab/mtone";
+import { ApiError, fetchPorts } from "../api/client";
+import type { ProcessTarget } from "../api/process";
+import { CompactList, CompactRow, useCompactLayout } from "../components/CompactList";
+import type { PortEndpointDto, PortsResponseDto } from "../generated";
+import "./ports.css";
+
+const PAGE_SIZE = 40;
+const CHANGE_MS = 60_000;
+const REFRESH_MS = 5000;
+const addressOrder = new Intl.Collator(undefined, { numeric: true });
+
+type Props = {
+  nodeId: string;
+  online: boolean;
+  connected: boolean;
+  pageHidden: boolean;
+  onProcess: (target: ProcessTarget) => void;
+  onService: (unit: string) => void;
+};
+
+type Row = PortEndpointDto & { change?: "new" | "gone"; changedAt?: number };
+type Frame = { snapshot: PortsResponseDto; rows: Row[] };
+
+function key(row: PortEndpointDto) {
+  return [row.protocol, row.address, row.port, row.ifindex].join("/");
+}
+
+function scope(row: PortEndpointDto) {
+  const address = row.address.replace(/^::ffff:/, "");
+  if (address === "::1" || address.startsWith("127.")) return "回环";
+  if (address === "::" || address === "0.0.0.0") return row.ifindex ? "指定接口" : "通配地址";
+  return "指定地址";
+}
+
+function complete(snapshot: PortsResponseDto) {
+  return !snapshot.truncated && !snapshot.partial;
+}
+
+function compare(previous: Frame | null, snapshot: PortsResponseDto, now: number): Frame {
+  if (!previous || previous.snapshot.session !== snapshot.session ||
+    !complete(previous.snapshot) || !complete(snapshot)) {
+    return { snapshot, rows: snapshot.endpoints };
+  }
+  const before = new Map(previous.rows.map((row) => [key(row), row]));
+  const rows: Row[] = snapshot.endpoints.map((row) => {
+    const old = before.get(key(row));
+    before.delete(key(row));
+    if (!old || old.change === "gone") return { ...row, change: "new", changedAt: now };
+    if (old.change === "new" && now - old.changedAt! < CHANGE_MS) {
+      return { ...row, change: "new", changedAt: old.changedAt };
+    }
+    return row;
+  });
+  // Retain only endpoint identities, never stale actions or process metadata.
+  const gone: Row[] = [];
+  for (const row of before.values()) {
+    const changedAt = row.change === "gone" ? row.changedAt! : now;
+    if (now - changedAt < CHANGE_MS) gone.push({ ...row, owners: [], change: "gone", changedAt });
+  }
+  return { snapshot, rows: rows.concat(gone.slice(0, 2000)) };
+}
+
+function errorLabel(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "会话已失效，请重新登录。";
+    switch (error.message) {
+      case "denied": return "Agent 本机未授权查看监听端口。";
+      case "permission_denied": return "Agent 缺少读取本机套接字的权限。";
+      case "unsupported": return "该节点的 Agent 或内核不支持端口查询。";
+      case "offline": return "节点离线，暂时无法查看监听端口。";
+      case "unavailable": return "端口查询连接暂不可用。";
+      case "busy": return "端口查询繁忙，稍后将自动重试。";
+      case "timeout": return "端口查询超时，稍后将自动重试。";
+    }
+  }
+  return "读取端口失败，请稍后刷新。";
+}
+
+export function ListeningPorts({ nodeId, online, connected, pageHidden, onProcess, onService }: Props) {
+  const compact = useCompactLayout(860);
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const [error, setError] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState("");
+  const [protocol, setProtocol] = useState("");
+  const [status, setStatus] = useState("");
+  const [order, setOrder] = useState("port");
+  const [page, setPage] = useState(1);
+  const nextAllowed = useRef(0);
+  const available = online && connected && !pageHidden;
+
+  useEffect(() => {
+    if (!available) {
+      setFrame(null);
+      setError("");
+    }
+    if (paused || !available) {
+      setLoading(false);
+      return;
+    }
+    const request = new AbortController();
+    let timer: number | undefined;
+    async function load() {
+      if (request.signal.aborted || document.hidden) return;
+      setLoading(true);
+      let retry = true;
+      let delay = REFRESH_MS;
+      try {
+        const result = await fetchPorts(nodeId, request.signal);
+        if (request.signal.aborted || document.hidden) return;
+        const now = performance.now();
+        nextAllowed.current = now + 1000;
+        setFrame((prev) => compare(prev, result, now));
+        setError("");
+      } catch (cause) {
+        if (request.signal.aborted || document.hidden) return;
+        setFrame(null);
+        setError(errorLabel(cause));
+        // Stagger clients that arrived just after another user's in-flight read.
+        if (cause instanceof ApiError && cause.message === "busy") delay = 1200;
+        retry = !(cause instanceof ApiError && [401, 403, 404, 501].includes(cause.status));
+      } finally {
+        if (!request.signal.aborted) {
+          setLoading(false);
+          if (retry) timer = window.setTimeout(load, delay);
+        }
+      }
+    }
+    timer = window.setTimeout(load, Math.max(0, nextAllowed.current - performance.now()));
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [available, nodeId, paused, refresh]);
+
+  const snapshot = frame?.snapshot;
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return (frame?.rows ?? []).filter((row) => {
+      if (protocol && row.protocol !== protocol) return false;
+      if (status === "current" ? row.change === "gone" : status && row.change !== status) return false;
+      return !query || [row.port, row.address, scope(row), row.protocol,
+        ...row.owners.flatMap((owner) => [owner.name, owner.pid, owner.user, owner.unit])]
+        .some((value) => String(value ?? "").toLowerCase().includes(query));
+    }).sort((a, b) => {
+      if (order === "address") return addressOrder.compare(a.address, b.address) || a.port - b.port;
+      if (order === "recent") return (b.changedAt ?? 0) - (a.changedAt ?? 0) || a.port - b.port;
+      return order === "desc" ? b.port - a.port : a.port - b.port;
+    });
+  }, [frame, order, protocol, search, status]);
+
+  const endpoints = snapshot?.endpoints ?? [];
+  const tcp = endpoints.filter((row) => row.protocol === "tcp").length;
+  const changes = frame?.rows.filter((row) => row.change).length ?? 0;
+  const badge = (row: Row) => row.change === "gone" ? <Tag tone="warning">已消失</Tag>
+    : row.change === "new" ? <Tag tone="success">新增</Tag> : null;
+  const address = (row: Row) => <code className="port-address">{row.address}
+    {row.ifindex > 0 && <span className="muted"> · 接口 #{row.ifindex}</span>}</code>;
+  const owners = (row: Row) => {
+    if (row.change === "gone") return "—";
+    if (!snapshot || !row.owners.length) return <span className="muted">{snapshot?.owners_restricted ? "未授权" : "未识别"}</span>;
+    return row.owners.map((owner) => (
+      <div className="port-owner" key={owner.pid}>
+        <button type="button" onClick={() => onProcess({
+          session: snapshot.session, pid: owner.pid, start_ticks: owner.start_ticks,
+        })}>{owner.name} · {owner.pid}</button>
+        <span className="muted">{owner.user}</span>
+        {owner.unit && <button type="button" onClick={() => onService(owner.unit!)}>{owner.unit}</button>}
+      </div>
+    ));
+  };
+  const columns: DataTableColumn<Row>[] = [
+    { title: "端口", dataIndex: "port", width: 138, render: (_, row) =>
+      <div className="module-badges"><strong className="tabular">{row.port}</strong>{badge(row)}</div> },
+    { title: "协议", dataIndex: "protocol", width: 110, render: (_, row) => row.protocol === "tcp" ? "TCP 监听" : "UDP 绑定" },
+    { title: "本机地址", dataIndex: "address", width: 220, render: (_, row) => address(row) },
+    { title: "绑定范围", key: "scope", width: 110, render: (_, row) => scope(row) },
+    { title: "进程 · PID / 用户 / 系统服务", key: "owners", width: 350, render: (_, row) => owners(row) },
+  ];
+  const emptyText = search || status || protocol ? "没有符合筛选条件的端口"
+    : snapshot && complete(snapshot) ? "当前没有监听或绑定的端口" : "本次采集范围内没有端口记录";
+
+  if (!online || !connected) return <Alert tone="info" title={!online ? "节点离线，暂时无法查看监听端口。" : "与 Hub 的连接已中断，等待恢复。"} />;
+  if (pageHidden) return null;
+  return <section className="page-stack" aria-label="节点监听端口">
+    <div className="topbar">
+      <div className="module-badges tabular">
+        {snapshot && <>
+          <Tag>当前 {endpoints.length}</Tag><Tag>TCP {tcp}</Tag><Tag>UDP {endpoints.length - tcp}</Tag>
+          <Tag>非回环 {endpoints.filter((row) => scope(row) !== "回环").length}</Tag>
+          {changes > 0 && <Tag>最近变化 {changes}</Tag>}
+        </>}
+      </div>
+      <div className="topbar-group">
+        {snapshot && <span className="muted tabular">采集于 {new Date(snapshot.collected_at_secs * 1000).toLocaleTimeString()}</span>}
+        <Button size="small" onClick={() => setPaused(!paused)}>{paused ? "恢复刷新" : "暂停刷新"}</Button>
+        <Button size="small" loading={loading} disabled={paused || loading} onClick={() => setRefresh((n) => n+1)}>刷新端口</Button>
+      </div>
+    </div>
+    <div className="topbar-group">
+      <Input className="ops-search" aria-label="搜索监听端口" placeholder="端口、地址、进程、用户或服务"
+        autoComplete="off" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      <select className="detail-select" aria-label="端口协议" value={protocol}
+        onChange={(e) => { setProtocol(e.target.value); setPage(1); }}>
+        <option value="">全部协议</option><option value="tcp">TCP</option><option value="udp">UDP</option>
+      </select>
+      <select className="detail-select" aria-label="端口变化" value={status}
+        onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+        <option value="">全部状态</option><option value="current">当前端口</option>
+        <option value="new">最近新增</option><option value="gone">最近消失</option>
+      </select>
+      <select className="detail-select" aria-label="端口排序" value={order}
+        onChange={(e) => { setOrder(e.target.value); setPage(1); }}>
+        <option value="port">端口升序</option><option value="desc">端口降序</option>
+        <option value="address">按地址</option><option value="recent">变化优先</option>
+      </select>
+    </div>
+    <span className="muted">每 5 秒采集一次，标记最近 60 秒的变化。本机绑定情况无法证明外网可达。</span>
+    {paused && <Alert tone="info" title="刷新已暂停，当前显示冻结的快照。" />}
+    {error && <Alert tone="warning" title={error} />}
+    {snapshot && !complete(snapshot) && <Alert tone="warning"
+      title={`${snapshot.truncated ? "结果已截断" : "端口采集不完整"}，仅统计已返回的端口，本次不判断增减。`} />}
+    {snapshot?.owners_restricted && <Alert tone="info" title="Agent 本机未授权查询进程归属。" />}
+    {snapshot?.owners_partial && <span className="muted">进程归属仅覆盖权限和扫描额度内可读取的部分。</span>}
+    {!snapshot && !error && !paused && <span role="status">正在读取监听端口…</span>}
+    {snapshot && (compact ? <CompactList rows={visible} rowKey={key} pageSize={PAGE_SIZE} page={page}
+      onPageChange={setPage} emptyText={emptyText} render={(row) => (
+        <CompactRow label={`${row.protocol.toUpperCase()} · ${row.port}`} badge={badge(row)}>
+          <div>{address(row)} · {scope(row)}</div>{owners(row)}
+        </CompactRow>
+      )} /> : <DataTable<Row> rowKey={key} size="small" columns={columns} dataSource={visible}
+        locale={{ emptyText }} scroll={{ x: 928 }} pagination={{
+          current: Math.min(page, Math.max(1, Math.ceil(visible.length / PAGE_SIZE))),
+          onPageChange: setPage, pageSize: PAGE_SIZE, hideOnSinglePage: true, showSizeChanger: false, size: "sm",
+        }} />)}
+  </section>;
+}

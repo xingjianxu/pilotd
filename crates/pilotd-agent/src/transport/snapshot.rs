@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pilotd_proto::v1::{DhcpResponse, DiskResponse, UsersResponse};
+use pilotd_proto::v1::{DhcpResponse, DiskResponse, PortsResponse, UsersResponse};
 use tokio::sync::{mpsc, Semaphore};
 
 use super::AgentGrpcClient;
@@ -22,6 +22,29 @@ impl SnapshotWorker {
             policy: Arc::new(policy),
             slot: Arc::new(Semaphore::new(1)),
         }
+    }
+
+    pub(super) async fn run_ports(
+        self,
+        client: AgentGrpcClient,
+        conn_id: String,
+        process: crate::config::ProcessConfig,
+        systemd: crate::config::SystemdConfig,
+    ) {
+        let scanner = Arc::new(crate::source::ports::Scanner::default());
+        self.serve(
+            |rx| client.open_ports_stream(&conn_id, rx),
+            |request| request.request_id,
+            move |policy, request, now| {
+                scanner.read(policy, &process, &systemd, request.request_id, now)
+            },
+            |request_id, error| PortsResponse {
+                request_id,
+                error: error.into(),
+                ..Default::default()
+            },
+        )
+        .await;
     }
 
     pub(super) async fn run_disk(self, client: AgentGrpcClient, conn_id: String) {

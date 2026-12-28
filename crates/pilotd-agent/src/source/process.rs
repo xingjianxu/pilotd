@@ -652,7 +652,7 @@ fn encode_snapshot(mut snapshot: Snapshot) -> io::Result<Vec<u8>> {
     }
 }
 
-fn load_user_names() -> HashMap<u32, String> {
+pub(super) fn load_user_names() -> HashMap<u32, String> {
     File::open("/etc/passwd")
         .and_then(|file| read_bounded(file, MAX_PASSWD_BYTES))
         .map(|raw| {
@@ -668,7 +668,7 @@ fn load_user_names() -> HashMap<u32, String> {
         .unwrap_or_default()
 }
 
-fn proc_visibility_complete(root: &Path) -> bool {
+pub(super) fn proc_visibility_complete(root: &Path) -> bool {
     File::open(root.join("self/mountinfo"))
         .and_then(|file| read_bounded(file, MAX_MOUNTINFO_BYTES))
         .ok()

@@ -16,6 +16,7 @@ import type {
   NodeProbesResponseDto,
   NodeTopologyDto,
   OverviewSnapshotDto,
+  PortsResponseDto,
   RevokeTokenResponseDto,
   RotateTokenRequestDto,
   RotateTokenResponseDto,
@@ -195,6 +196,13 @@ export async function fetchNodeTopology(nodeId: string): Promise<NodeTopologyDto
 export function fetchDhcpLeases(nodeId: string, signal: AbortSignal) {
   return requestJson<DhcpResponseDto>(
     `/api/v1/nodes/${encodeURIComponent(nodeId)}/dhcp`,
+    { method: "GET", cache: "no-store", signal },
+  );
+}
+
+export function fetchPorts(nodeId: string, signal: AbortSignal) {
+  return requestJson<PortsResponseDto>(
+    `/api/v1/nodes/${encodeURIComponent(nodeId)}/ports`,
     { method: "GET", cache: "no-store", signal },
   );
 }

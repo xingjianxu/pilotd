@@ -7,7 +7,8 @@ use pilotd_proto::dhcp_limits::{
     MAX_CLIENT_ID_BYTES, MAX_DATE_SECS, MAX_HOSTNAME_BYTES, MAX_LEASES, MAX_RESPONSE_BYTES,
 };
 use pilotd_proto::v1::{
-    DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ProcessRequest, ProcessResponse,
+    DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, PortsRequest, PortsResponse,
+    ProcessRequest, ProcessResponse,
 };
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, OnceCell, Semaphore};
@@ -144,6 +145,22 @@ impl<S: Snapshot> SnapshotPeer<S> {
         self.send(request, false, || true).await
     }
 
+    async fn shared_query(&self, index: usize, request: S::Request) -> Result<S, QueryError> {
+        let shared = {
+            let mut slots = self.shared.lock().expect("snapshot sharing poisoned");
+            let slot = &mut slots[index];
+            slot.upgrade().unwrap_or_else(|| {
+                let next = Arc::new(OnceCell::new());
+                *slot = Arc::downgrade(&next);
+                next
+            })
+        };
+        shared
+            .get_or_init(|| self.send(request, true, || true))
+            .await
+            .clone()
+    }
+
     async fn send(
         &self,
         request: S::Request,
@@ -278,19 +295,7 @@ impl SnapshotPeer<ProcessResponse> {
         if request.scope != "list" {
             return self.send(request, true, || true).await;
         }
-        let shared = {
-            let mut slots = self.shared.lock().expect("snapshot sharing poisoned");
-            let slot = &mut slots[usize::from(request.io)];
-            slot.upgrade().unwrap_or_else(|| {
-                let next = Arc::new(OnceCell::new());
-                *slot = Arc::downgrade(&next);
-                next
-            })
-        };
-        shared
-            .get_or_init(|| self.send(request, true, || true))
-            .await
-            .clone()
+        self.shared_query(usize::from(request.io), request).await
     }
 
     pub(crate) async fn process_action(
@@ -445,6 +450,61 @@ impl Snapshot for pilotd_proto::v1::UsersResponse {
     }
 }
 
+impl SnapshotPeer<PortsResponse> {
+    pub(crate) async fn ports(&self) -> Result<PortsResponse, QueryError> {
+        self.shared_query(0, PortsRequest::default()).await
+    }
+}
+
+impl Snapshot for PortsResponse {
+    type Request = PortsRequest;
+    fn bind(request: &mut PortsRequest, request_id: u64) {
+        request.request_id = request_id;
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        use pilotd_proto::ports_limits::*;
+        use pilotd_proto::validate::valid_systemd_service_name;
+        if self.encoded_len() > MAX_RESPONSE_BYTES || self.endpoints.len() > MAX_ENDPOINTS {
+            return Err(QueryError::Failed);
+        }
+        if self.error == "unsupported" {
+            return Err(QueryError::Unsupported);
+        }
+        check_error(&self.error)?;
+        if !(1..=MAX_DATE_SECS).contains(&self.collected_at_secs) {
+            return Err(QueryError::Failed);
+        }
+        let label = |s: &str| !s.is_empty() && s.len() <= 64 && !s.chars().any(char::is_control);
+        let mut seen = std::collections::HashSet::new();
+        let mut owners = 0;
+        for row in &self.endpoints {
+            owners += row.owners.len();
+            if owners > MAX_OWNERS
+                || (self.owners_restricted && !row.owners.is_empty())
+                || !matches!(row.protocol.as_str(), "tcp" | "udp")
+                || !matches!(row.address.len(), 4 | 16)
+                || !(1..=65535).contains(&row.port)
+                || !seen.insert((&row.protocol, &row.address, row.port, row.ifindex))
+                || row.owners.iter().any(|owner| {
+                    !(1..=i32::MAX as u32).contains(&owner.pid)
+                        || !label(&owner.name)
+                        || !label(&owner.user)
+                        || owner
+                            .unit
+                            .as_ref()
+                            .is_some_and(|name| !valid_systemd_service_name(name, false))
+                })
+            {
+                return Err(QueryError::Failed);
+            }
+        }
+        Ok(self)
+    }
+}
+
 impl Snapshot for DiskResponse {
     type Request = DiskRequest;
     fn bind(request: &mut Self::Request, request_id: u64) {
@@ -524,6 +584,42 @@ impl Snapshot for DiskResponse {
 mod tests {
     use super::*;
     use pilotd_proto::v1::{DiskDevice, DiskSubvolume};
+
+    #[test]
+    fn validate_port_identity_and_coverage() {
+        use pilotd_proto::v1::{PortEndpoint, PortOwner};
+        let mut snapshot = PortsResponse {
+            collected_at_secs: 123,
+            endpoints: vec![PortEndpoint {
+                address: vec![127, 0, 0, 1],
+                port: 8080,
+                protocol: "tcp".into(),
+                owners: vec![PortOwner {
+                    pid: 1,
+                    start_ticks: 222,
+                    name: "proc".into(),
+                    user: "user".into(),
+                    unit: Some("example.service".into()),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(snapshot.clone().validate().is_ok());
+        snapshot.owners_restricted = true;
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.owners_restricted = false;
+        snapshot.endpoints[0].owners[0].unit = Some("../hidden.service".into());
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.endpoints[0].owners.clear();
+        snapshot.endpoints.push(snapshot.endpoints[0].clone());
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.endpoints[1].port = 65536;
+        assert!(snapshot.clone().validate().is_err());
+        snapshot.endpoints[1].port = 22;
+        snapshot.endpoints[1].address.pop();
+        assert!(snapshot.validate().is_err());
+    }
 
     #[test]
     fn reject_oversized_or_misleading_disk_data() {

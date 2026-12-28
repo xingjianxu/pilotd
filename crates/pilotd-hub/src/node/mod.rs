@@ -11,7 +11,7 @@ use tonic::Status;
 
 use crate::snapshot::{QueryError, SnapshotBroker, SnapshotPeer};
 use crate::systemd::{SystemdBroker, SystemdError, SystemdPeer};
-use pilotd_proto::v1::{DhcpResponse, DiskResponse, ProcessResponse, UsersResponse};
+use pilotd_proto::v1::{DhcpResponse, DiskResponse, PortsResponse, ProcessResponse, UsersResponse};
 
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
@@ -43,6 +43,7 @@ pub struct NodeRecord {
     supports_dhcp: bool,
     supports_users: bool,
     supports_disk: bool,
+    supports_ports: bool,
     supports_system_logs: bool,
 }
 
@@ -60,6 +61,7 @@ pub struct NodeRegistry {
     pub(crate) process: SnapshotBroker<ProcessResponse>,
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
     pub(crate) users: SnapshotBroker<UsersResponse>,
+    pub(crate) ports: SnapshotBroker<PortsResponse>,
     pub(crate) disk: SnapshotBroker<DiskResponse>,
 }
 
@@ -107,6 +109,7 @@ impl NodeRegistry {
                 node.supports_dhcp = false;
                 node.supports_users = false;
                 node.supports_disk = false;
+                node.supports_ports = false;
                 node.supports_system_logs = false;
             }
         }
@@ -146,6 +149,7 @@ impl NodeRegistry {
                     supports_dhcp: hello.supports_dhcp,
                     supports_users: hello.supports_users,
                     supports_disk: hello.supports_disk,
+                    supports_ports: hello.supports_ports,
                     supports_system_logs: hello.supports_system_logs,
                 });
             if entry.session_id != hello.session_id {
@@ -178,6 +182,7 @@ impl NodeRegistry {
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_users = hello.supports_users;
             entry.supports_disk = hello.supports_disk;
+            entry.supports_ports = hello.supports_ports;
             entry.supports_system_logs = hello.supports_system_logs;
         }
     }
@@ -279,6 +284,27 @@ impl NodeRegistry {
             return Err(QueryError::Unsupported);
         }
         self.disk.peer(conn_id)
+    }
+
+    pub(crate) fn supports_ports_on(&self, node_id: &str, conn_id: &str) -> bool {
+        self.nodes
+            .lock()
+            .expect("node registry mutex poisoned")
+            .get(node_id)
+            .is_some_and(|node| node.supports_ports && node.conn_id.as_deref() == Some(conn_id))
+    }
+
+    pub(crate) fn ports_peer(
+        &self,
+        node_id: &str,
+    ) -> Result<(String, SnapshotPeer<PortsResponse>), QueryError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(QueryError::NotFound)?;
+        let conn_id = node.conn_id.as_deref().ok_or(QueryError::Offline)?;
+        if !node.supports_ports {
+            return Err(QueryError::Unsupported);
+        }
+        Ok((conn_id.to_owned(), self.ports.peer(conn_id)?))
     }
 
     pub(crate) fn supports_users_on(&self, node_id: &str, conn_id: &str) -> bool {

@@ -32,6 +32,7 @@ curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 
 - 弱机常规监控下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，Arch 安装包通过 systemd 授予监测所需权限。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
+- [软件包管理](docs/guide/packages.md)支持 Arch Linux 的 pacman 和 AUR。Arch Agent 新装和升级后默认允许所有 Hub 登录者修改系统软件，请先限制管理入口或在本机关闭写权限。
 - 在节点的[硬件资产](docs/guide/web-console.md#硬件资产)页按需查看 CPU、整机与主板、内存条、PCI、USB、网卡驱动和固件版本。序列号、UUID 和 MAC 需在 Agent 本机单独授权。
 - 在节点的[监听端口](docs/guide/web-console.md#监听端口)页查看 TCP 监听、UDP 绑定及最近变化，按进程或服务跳转管理。端口快照只在实时页面使用。
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。

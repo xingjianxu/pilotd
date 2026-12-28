@@ -15,6 +15,7 @@
 * **极低资源占用**：弱性能虚拟机处于常规监控时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，平均 CPU 占用低于 0.5%。
 * **零外部进程派生**：所有系统与网络指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、授权的本地文件及 eBPF 直接获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
 * **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、申请实时监控和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。[持久 Shell](guide/shell.md) 由本机独立的普通用户服务运行 Zellij，本机管理员指定账号并启用套接字后默认可用，Hub 可限制节点，Agent 可单独禁用且只转发受限套接字。监测开关默认允许，本机可逐项禁用。主动探测只使用本机允许的目标，Arch 包随附监测权限和 eBPF 程序，默认由 Agent 在本机选择观测点，可手工指定或关闭。
+* **软件包管理** 仅在本机策略允许时按需操作。Arch 包由独立的套接字服务处理 libalpm 事务和 AUR 隔离构建。Agent 不执行构建命令，Hub 无法指定命令、路径、镜像或执行账号。
 * **低写入放大**：高频实时指标与瞬时连接表仅驻留内存。SQLite 批量写入聚合结果、缺口和确认进度，避免频繁刷盘损耗软路由 SSD。
 * **逐核 CPU 按需采集**：启用 `sys` 时持续采集整机 CPU。只有实时分核心图表存在有效明细订阅时才读取和计算逐核计数。逐核 CPU 样本禁止进入普通指标流、断网缓冲、补传、持久化或降采样。
 * **紧凑且可管理的历史存储**：SQLite 指标层共用整数序列字典。按已结束时间桶降采样，限制索引重复存储，并对保留期、积压、容量及实际写入量持续观测。
@@ -155,6 +156,8 @@ pilotd/
 
 11. **硬件资产查询流（`HardwareAssetsStream`）** 在双方协商 `supports_hardware_assets` 后，使用当前控制连接的身份按请求 ID 读取有界的设备清单。基础信息和设备标识由本机分别授权。并发查询共享一次读取，完成后释放快照。
 
+12. **软件包流（`PackagesStream`）** 双方协商 `supports_packages` 后，按请求 ID 交换有界查询和任务操作。节点串行处理检查和变更，确认绑定原会话及连接。任务不进入遥测、补传或 Hub 历史。切页或隐藏后停止轮询。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -173,8 +176,10 @@ service PilotdService {
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
+  rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
+  rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
   rpc ShellStream(stream ShellFrame) returns (stream ShellFrame);
@@ -520,6 +525,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | 硬件健康 | 核对温度单位、风扇零转速、阈值和告警。验证同名芯片、无传感器、故障读数和历史告警峰值。 |
 | 内存分层 | 核对物理分层总量、共享缓存扣除、Swap 与参考线、跨批次采样及历史缺口。验证四图和实时独立切换、旧节点降级和切页释放 |
 | 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认允许、本机显式拒绝、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |
+| 软件包管理 | 隔离 Arch 节点从网页浏览、检查更新、升级和卸载，核对 pacman 事务。验证 AUR 递归依赖、审阅、普通用户构建和单独安装确认，覆盖锁、过期、跨会话、撤权、失败和断线不重放。 |
 | 持久 Shell | 隔离 systemd、Zellij 和浏览器验证首次创建、切页和 Hub/Agent 重启后 PID 与目录不变、确认结束后重建，检查默认启用、本机未配置、显式拒绝、并发、撤权和日志隐私 |
 | 远程终端 | 隔离 SSH 服务验证主机密钥、独立认证、PTY 交互、窗口调整、并发、慢客户端、登出与撤权。确认默认关闭，终端内容不进入 pilotd 日志或存储 |
 | 监听端口 | 隔离网络与 PID 命名空间，验证 TCP 和 UDP 双栈、共享归属、增减、权限及不完整快照、旧节点、跨节点拒绝、进程实例与服务跳转。核对暂停、隐藏及切页停止读取，快照不落盘、不补传。 |

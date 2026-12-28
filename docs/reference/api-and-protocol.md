@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的软件包和系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -13,6 +13,9 @@ service PilotdService {
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
+  rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
+  rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
+  rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
@@ -42,6 +45,7 @@ service PilotdService {
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
 | `ProcessStream` | `ProcessResponse`（请求 ID、结果 JSON 或错误码） | `ProcessRequest`（限定作用域的按需请求） |
 | `DhcpStream` | `DhcpResponse`（当前 IPv4 租约快照或错误码） | `DhcpRequest`（仅请求 ID） |
+| `PackagesStream` | `PackagesResponse`（请求 ID、有界结果或错误码） | `PackagesRequest`（请求 ID、会话标识和类型化操作） |
 | `ShellStream` | `ShellFrame`（本地 PTY 就绪、输出、状态） | `ShellFrame`（打开、输入、窗口大小、结束），单帧最多 16 KiB |
 | `TerminalStream` | `SshFrame`（本机 SSH 服务响应） | `SshFrame`（Hub SSH 客户端字节，每帧最多 16 KiB） |
 | `SystemdStream` | `SystemdResponse`（服务列表、操作结果或 journal 记录） | `SystemdRequest`（请求 ID、操作、单元名及游标） |
@@ -158,6 +162,22 @@ Hello 双方协商 `supports_process` 后，Agent 在当前控制连接上开通
 | `cancel` | `signal`、`ticket` | `status: cancelled` |
 
 `signal` 只接受 `TERM`、`KILL`、`STOP`、`CONT`。同一确认最多提交一次，确认或观察句柄最多保留 10 秒。目标不一致返回 409，目标受保护返回 403，过期或已提交的确认返回 410。结果未知时返回 504 和 `result_unknown`，请重新查询当前状态。
+
+### 软件包管理
+
+协商 `supports_packages` 后使用独立流，结果最多 2 MiB。下表路径相对于 `/api/v1/nodes/{node_id}/packages`，均要求登录，POST 还需 CSRF。响应禁止缓存。
+
+| 方法与路径 | 请求 |
+| --- | --- |
+| GET 根路径、GET `/search` | `q`、`source`、`reason`、`sort`、从零开始的 `page`，每页 50 条 |
+| GET `/detail` | `name` 和 `source`，已安装使用 `local` |
+| POST `/updates` | 开始检查更新 |
+| POST `/prepare` | JSON 字段 `action`、`name`、`source`、`recursive`。安装用 `install` 和仓库名或 `aur`，卸载用 `remove` 和 `local`，全系统升级用 `upgrade`、空包名和 `repo`。仅卸载可递归 |
+| GET `/tasks`、GET `/tasks/{id}` | 当前任务和最近 16 条内存记录，或指定任务 |
+| POST `/build`、POST `/commit` | 分别提交 `review` 和 `ready` 阶段的 `id`、`ticket`，仅原会话和节点连接可用 |
+| POST `/tasks/{id}/cancel` | 提交前申请取消 |
+
+未授权返回 403，确认失效或已经提交返回 409，忙时返回 429。写请求返回任务状态，完成结果以查询为准。超时或重连后先核对任务，不自动重放。参见[操作说明](../guide/packages.md)。
 
 ### 硬件资产
 

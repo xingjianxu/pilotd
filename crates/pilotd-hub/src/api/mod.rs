@@ -4,6 +4,7 @@ pub mod dto;
 mod monitor;
 mod names;
 pub mod overview;
+mod packages;
 mod peers;
 mod process;
 mod snapshot;
@@ -172,6 +173,7 @@ fn now_ms() -> i64 {
 
 pub fn build_router(state: WebState) -> Router {
     Router::new()
+        .nest("/api/v1/nodes/{node_id}/packages", packages::routes())
         .route("/healthz", get(healthz))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/session", get(get_session))

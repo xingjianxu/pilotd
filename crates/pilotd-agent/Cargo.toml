@@ -10,6 +10,7 @@ default = []
 ebpf = ["dep:aya"]
 
 [dependencies]
+pilotd-packages = { path = "../pilotd-packages" }
 futures-util = { version = "0.3", features = ["sink"] }
 aya = { workspace = true, optional = true }
 hyper-util.workspace = true

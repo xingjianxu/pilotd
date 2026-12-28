@@ -9,6 +9,10 @@
 
 两个子包分别声明各自的 `sysusers.d` 与 `tmpfiles.d` 文件，可单独安装任意一个或同时安装，互不冲突。
 
+## 软件包管理
+
+Agent 包提供 `pilotd-packages`、配套 systemd 服务、套接字和 Agent 的 `20-packages.conf`。构建时需要与 pacman 匹配的 libalpm。安装或升级后重启 Agent，套接字按需激活服务。系统默认允许所有 Hub 登录者管理 pacman 和 AUR 包。启动前务必限制 Hub 访问，并检查 [本机软件包策略](../../docs/guide/packages.md) 和 `.pacnew`。需要禁用管理时设置 `[packages]` 下的 `allow_manage = false`。
+
 ## 构建依赖
 
 在 Arch Linux 主机或容器上安装：

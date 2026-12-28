@@ -281,6 +281,7 @@ async fn run_transport_loop(
         cfg.proc_root(),
         cfg.sys_root(),
     ));
+    let packages = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let ports = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
@@ -353,6 +354,8 @@ async fn run_transport_loop(
 
         // Advertise only a locally provisioned socket, without activating the service.
         use std::os::unix::fs::FileTypeExt;
+        let supports_packages =
+            fs::symlink_metadata(pilotd_packages::SOCKET).is_ok_and(|m| m.file_type().is_socket());
         let supports_shell = cfg.policy.allow_shell
             && cfg
                 .policy
@@ -384,6 +387,7 @@ async fn run_transport_loop(
             supports_disk: true,
             supports_hardware_assets: true,
             supports_ports: true,
+            supports_packages,
         };
         let _ = ctrl_tx
             .send(AgentControl {
@@ -543,6 +547,13 @@ async fn run_transport_loop(
                 client.clone(),
                 conn_id.clone(),
                 scanner.clone(),
+            ))
+        });
+        let packages_task = (supports_packages && hello_ack.supports_packages).then(|| {
+            tokio::spawn(packages.clone().run_packages(
+                client.clone(),
+                conn_id.clone(),
+                cfg.packages,
             ))
         });
         let ports_task = hello_ack.supports_ports.then(|| {
@@ -960,6 +971,7 @@ async fn run_transport_loop(
             dhcp_task,
             hardware_task,
             ports_task,
+            packages_task,
             disk_task,
             users_task,
             process_task,

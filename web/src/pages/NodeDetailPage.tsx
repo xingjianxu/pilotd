@@ -51,6 +51,7 @@ import { Users } from "./Users";
 import { DomainsPanel } from "./DomainsPanel";
 import type { ProcessTarget } from "../api/process";
 import { ListeningPorts } from "./ListeningPorts";
+import { Packages } from "./Packages";
 import { FlowPanel } from "./FlowPanel";
 import { TopologyPanel } from "./TopologyPanel";
 import { TopologySnapshot } from "./TopologySnapshot";
@@ -1316,6 +1317,8 @@ export function NodeDetailPage({
             <RemoteTerminal key={nodeId + ":" + subTab} nodeId={nodeId} csrfToken={csrfToken}
               shell={subTab === "shell"} online={node?.online === true} />
           </Suspense>
+        ) : subTab === "packages" ? (
+          <Packages key={nodeId} nodeId={nodeId} csrfToken={csrfToken} online={node?.online === true} hidden={pageHidden} />
         ) : subTab === "agent" ? (
             <AgentDiagnostics key={nodeId} nodeId={nodeId} csrfToken={csrfToken}
               active={!pageHidden && node?.online === true && wsState === "connected"} theme={theme} />

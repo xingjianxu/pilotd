@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/pilotd-packages",
     "crates/pilotd-proto",
     "crates/pilotd-ebpf-common",
     "crates/pilotd-ebpf",
@@ -8,6 +9,7 @@ members = [
     "crates/pilotd-hub",
 ]
 default-members = [
+    "crates/pilotd-packages",
     "crates/pilotd-proto",
     "crates/pilotd-agent",
     "crates/pilotd-hub",

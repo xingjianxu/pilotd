@@ -337,7 +337,7 @@ else
     bash -euo pipefail -c '
       pacman-key --init >/dev/null 2>&1 || true
       pacman-key --populate archlinux >/dev/null 2>&1 || true
-      pacman -Syu --needed --noconfirm base-devel rust nodejs pnpm protobuf
+      pacman -Syu --needed --noconfirm base-devel rust nodejs pnpm protobuf arch-install-scripts
 
       id -u builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
       builder_uid="$(id -u builder)"

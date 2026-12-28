@@ -31,6 +31,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub process: ProcessConfig,
     #[serde(default)]
+    pub packages: pilotd_packages::Policy,
+    #[serde(default)]
     pub limits: LimitsConfig,
     #[serde(default)]
     pub probe: ProbeConfig,

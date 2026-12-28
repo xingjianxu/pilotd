@@ -689,6 +689,37 @@ impl Snapshot for DiskResponse {
     }
 }
 
+impl Snapshot for pilotd_proto::v1::PackagesResponse {
+    type Request = pilotd_proto::v1::PackagesRequest;
+    fn bind(r: &mut Self::Request, id: u64) {
+        r.request_id = id;
+    }
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.reply_json.len() > pilotd_packages::LIMIT {
+            return Err(QueryError::Failed);
+        }
+        match self.error.as_str() {
+            "unsupported" => return Err(QueryError::Unsupported),
+            "unavailable" => return Err(QueryError::Unavailable),
+            _ => check_error(&self.error)?,
+        }
+        Ok(self)
+    }
+}
+
+impl SnapshotPeer<pilotd_proto::v1::PackagesResponse> {
+    pub(crate) async fn package(
+        &self,
+        request: pilotd_proto::v1::PackagesRequest,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<pilotd_proto::v1::PackagesResponse, QueryError> {
+        self.send(request, true, authorize).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

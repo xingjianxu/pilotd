@@ -31,6 +31,9 @@ allow_shell = true
 # terminal_ssh_port = 2222
 # Read-only device, mount path and Btrfs subvolume snapshots for signed-in Hub users.
 allow_disk_query = true
+# Live TCP listeners and unconnected UDP bindings in this network namespace.
+# Process attribution also requires process.allow_list and process.allow_fd_summary.
+allow_ports_query = true
 # Local accounts, login sources and session history. Restrict the Hub to trusted networks.
 allow_users_query = true
 allow_ebpf_tc = true

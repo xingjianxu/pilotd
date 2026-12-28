@@ -344,6 +344,17 @@ impl PilotdService for MockHub {
         panic!("agent must not open disk stream without negotiation");
     }
 
+    type PortsStreamStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::PortsRequest, Status>> + Send>,
+    >;
+
+    async fn ports_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::PortsResponse>>,
+    ) -> Result<Response<Self::PortsStreamStream>, Status> {
+        panic!("agent must not open ports stream without negotiation");
+    }
+
     type UsersStreamStream = Pin<
         Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::UsersRequest, Status>> + Send>,
     >;
@@ -430,6 +441,7 @@ impl PilotdService for MockHub {
                                 supports_system_logs: false,
                                 supports_users: false,
                                 supports_disk: false,
+                                supports_ports: false,
                             })),
                         }))
                         .await;

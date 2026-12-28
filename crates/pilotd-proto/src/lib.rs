@@ -2,6 +2,12 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 
+pub mod ports_limits {
+    pub const MAX_ENDPOINTS: usize = 2000;
+    pub const MAX_OWNERS: usize = 4096;
+    pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+}
+
 pub const MAX_USERS_BYTES: usize = 512 * 1024;
 pub const MAX_USERS_ROWS: usize = 1024;
 

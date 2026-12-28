@@ -417,6 +417,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                 supports_system_logs: true,
                 supports_users: true,
                 supports_disk: true,
+                supports_ports: true,
                 protocol_version: PROTOCOL_VERSION,
                 ..Default::default()
             })),
@@ -432,6 +433,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_system_logs
                     && a.supports_dhcp
                     && a.supports_users
+                    && a.supports_ports
                     && a.supports_disk
             );
             a.conn_id
@@ -533,6 +535,62 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
     assert!(serde_json::from_str::<Value>(&body).unwrap()["session"].is_string());
+
+    let process_session = serde_json::from_str::<Value>(&body).unwrap()["session"].clone();
+    let ports = "/api/v1/nodes/node-a/ports";
+    let (status, ..) = http_h1_request(port, "GET", ports, vec![], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, ..) =
+        http_h1_request(port, "GET", "/api/v1/nodes/node-b/ports", cookie(), None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let (_other, other_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_ports_stream(&conn_id_a, other_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (ports_tx, ports_rx) = mpsc::channel(2);
+    let mut incoming = client_a
+        .open_ports_stream(&conn_id_a, ports_rx)
+        .await
+        .unwrap();
+    let respond = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), incoming.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        // Two concurrent users share one read. A different request ID cannot fulfill it.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        ports_tx
+            .send(pilotd_proto::v1::PortsResponse {
+                request_id: req.request_id + 1,
+                error: "denied".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        ports_tx
+            .send(pilotd_proto::v1::PortsResponse {
+                request_id: req.request_id,
+                collected_at_secs: 101,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    };
+    let read_ports = || http_h1_request(port, "GET", ports, cookie(), None);
+    let ((), first, second) = tokio::join!(respond, read_ports(), read_ports());
+    for (status, headers, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["cache-control"], "no-store");
+        let result = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(result["session"], process_session);
+        assert_eq!(result["endpoints"], json!([]));
+    }
 
     let users = "/api/v1/nodes/node-a/users/accounts";
     for (url, expected) in [

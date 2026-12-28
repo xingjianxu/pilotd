@@ -8,9 +8,9 @@ use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer
 use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode, ErrorNotice, FlowSnapshot,
-    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, ProcessRequest, ProcessResponse,
-    ShellFrame, SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest,
-    UsersResponse,
+    FlowStreamAck, HelloAck, HubControl, MetricAck, ModuleConfig, PortsRequest, PortsResponse,
+    ProcessRequest, ProcessResponse, ShellFrame, SshFrame, SystemdRequest, SystemdResponse,
+    TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -297,6 +297,7 @@ impl PilotdService for PilotdGrpcService {
         Pin<Box<dyn tokio_stream::Stream<Item = Result<MetricAck, Status>> + Send>>;
 
     type UsersStreamStream = SnapshotStream<UsersRequest>;
+    type PortsStreamStream = SnapshotStream<PortsRequest>;
     type DiskStreamStream = SnapshotStream<DiskRequest>;
     type ShellStreamStream = SnapshotStream<ShellFrame>;
     type TerminalStreamStream = SnapshotStream<SshFrame>;
@@ -476,6 +477,7 @@ impl PilotdService for PilotdGrpcService {
                                     && hello.supports_system_logs,
                                 supports_users: hello.supports_users,
                                 supports_disk: hello.supports_disk,
+                                supports_ports: hello.supports_ports,
                                 supports_realtime_metrics: true,
                             })),
                         };
@@ -857,6 +859,13 @@ impl PilotdService for PilotdGrpcService {
         request: Request<Streaming<DiskResponse>>,
     ) -> Result<Response<Self::DiskStreamStream>, Status> {
         self.open_snapshot(request, &self.nodes.disk, NodeRegistry::supports_disk_on)
+    }
+
+    async fn ports_stream(
+        &self,
+        request: Request<Streaming<PortsResponse>>,
+    ) -> Result<Response<Self::PortsStreamStream>, Status> {
+        self.open_snapshot(request, &self.nodes.ports, NodeRegistry::supports_ports_on)
     }
 
     async fn users_stream(

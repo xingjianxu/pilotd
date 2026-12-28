@@ -1265,6 +1265,7 @@ pub fn export_all_ts_types(out_dir: &Path) -> Result<(), Box<dyn std::error::Err
     NodeConfigsListResponseDto::export_all_to(out_dir)?;
     UpdateNodeConfigRequestDto::export_all_to(out_dir)?;
     UsersSnapshotDto::export_all_to(out_dir)?;
+    PortsResponseDto::export_all_to(out_dir)?;
     DiskResponseDto::export_all_to(out_dir)?;
     DhcpResponseDto::export_all_to(out_dir)?;
     SystemdServicesResponseDto::export_all_to(out_dir)?;
@@ -1332,4 +1333,34 @@ pub struct LanPeersDto {
     #[ts(type = "number")]
     pub last_ms: i64,
     pub offline: bool,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct PortOwnerDto {
+    pub pid: u32,
+    pub start_ticks: String,
+    pub name: String,
+    pub user: String,
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct PortEndpointDto {
+    pub protocol: String,
+    pub address: String,
+    pub port: u32,
+    pub ifindex: u32,
+    pub owners: Vec<PortOwnerDto>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct PortsResponseDto {
+    pub session: String,
+    #[ts(type = "number")]
+    pub collected_at_secs: i64,
+    pub endpoints: Vec<PortEndpointDto>,
+    pub partial: bool,
+    pub truncated: bool,
+    pub owners_restricted: bool,
+    pub owners_partial: bool,
 }

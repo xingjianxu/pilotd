@@ -276,6 +276,7 @@ async fn run_transport_loop(
         super::process::ProcessWorker::new(cfg.clone(), status.clone(), scheduler.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let users = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let ports = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let disk = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let session_id = generate_session_id();
     let sess_prefix = session_prefix(&session_id);
@@ -376,6 +377,7 @@ async fn run_transport_loop(
             supports_system_logs: true,
             supports_users: true,
             supports_disk: true,
+            supports_ports: true,
         };
         let _ = ctrl_tx
             .send(AgentControl {
@@ -528,6 +530,14 @@ async fn run_transport_loop(
                 conn_id.clone(),
                 cfg.systemd.clone(),
                 cfg.dbus_socket(),
+            ))
+        });
+        let ports_task = hello_ack.supports_ports.then(|| {
+            tokio::spawn(ports.clone().run_ports(
+                client.clone(),
+                conn_id.clone(),
+                cfg.process.clone(),
+                cfg.systemd.clone(),
             ))
         });
         let disk_task = hello_ack
@@ -935,6 +945,7 @@ async fn run_transport_loop(
         }
         for task in [
             dhcp_task,
+            ports_task,
             disk_task,
             users_task,
             process_task,

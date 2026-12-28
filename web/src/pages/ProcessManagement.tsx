@@ -71,6 +71,7 @@ type Props = {
   cpuLabel: string;
   memoryLabel: string;
   loadLabel: string;
+  initialTarget?: ProcessTarget;
   onDiagnostics?: () => void;
   onService?: (unit: string, showLogs: boolean) => void;
 };
@@ -420,12 +421,14 @@ function ProcessTable({
 }
 
 export function ProcessManagement({
-  nodeId, csrfToken, online, connected, pageHidden, theme, cpuLabel, memoryLabel, loadLabel, onDiagnostics, onService,
+  nodeId, csrfToken, online, connected, pageHidden, theme, cpuLabel, memoryLabel, loadLabel, onDiagnostics, onService, initialTarget,
 }: Props) {
   const searchRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const compact = useCompactLayout(920);
   const [detailOpen, setDetailOpen] = useState(false);
+  const requestedTarget = useRef(initialTarget);
+  const [targetMissing, setTargetMissing] = useState(false);
   const pendingFocus = useRef<string | null>(null);
   const lastFrame = useRef<ProcessSnapshot | null>(null);
   const [frame, setFrame] = useState<ListFrame | null>(null);
@@ -533,6 +536,23 @@ export function ProcessManagement({
     if (frame && !paused) setSelection((previous) => updateSelection(previous, frame));
   }, [frame, paused]);
 
+  // Consume the link once. Never let a reused PID or a later connection take its place.
+  useEffect(() => {
+    const target = requestedTarget.current;
+    if (!snapshot || !target) return;
+    requestedTarget.current = undefined;
+    const row = snapshot.session === target.session && snapshot.rows.find((r) =>
+      r.pid === target.pid && r.start_ticks === target.start_ticks);
+    if (!row) {
+      setTargetMissing(true);
+      return;
+    }
+    const at = snapshot.sampled_at_ms;
+    setShowKernel(!!row.kernel_thread);
+    setSelection({ target, row, seenAt: at, samples: [processSample(row, at)], following: true });
+    setDetailOpen(true);
+  }, [snapshot]);
+
   const search = searchValue.trim().toLowerCase();
   const filtering = Boolean(search || userFilter || stateFilter);
   const memTotal = snapshot?.mem_total_bytes ?? null;
@@ -584,6 +604,7 @@ export function ProcessManagement({
 
   function select(item: ProcessListItem, revealDetail = false) {
     if (!snapshot) return;
+    setTargetMissing(false);
     if (revealDetail) setDetailOpen(true);
     if (item.key === selectedKey) return;
     const at = snapshot.sampled_at_ms;
@@ -834,6 +855,7 @@ export function ProcessManagement({
           <span><span className="muted">进程 / 线程</span> <strong>{rows.length} / {summary.threads ?? "—"}</strong></span>
         </div>
       )}
+      {targetMissing && <Alert tone="warning" title="未找到端口对应的原进程实例。请返回监听端口页重新核对。" />}
       {error && <Alert tone="warning" title={error.label} />}
       {snapshot?.incomplete && <Alert tone="warning" title="扫描覆盖不完整。进程数量和排序只覆盖本次可见范围。" />}
       {snapshot?.truncated && <Alert tone="warning" title="返回的进程列表已截断。搜索和排序只覆盖已返回项。" />}

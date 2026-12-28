@@ -49,6 +49,8 @@ import {
 } from "../stores/overviewStore";
 import { Users } from "./Users";
 import { DomainsPanel } from "./DomainsPanel";
+import type { ProcessTarget } from "../api/process";
+import { ListeningPorts } from "./ListeningPorts";
 import { FlowPanel } from "./FlowPanel";
 import { TopologyPanel } from "./TopologyPanel";
 import { TopologySnapshot } from "./TopologySnapshot";
@@ -231,10 +233,18 @@ export function NodeDetailPage({
   onFlowPausedChange,
 }: Props) {
   const [clockTick, setClockTick] = useState(() => Date.now());
+  const [processTarget, setProcessTarget] = useState<{ nodeId: string; target: ProcessTarget }>();
+  useEffect(() => {
+    if (subTab !== "processes" || processTarget?.nodeId !== nodeId) setProcessTarget(undefined);
+  }, [nodeId, processTarget?.nodeId, subTab]);
   const [serviceTarget, setServiceTarget] = useState<{ nodeId: string; unit: string; showLogs: boolean }>();
   useEffect(() => {
     if (subTab !== "systemd" || serviceTarget?.nodeId !== nodeId) setServiceTarget(undefined);
   }, [nodeId, serviceTarget?.nodeId, subTab]);
+  function openService(unit: string, showLogs = false) {
+    setServiceTarget({ nodeId, unit, showLogs });
+    onSubTabChange("systemd");
+  }
   const [selectedCpu, setSelectedCpu] = useState<string>("total");
   const [selectedIface, setSelectedIface] = useState<string>("");
   const [detailSeries, setDetailSeries] = useState<NodeDetailSeriesDto | null>(null);
@@ -885,7 +895,7 @@ export function NodeDetailPage({
   const showTopology = subTab === "topology" || subTab === "wireguard";
   const showNames = !pageHidden && node?.online && (subTab === "flows" || showTopology
     || (subTab === "clients" && !clientsHistoryMode));
-  const realtimeOnly = subTab === "processes" || subTab === "flows" || subTab === "agent";
+  const realtimeOnly = subTab === "ports" || subTab === "processes" || subTab === "flows" || subTab === "agent";
   const issues = node?.modules.filter(m => ["degraded", "error", "permission_denied"].includes(m.state)) ?? [];
   const domains = domainsHistoryMode ? domainsHistory : domainsLive;
   const sharedChart = {
@@ -1208,6 +1218,13 @@ export function NodeDetailPage({
             realtime={detailSeries?.node_id === nodeId ? detailSeries.memory : undefined}
             failed={memoryError}
           />
+        ) : subTab === "ports" ? (
+          <ListeningPorts key={nodeId} nodeId={nodeId} online={node?.online === true}
+            connected={wsState === "connected"} pageHidden={pageHidden} onService={openService}
+            onProcess={(target) => {
+              setProcessTarget({ nodeId, target });
+              onSubTabChange("processes");
+            }} />
         ) : subTab === "flows" ? (
           <FlowPanel live={liveFlow} paused={flowPaused} onPause={onFlowPausedChange}
             online={node?.online === true} connected={wsState === "connected"}
@@ -1314,10 +1331,8 @@ export function NodeDetailPage({
               cpuLabel={node ? formatPercentDatum(node.cpu_utilization) : "—"}
               memoryLabel={node ? formatPercentDatum(node.mem_used_pct) : "—"}
               loadLabel={node?.load_1m?.quality === "ok" ? node.load_1m.value?.toFixed(2) ?? "—" : "—"}
-              onService={(unit, showLogs) => {
-                setServiceTarget({ nodeId, unit, showLogs });
-                onSubTabChange("systemd");
-              }}
+              onService={openService}
+              initialTarget={processTarget?.nodeId === nodeId ? processTarget.target : undefined}
             />
         ) : subTab === "dhcp" ? (
           <DhcpLeases key={nodeId} nodeId={nodeId} online={node?.online === true} pageHidden={pageHidden} />

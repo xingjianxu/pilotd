@@ -274,3 +274,24 @@ fn namespace_root_disallows_direct_signals() {
             .managed
     );
 }
+
+#[test]
+fn port_owner_omits_excluded_and_uncertain_services() {
+    let fixture = Fixture::new();
+    fixture.add(555, "0::/system.slice/worker@a.service\n");
+    let dir = ProcessDir::open_under(&fixture.0, 555).unwrap();
+    let users = HashMap::from([(1000, "worker".to_string())]);
+    let owner = dir
+        .port_owner(&SystemdConfig::default(), &users)
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.unit.as_deref(), Some("worker@a.service"));
+    assert_eq!(owner.user, "worker");
+    let cfg = SystemdConfig {
+        exclude: vec!["worker@*.service".into()],
+        ..Default::default()
+    };
+    assert!(dir.port_owner(&cfg, &users).unwrap().is_none());
+    fs::write(fixture.0.join("555/cgroup"), "0::/\n").unwrap();
+    assert!(dir.port_owner(&cfg, &users).is_err());
+}

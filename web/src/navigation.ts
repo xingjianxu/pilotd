@@ -1,7 +1,7 @@
 import {
   ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
   Globe, HardDrive, KeyRound, ListTree, MemoryStick,
-  MonitorCog, Network, ScrollText, ServerCog,
+  MonitorCog, Network, Plug, ScrollText, ServerCog,
   SlidersHorizontal, SquareTerminal, Terminal, Thermometer, Users, Waypoints,
 } from "lucide-react";
 import { monitors } from "./pages/monitors";
@@ -20,6 +20,7 @@ export const groups = [
     { id: "disks", title: "磁盘", icon: HardDrive },
   ] },
   { title: "网络", items: [
+    { id: "ports", title: "监听端口", icon: Plug },
     { id: "flows", title: "实时连接明细", icon: Waypoints },
     { id: "clients", title: "内网设备", icon: ChartPie },
     { id: "domains", title: "域名流量", icon: Globe },

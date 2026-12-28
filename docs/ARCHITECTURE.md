@@ -151,6 +151,8 @@ pilotd/
 
 9. **持久 Shell 流（`ShellStream`）** 双方协商 `supports_shell` 后，每条流服务一个 Zellij 客户端。Hub 校验 Web 会话、Origin、CSRF 和节点授权。节点 systemd 按需启动 `pilotd-shell`，以本机固定账号分配 PTY。所有登录者共享该节点的 `pilotd` 会话，断开时分离，确认结束后删除。禁止下发用户、命令或服务路径。
 
+10. **监听端口查询流（`PortsStream`）** 双方协商 `supports_ports` 后在当前连接按请求 ID 交换快照。Hub 合并并发读取，最后一个请求结束即释放结果。Agent 只保留限频时刻，端口明细不进入遥测、补传、状态文件、日志、SQLite 或浏览器持久存储。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -168,6 +170,7 @@ service PilotdService {
   rpc FlowStream(stream FlowSnapshot) returns (FlowStreamAck);
   rpc CpuDetailStream(stream CpuDetailSnapshot) returns (CpuDetailStreamAck);
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
+  rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc DhcpStream(stream DhcpResponse) returns (stream DhcpRequest);
   rpc TerminalStream(stream SshFrame) returns (stream SshFrame);
@@ -295,6 +298,8 @@ max_flow_entries = 2000
 | `ebpf_net` | 纯 Rust Aya，TC 观测终端和策略流量，`cgroup_skb` 观测本机服务。权限见第 5 节 | 按观测点、方向、终端 IP、可确认的策略标记或 cgroup 计量。报告 Map 使用率、淘汰、缺口和覆盖状态。使用事件通道时另报 `kernel_ring_drops`。 |
 
 **按需用户与登录快照**。Agent 默认开启 `policy.allow_users_query`。双方协商 `supports_users` 后，Hub 通过当前连接的 `UsersStream` 请求单个视图。Agent 从固定的本地账户和登录记录、logind 系统总线或已授权的 journal 中提取展示字段，按请求限制并发、扫描量和回包大小。没有定时采集、遥测、补传或明细落库。来源、覆盖和限制见[用户与登录](guide/web-console.md#用户与登录)。
+
+**按需监听端口快照**。Agent 仅在本机 `policy.allow_ports_query` 允许时，通过 [SOCK_DIAG](https://man7.org/linux/man-pages/man7/sock_diag.7.html) 读取当前网络命名空间内的 TCP 监听和无对端 UDP 绑定。按协议、地址、端口、绑定接口聚合，仅在进程和描述符查看均获准时将套接字 inode 与 [进程描述符](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html) 匹配，复核服务排除规则。分别报告端口和归属的覆盖情况。浏览器仅比较同一连接的相邻完整快照，进程跳转复用进程实例标识，所有控制仍通过原有管理入口。
 
 **按需磁盘快照**。双方在 Hello 中协商 `supports_disk`，Agent 仅在本机 `policy.allow_disk_query` 允许时响应当前连接上的请求。直接读取 sysfs 块设备关系、主机挂载表及 Btrfs 成员和 qgroup 信息，通过校验挂载身份后的文件描述符读取容量。主机挂载表不可读时改用 Agent 视图并标记覆盖不完整。一个文件系统只报告一份容量，已挂载的 Btrfs 子卷按文件系统和子卷 ID 区分。查询有并发、时限及响应大小限制，结果不进入遥测、补传或持久化流程。
 
@@ -441,7 +446,7 @@ Hub 启动时读取 `storage.retention_10s_hours`、`storage.retention_5m_days`�
 3. **明细标签页**：内存默认同屏展示日、周、月、年四个区间，单独切换整机实时内存。「内网设备」按节点内的 MAC 合并各网络和 IP 的流量，MAC 未知时按网络和 IP 区分。展开设备可查看各对端的双向速率、历史曲线和收发量。其余标签展示终端实时及 30 天流量排行、可用的策略流量和观测覆盖状态。打开实时连接页才订阅获准明细，标出过滤、截断和聚合覆盖。暂停后只筛选浏览器冻结的快照。「域名流量」区分已识别域名、其他域名（`other`）和未归属流量（`unknown`），并显示覆盖率。
 4. **节点配置与安全管理页**：下发采集周期和开关，显示期望配置、实际生效值及本地策略拒绝原因。同一登录会话的配置草稿按节点保存在标签页内存中。签发 Token 时显式选择有效期或永不过期，轮换与吊销前确认目标和影响。诊断区展示预采样的 SQLite 容量与写入统计、缓冲积压、缺口和丢弃统计。历史保留期显示 Hub 当前生效值，修改由 Hub 配置完成。
 
-控制台默认跟随系统配色，手动选择的主题保存在浏览器中。节点概览、磁盘 I/O、PSI 与硬件健康共用时间范围。内存、内网设备和域名流量使用各自的时间模式。连接明细、进程和 Agent 诊断只提供实时视图，切入时恢复实时订阅。图表在样本不足时提示等待或标出有限时间范围，发送用蓝色，接收用青色，配合方向文字和固定读数区。
+控制台默认跟随系统配色，手动选择的主题保存在浏览器中。节点概览、磁盘 I/O、PSI 与硬件健康共用时间范围。内存、内网设备和域名流量使用各自的时间模式。监听端口、连接明细、进程和 Agent 诊断只提供实时视图，切入时恢复实时订阅。图表在样本不足时提示等待或标出有限时间范围，发送用蓝色，接收用青色，配合方向文字和固定读数区。
 
 界面按各项能力显示未授权、不支持、权限不足、采集失败、覆盖不完整、无数据、离线及真实零值。`basic` 和 `router` 在可用范围内显示 Conntrack，连接明细受本地授权。`router-ebpf` 分别显示 TC、cgroup 和域名分析的实际状态。扩展能力挂载失败不影响基础采集或其他有效挂载。已过期的快照标注采集时间，断点不插值。验证 `@bixlab/mtone` 的主题变量、虚拟滚动能力和大表刷新成本，再确定表格实现。
 
@@ -511,6 +516,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | 用户与登录 | 对照本地账户、组、最后登录、当前会话、登录历史和失败事件。验证默认允许、本机显式拒绝、旧节点、跨节点拒绝、来源降级、截断、切页和断线。核对口令、原始日志和未请求视图不随快照传输 |
 | 持久 Shell | 隔离 systemd、Zellij 和浏览器验证首次创建、切页和 Hub/Agent 重启后 PID 与目录不变、确认结束后重建，检查默认启用、本机未配置、显式拒绝、并发、撤权和日志隐私 |
 | 远程终端 | 隔离 SSH 服务验证主机密钥、独立认证、PTY 交互、窗口调整、并发、慢客户端、登出与撤权。确认默认关闭，终端内容不进入 pilotd 日志或存储 |
+| 监听端口 | 隔离网络与 PID 命名空间，验证 TCP 和 UDP 双栈、共享归属、增减、权限及不完整快照、旧节点、跨节点拒绝、进程实例与服务跳转。核对暂停、隐藏及切页停止读取，快照不落盘、不补传。 |
 | 进程管理 | 隔离 PID 命名空间内验证列表、树、筛选、跟随、权限、并发共享、暂停和退出，覆盖旧节点与跨节点拒绝。核对日志、状态和历史无进程明细 |
 | 进程操作 | 在非 root 隔离场景验证同 UID 白名单、TERM/KILL/STOP/CONT、受保护目标、确认过期、重复提交、跨会话、PID 实例变化和断线。只对测试进程发送信号 |
 | 磁盘与分区 | 对照真实设备和挂载表验证未挂载分区、绑定挂载、共享容量、子卷配额及降级。核对本地关闭、旧节点、跨节点拒绝、断线和切页停止查询 |

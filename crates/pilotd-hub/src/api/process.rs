@@ -17,6 +17,10 @@ use tracing::info;
 
 use crate::snapshot::QueryError;
 
+pub(super) fn connection_session(conn_id: &str) -> String {
+    URL_SAFE_NO_PAD.encode(digest(&SHA256, conn_id.as_bytes()))
+}
+
 static READERS: Semaphore = Semaphore::const_new(64);
 static NEXT_ACTION_AUDIT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -86,7 +90,7 @@ pub(super) async fn query(
             Ok(peer) => peer,
             Err(error) => return request_error(error),
         };
-        let session = URL_SAFE_NO_PAD.encode(digest(&SHA256, conn_id.as_bytes()));
+        let session = connection_session(&conn_id);
         if target.is_some() && query.session.as_deref() != Some(&session) {
             return json_error(StatusCode::CONFLICT, "stale_target");
         }
@@ -441,7 +445,7 @@ async fn run_action(
             return request_error(error);
         }
     };
-    let expected_session = URL_SAFE_NO_PAD.encode(digest(&SHA256, conn_id.as_bytes()));
+    let expected_session = connection_session(&conn_id);
     if action.session != expected_session {
         if let Some(audit) = &mut audit {
             audit.result = "target_changed";

@@ -11,6 +11,7 @@ pub mod ebpf_cgroup;
 pub mod hwmon;
 pub mod lan_clients;
 pub mod netlink;
+pub(crate) mod ports;
 pub mod probe;
 pub(crate) mod process;
 pub(crate) mod process_actions;

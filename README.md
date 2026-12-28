@@ -32,6 +32,7 @@ curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 
 - 弱机常规监控下 `pilotd-agent` 采用 Tokio `current-thread` 运行时，目标 RSS 10 MB 量级，Arch 安装包通过 systemd 授予监测所需权限。
 - 所有指标直接读取 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket 与可选 Aya eBPF，禁止周期性 `fork` 外部命令。
+- 在节点的[监听端口](docs/guide/web-console.md#监听端口)页查看 TCP 监听、UDP 绑定及最近变化，按进程或服务跳转管理。端口快照只在实时页面使用。
 - 在节点详情的 DHCP 页面只读查看和搜索 dnsmasq IPv4 租约。Agent 默认[自动查找租约文件](docs/reference/agent-config.md#在-hub-查看-ipv4-租约)。
 - 默认监控所有系统服务，支持启停和查看 journal。可在 [Agent 配置](docs/reference/agent-config.md) 用通配符排除服务，日志正文不另存。
 - gRPC 控制、指标、连接、逐核及服务管理流分离，有界断网缓冲与累计 ACK 幂等补传。

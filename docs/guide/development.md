@@ -42,6 +42,10 @@
 | `./scripts/deploy-dev.sh` | 串行部署至 `/data/pilotd/dev/runtime/`（含互斥锁、防回退、原子替换与失败回滚） |
 | `./scripts/dev-ctl.sh` | 独立管理开发实例：`{start|stop|restart} [hub|agent|all]`、`status`、`version`、`health` |
 
+## 监听端口回归测试
+
+调试构建后，在允许创建用户、PID 和网络命名空间的 Linux 上运行 `PILOTD_TEST_PORTS=1 ./scripts/test-e2e.sh`。需要 iproute2、util-linux、Python 3、curl 和 jq。将 `PILOTD_TEST_PRE_PORTS_AGENT` 指向不支持端口查询的旧版 Agent 可检查兼容性。配置 `PILOTD_PLAYWRIGHT_CORE` 和 `PILOTD_CHROMIUM` 后同时核验桌面和移动页面、实时变化与管理跳转。
+
 ## 内网设备与 PPPoE 回归测试
 
 在具备免交互 sudo、iproute2、nftables、Python 3、内核 BTF 和 eBPF 工具链的 Linux 主机运行 `PILOTD_TEST_LAN_PEERS=1 bash tests/e2e/lan-peers.sh`，验证手动配置的双出口。另设 `PILOTD_TEST_PPPOE=1` 在隔离网络中建立 Linux PPPoE 会话，验证自动选择 LAN、IPv4 NAT 和 IPv6 转发。设为 `ambiguous` 验证多个 LAN 候选时停止自动挂载。后两项还需 x86_64、`/dev/ppp`、PPPoE 和 Netkit 支持。设置 `PILOTD_PLAYWRIGHT_CORE` 与 `PILOTD_CHROMIUM` 可同时验证网页。

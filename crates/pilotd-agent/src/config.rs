@@ -266,6 +266,7 @@ pub struct PolicyConfig {
     pub shell_socket: PathBuf,
     pub terminal_ssh_port: Option<std::num::NonZeroU16>,
     pub allow_disk_query: bool,
+    pub allow_ports_query: bool,
     pub allow_ebpf_tc: bool,
     pub allow_ebpf_cgroup: bool,
     pub allow_conntrack_details: bool,
@@ -285,6 +286,7 @@ impl Default for PolicyConfig {
             shell_socket: "/run/pilotd-shell.sock".into(),
             terminal_ssh_port: None,
             allow_disk_query: true,
+            allow_ports_query: true,
             allow_ebpf_tc: true,
             allow_ebpf_cgroup: true,
             allow_conntrack_details: true,
@@ -947,7 +949,9 @@ uds_path = "/run/pilotd/hub.sock"
             assert_eq!(cfg.profile_name(), "router-ebpf");
             assert!(cfg.collector.enable_all_by_default);
             let policy = cfg.policy;
-            assert!(policy.allow_disk_query && policy.allow_users_query);
+            assert!(
+                policy.allow_disk_query && policy.allow_ports_query && policy.allow_users_query
+            );
             assert!(policy.allow_dhcp_query && policy.allow_dhcp_leases);
             assert!(policy.allow_ebpf_tc && policy.allow_ebpf_cgroup);
             assert!(policy.allow_conntrack_details && policy.allow_domain_tracking);
@@ -987,10 +991,15 @@ uds_path = "/run/pilotd/hub.sock"
     #[test]
     fn explicit_denials_do_not_change_unrelated_defaults() {
         let policy: PolicyConfig = toml::from_str(
-            "allow_disk_query = false\nallow_shell = false\nallow_dhcp_query = false",
+            "allow_disk_query = false\nallow_ports_query = false\nallow_shell = false\nallow_dhcp_query = false",
         )
         .unwrap();
-        assert!(!policy.allow_disk_query && !policy.allow_shell && !policy.allow_dhcp_query);
+        assert!(
+            !policy.allow_disk_query
+                && !policy.allow_ports_query
+                && !policy.allow_shell
+                && !policy.allow_dhcp_query
+        );
         assert!(policy.allow_dhcp_leases && policy.allow_users_query);
         assert!(toml::from_str::<PolicyConfig>("terminal_ssh_port = 0").is_err());
         let process: ProcessConfig =

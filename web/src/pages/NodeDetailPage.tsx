@@ -146,7 +146,6 @@ type Props = {
   clientsHistoryMode: boolean;
   lanDevice?: LanDeviceRoute;
   onLanDevice: (device: LanDeviceRoute) => void;
-  onLanRanking: () => void;
   onLanDeviceTitle: (title: string) => void;
   domainsHistoryMode: boolean;
   flowPaused: boolean;
@@ -227,7 +226,6 @@ export function NodeDetailPage({
   clientsHistoryMode,
   lanDevice,
   onLanDevice,
-  onLanRanking,
   onLanDeviceTitle,
   domainsHistoryMode,
   flowPaused,
@@ -1419,7 +1417,7 @@ export function NodeDetailPage({
       initialRow={selectedLanRow?.key === lanDeviceKey && selectedLanRow?.days === lanDevice.days
         ? selectedLanRow?.row : undefined}
       nodeId={nodeId} days={lanDevice.days} tcReason={lanTcReason} hidden={pageHidden} theme={theme}
-      onRanking={onLanRanking} onTitle={onLanDeviceTitle}
+      onTitle={onLanDeviceTitle}
       rangeControl={<TrafficRange history={lanDevice.days > 0}
         days={lanDevice.days || detailHistoryDays || lanClientsRangeDays}
         onHistory={history => {

@@ -89,17 +89,22 @@ function useReverse(ip: string) {
 
 type Props = {
   ip: string; mac?: string; hostname?: string; scope?: string; port?: number;
+  ips?: string[]; scopes?: string[];
   reverse?: boolean; onClick?: () => void; selected?: boolean; detail?: ReactNode;
 };
 const known = (s?: string) => s && s !== "unknown" && s !== "*" && s !== "-" ? s : undefined;
 
-export function DeviceAddress({ ip, mac, hostname, scope, port, reverse, onClick, selected, detail }: Props) {
-  const lease = useContext(Leases).get(ip);
-  const local = lease && (!known(mac) || mac?.toLowerCase() === lease.mac.toLowerCase()) ? lease : undefined;
+export function DeviceAddress({ ip, ips, mac, hostname, scope, scopes, port, reverse, onClick, selected, detail }: Props) {
+  const leases = useContext(Leases);
+  const addresses = ips?.length ? ips : [ip];
+  const local = addresses.map(addr => leases.get(addr)).find(lease =>
+    lease && (!known(mac) || mac?.toLowerCase() === lease.mac.toLowerCase()));
+  const network = scopes?.length ? scopes.join("、") : scope;
+  const ipList = addresses.join("、");
   const host = known(hostname) ?? known(local?.hostname);
   const { ref, name } = useReverse(reverse && !host && !local ? ip : "");
   const label = host ?? name;
-  const address = port != null ? `${ip.includes(":") ? "[" + ip + "]" : ip}:${port}` : ip;
+  const address = port != null ? `${ip.includes(":") ? "[" + ip + "]" : ip}:${port}` : ipList;
   const text = <>{label && <strong>{label}</strong>}<span className={label ? "muted" : ""}>{address}</span></>;
   const hardware = known(mac) ?? known(local?.mac);
   return <span ref={ref} className="device-address">
@@ -107,14 +112,15 @@ export function DeviceAddress({ ip, mac, hostname, scope, port, reverse, onClick
       trigger={onClick
         ? <button type="button" className="device-link" aria-pressed={selected} onClick={onClick}>{text}</button>
         : <span tabIndex={0} className="device-label">{text}</span>}
-      title={label ?? ip}
+      title={label ?? (addresses.length > 1 ? mac : ip)}
       content={<div className="device-facts tabular">
         {host && <><span>主机名</span><b>{host}</b></>}
         {name && <><span>反向 DNS</span><b>{name}</b></>}
-        <span>IP 地址</span><b>{ip}</b>
+        <span>IP 地址</span><b>{ipList}</b>
         {port != null && <><span>端口</span><b>{port}</b></>}
         {hardware && <><span>MAC</span><b>{hardware}</b></>}
-        {scope && <><span>网络</span><b>{scope}</b></>}
+        {network && <><span>网络</span><b>{network}</b></>}
+        {local && addresses.length > 1 && <><span>租约 IP</span><b>{local.ip}</b></>}
         {local && <><span>租约到期</span><b>{local.expires_at_secs ? new Date(local.expires_at_secs * 1000).toLocaleString() : "永久"}</b></>}
         {detail}
       </div>} />

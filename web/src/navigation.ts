@@ -52,9 +52,9 @@ export type LanDeviceRoute = { selection: LanDeviceSelection; days: LanDays };
 
 // Only leaf items have routes. Keep their titles and ancestors together for breadcrumbs.
 const detailPages = groups.flatMap(group => group.items.flatMap(item => {
-  const parent = "children" in item ? item.title : undefined;
+  const parent = "children" in item ? item : undefined;
   const pages = "children" in item ? item.children : [item];
-  return pages.map(({ id, title }) => ({ id, title, group: group.title, parent }));
+  return pages.map(({ id, title }) => ({ id, title, group, parent }));
 }));
 export type DetailSubTab = typeof detailPages[number]["id"];
 

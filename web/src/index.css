@@ -57,14 +57,6 @@ body {
   }
 }
 
-.breadcrumb-node {
-  display: block;
-  max-width: min(16vw, 240px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .drawer-storage {
   margin-top: 12px;
 }

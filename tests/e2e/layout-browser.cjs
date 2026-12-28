@@ -156,6 +156,33 @@ async function run() {
     await checkPage("内存");
     checkPath("/nodes/dev-local/memory");
     assert.deepEqual(await demands(), []);
+    const network = button("网络与拓扑");
+    assert.equal(await network.getAttribute("aria-expanded"), "false");
+    await network.press("Enter");
+    checkPath("/nodes/dev-local/memory");
+    await button("拓扑概览").click();
+    await checkPage("拓扑概览");
+    checkPath("/nodes/dev-local/topology");
+    await button("WireGuard").click();
+    await checkPage("WireGuard");
+    checkPath("/nodes/dev-local/wireguard");
+    await page.reload();
+    await checkPage("WireGuard");
+    assert.equal(await network.getAttribute("aria-expanded"), "true");
+    assert.equal(await button("WireGuard").getAttribute("aria-current"), "page");
+    const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
+    await breadcrumb.getByText("网络与拓扑", { exact: true }).waitFor();
+    await breadcrumb.getByText("WireGuard", { exact: true }).waitFor();
+    await network.click();
+    await page.goBack();
+    await checkPage("拓扑概览");
+    assert.equal(await button("拓扑概览").getAttribute("aria-current"), "page");
+    await page.goForward();
+    await checkPage("WireGuard");
+    await page.goto(process.argv[2] + "/nodes/dev-local/topology#wireguard");
+    await checkPage("WireGuard");
+    checkPath("/nodes/dev-local/wireguard");
+    assert.equal(new URL(page.url()).hash, "");
     for (const id of [secondId, "dev-local"]) {
       await showOptions();
       const search = page.getByPlaceholder("搜索节点 ID");
@@ -182,6 +209,12 @@ async function run() {
     assert.equal(await switcher.getAttribute("title"), "dev-local");
     await resize(1024);
     await button("展开侧边栏").waitFor();
+    await network.press("Enter");
+    await button("WireGuard").press("Enter");
+    await checkPage("WireGuard");
+    await checkLiveOnly([]);
+    await button("WireGuard").waitFor({ state: "hidden" });
+    await button("节点概览").click();
     await page.getByLabel("CPU 视图").selectOption("cores");
     await history.click();
     await page.getByLabel("CPU 视图").waitFor({ state: "hidden" });
@@ -217,6 +250,9 @@ async function run() {
     await resize(390);
     const navigate = async (name, title = name) => {
       await button("打开导航").click();
+      if (["拓扑概览", "WireGuard"].includes(name) && await network.getAttribute("aria-expanded") === "false") {
+        await network.click();
+      }
       await nav.getByRole("button", { name, exact: true }).click();
       await nav.waitFor({ state: "hidden" });
       await checkPage(title);
@@ -234,7 +270,7 @@ async function run() {
       getComputedStyle(el).gridTemplateColumns.split(" ").length), 1);
     for (const name of [
       "内存", "磁盘 I/O", "资源压力 PSI", "硬件健康", "磁盘", "实时连接明细", "内网设备", "域名流量",
-      "网络与拓扑", "DHCP", "进程管理", "系统服务", "系统日志", "用户与登录", "Agent 诊断", "远程终端", "Shell",
+      "拓扑概览", "WireGuard", "DHCP", "进程管理", "系统服务", "系统日志", "用户与登录", "Agent 诊断", "远程终端", "Shell",
     ]) {
       await navigate(name);
       assert.equal(await page.getByLabel("CPU 视图").count(), 0);

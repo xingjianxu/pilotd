@@ -92,6 +92,8 @@ const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
     await click("实时监控");
     assert.equal(lookups, 1);
     await click("网络与拓扑");
+    await click("拓扑概览");
+    await page.getByRole("heading", { level: 1, name: "拓扑概览" }).waitFor();
     assert.deepEqual(errors, []);
     console.log("PASS LAN peers browser");
   } finally {

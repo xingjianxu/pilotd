@@ -1,9 +1,10 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { Alert, Input, Tag } from "@bixlab/mtone";
+import { useMemo, useState } from "react";
+import { Input, Tag } from "@bixlab/mtone";
 import { DeviceAddress } from "../components/DeviceAddress";
 import { DetailTable, type DetailColumn } from "../components/DetailTable";
-import type { InterfaceInfoDto, NeighborEntryDto, NodeTopologyDto, RouteEntryDto, WireGuardPeerDto } from "../generated";
-import { formatBytes, formatCoverageLabel, formatDurationSecs } from "../stores/overviewStore";
+import type { InterfaceInfoDto, NeighborEntryDto, NodeTopologyDto, RouteEntryDto } from "../generated";
+import { formatDurationSecs } from "../stores/overviewStore";
+import { TopologySection } from "./TopologySnapshot";
 
 function formatNeighborState(state: number): string {
   if (state & 0x80) return "PERMANENT";
@@ -85,51 +86,6 @@ const ifaceColumns: DetailColumn<InterfaceInfoDto>[] = [
   },
 ];
 
-const wgColumns: DetailColumn<WireGuardPeerDto>[] = [
-  { key: "iface", compact: "label", title: "接口", dataIndex: "iface", width: 90 },
-  {
-    key: "pubkey",
-    title: "公钥",
-    dataIndex: "public_key_b64",
-    width: 340,
-    render: (_v, r) => (
-      <span className="tabular" style={{ wordBreak: "break-all" }}>
-        {r.public_key_b64}
-      </span>
-    ),
-  },
-  {
-    key: "endpoint", compact: "summary",
-    title: "端点",
-    dataIndex: "endpoint_ip",
-    width: 170,
-    render: (_v, r) => (
-      <span className="tabular">
-        {r.endpoint_ip ? <DeviceAddress ip={r.endpoint_ip} port={r.endpoint_port} /> : "-"}
-      </span>
-    ),
-  },
-  {
-    key: "handshake", compact: "badge",
-    title: "最近握手",
-    dataIndex: "latest_handshake_sec",
-    width: 155,
-    render: (_v, r) =>
-      r.latest_handshake_sec > 0
-        ? new Date(r.latest_handshake_sec * 1000).toLocaleString()
-        : "从未",
-  },
-  {
-    key: "bytes", compact: "summary",
-    title: "发送 / 接收",
-    dataIndex: "rx_bytes",
-    width: 155,
-    render: (_v, r) => (
-      <span className="tabular">{`${formatBytes(r.tx_bytes)} / ${formatBytes(r.rx_bytes)}`}</span>
-    ),
-  },
-];
-
 const routeColumns: DetailColumn<RouteEntryDto>[] = [
   {
     key: "dst", compact: "label",
@@ -181,22 +137,10 @@ const neighborColumns: DetailColumn<NeighborEntryDto>[] = [
   },
 ];
 
-function Section({ id, title, count, action, children }: {
-  id: string; title: string; count: number; action?: ReactNode; children: ReactNode;
-}) {
-  return <section className="topology-section" aria-labelledby={id}>
-    <div className="section-header">
-      <h3 id={id} tabIndex={-1} className="section-title">{title} <span className="muted">{count || "暂无记录"}</span></h3>
-      {count > 0 && action}
-    </div>
-    {count > 0 && children}
-  </section>;
-}
-
-export function TopologyPanel({ topology, online }: { topology: NodeTopologyDto | null; online: boolean }) {
+export function TopologyPanel({ topology }: { topology: NodeTopologyDto }) {
+  const { interfaces, routes, neighbors } = topology;
   const [routeFilter, setRouteFilter] = useState("");
   const filteredRoutes = useMemo(() => {
-    const routes = topology?.routes ?? [];
     const q = routeFilter.trim().toLowerCase();
     return q
       ? routes.filter((r) =>
@@ -205,41 +149,26 @@ export function TopologyPanel({ topology, online }: { topology: NodeTopologyDto 
             .includes(q),
         )
       : routes;
-  }, [topology, routeFilter]);
-  if (!topology) return <span role="status" className="muted">{online ? "等待网络拓扑快照…" : "节点离线，暂无拓扑快照"}</span>;
-  const { interfaces, wg_peers: peers, routes, neighbors } = topology;
-  const degraded = topology.coverage !== "full" || !!topology.degraded_reason;
-  return <div className="page-stack">
+  }, [routes, routeFilter]);
+  return <>
     <nav className="network-jumps tabular" aria-label="拓扑分区">
       <a href="#interfaces">接口 <b>{interfaces.length}</b></a>
-      <a href="#wireguard">WireGuard <b>{peers.length}</b></a>
       <a href="#routes">路由 <b>{routes.length}</b></a>
       <a href="#neighbors">邻居 <b>{neighbors.length}</b></a>
     </nav>
-    <div className="module-badges tabular">
-      <Tag tone={degraded ? "warning" : "success"} title={topology.coverage}>覆盖 {formatCoverageLabel(topology.coverage)}</Tag>
-      <span className="muted">{online ? "快照" : "离线快照"} #{topology.snapshot_seq} · {new Date(topology.collected_at_ms).toLocaleString("zh-CN", { hour12: false })}</span>
-    </div>
-    {degraded && <Alert tone="warning" title="拓扑采集不完整，部分接口或路由可能未上报。" />}
-    {topology.degraded_reason && <details className="node-diagnostics">
-      <summary>采集诊断</summary><code>{topology.degraded_reason}</code>
-    </details>}
-    <Section id="interfaces" title="网络接口" count={interfaces.length}>
+    <TopologySection id="interfaces" title="网络接口" count={interfaces.length}>
       <DetailTable rowKey={r => `${r.name}-${r.ifindex}`} columns={ifaceColumns} dataSource={interfaces} width={900} />
-    </Section>
-    <Section id="wireguard" title="WireGuard 对端" count={peers.length}>
-      <DetailTable rowKey={r => `${r.iface}-${r.public_key_b64}`} columns={wgColumns} dataSource={peers} width={910} />
-    </Section>
-    <Section id="routes" title="路由表" count={routes.length}
+    </TopologySection>
+    <TopologySection id="routes" title="路由表" count={routes.length}
       action={<Input aria-label="筛选路由" placeholder="筛选目的 / 网关 / 接口 / 表 ID"
         value={routeFilter} onChange={e => setRouteFilter(e.target.value)} />}>
       {routeFilter && <p className="muted" role="status">{filteredRoutes.length ? `匹配 ${filteredRoutes.length} 条路由` : "没有匹配的路由"}</p>}
       {filteredRoutes.length > 0 && <DetailTable key={routeFilter}
         rowKey={r => `${r.table_id}-${r.dst_ip}/${r.prefix_len}-${r.gateway_ip}-${r.out_iface}-${r.metric}`}
         columns={routeColumns} dataSource={filteredRoutes} width={640} />}
-    </Section>
-    <Section id="neighbors" title="邻居表" count={neighbors.length}>
+    </TopologySection>
+    <TopologySection id="neighbors" title="邻居表" count={neighbors.length}>
       <DetailTable rowKey={r => `${r.iface}-${r.ip}`} columns={neighborColumns} dataSource={neighbors} width={580} />
-    </Section>
-  </div>;
+    </TopologySection>
+  </>;
 }

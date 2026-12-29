@@ -400,11 +400,7 @@ pub fn aggregate_lan_client_sample(
     }
 
     let overlaps: Vec<u64> = slices.iter().map(|&(_, ov)| ov).collect();
-    let split_bytes = if slices.len() == 1 {
-        vec![parsed.bytes_delta]
-    } else {
-        split_integer_proportionally(parsed.bytes_delta, &overlaps)
-    };
+    let split_bytes = split_integer_proportionally(parsed.bytes_delta, &overlaps);
 
     for ((bucket_ms, ov), bytes_part) in slices.into_iter().zip(split_bytes) {
         let key = LanClientHourlyKey {

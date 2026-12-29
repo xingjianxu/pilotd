@@ -18,7 +18,7 @@ echo outdated >"$stage/PKGBUILD"
 build="$PILOTD_REPO_ROOT/scripts/build-pacman.sh"
 "$build" --source-only --stage-dir "$stage" &
 first=$!
-"$build" --source-only &
+(cd "$root" && PILOTD_BUILD_DIR=build "$build" --source-only >stage.log) &
 second=$!
 failed=0
 wait "$first" || failed=1
@@ -26,6 +26,7 @@ wait "$second" || failed=1
 (( failed == 0 ))
 grep -qx keep "$stage/nested/.sentinel"
 test ! -e "$PILOTD_PKG_OUT_DIR"
+grep -Fq " at $PILOTD_BUILD_DIR/pacman/stage." "$root/stage.log"
 test -s "$stage/pilotd-ebpf.o"
 grep -Fxq "PILOTD_GIT_SHA=$(git -C "$PILOTD_REPO_ROOT" rev-parse HEAD)" "$stage/build.env"
 diff -qr -x nested "$stage" "$PILOTD_BUILD_DIR"/pacman/stage.*

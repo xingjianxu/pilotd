@@ -3,6 +3,7 @@ pub mod leases;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
@@ -94,6 +95,7 @@ struct StoredTopology {
 
 struct PendingTopologyAssembly {
     session_id: Vec<u8>,
+    last_update: Instant,
     snapshot_seq: u64,
     chunk_total: u32,
     chunks: BTreeMap<u32, TopologySnapshot>,
@@ -598,6 +600,7 @@ impl RealtimeStore {
                 })
                 .unwrap_or_else(|| PendingTopologyAssembly {
                     session_id: session_id.to_vec(),
+                    last_update: Instant::now(),
                     snapshot_seq: snap.snapshot_seq,
                     chunk_total: snap.chunk_total,
                     chunks: BTreeMap::new(),
@@ -611,11 +614,23 @@ impl RealtimeStore {
                 return false;
             }
             if pending.chunks.len() < pending.chunk_total as usize {
-                if store.fits_after_replacement(0, pending.total_bytes) {
-                    store.topology_bytes += pending.total_bytes;
-                    store.topology_pending.insert(node_id.to_owned(), pending);
-                    self.record_peak(store.estimated_bytes());
+                if !store.fits_after_replacement(0, pending.total_bytes) {
+                    // Under pressure a large previous snapshot must not prevent
+                    // its own replacement forever. Only evict it if that helps.
+                    let Some(old) = store.topologies.get(node_id) else {
+                        return false;
+                    };
+                    let bytes = old.bytes;
+                    if !store.fits_after_replacement(bytes, pending.total_bytes) {
+                        return false;
+                    }
+                    store.topologies.remove(node_id);
+                    store.topology_bytes -= bytes;
                 }
+                pending.last_update = Instant::now();
+                store.topology_bytes += pending.total_bytes;
+                store.topology_pending.insert(node_id.to_owned(), pending);
+                self.record_peak(store.estimated_bytes());
                 return false;
             }
             merge_topology_chunks(pending.chunks)
@@ -752,7 +767,19 @@ impl RealtimeInner {
         }
         self.total_points = self.total_points.saturating_sub(removed);
         self.series.retain(|_, r| !r.is_empty());
+
+        // Incomplete snapshots can outlive their sender. Use the Hub's clock
+        // so a disconnected node cannot pin the budget with a future timestamp.
+        let retention = Duration::from_millis(REALTIME_RETENTION_MS as u64);
+        self.topology_pending.retain(|_, pending| {
+            if pending.last_update.elapsed() < retention {
+                return true;
+            }
+            self.topology_bytes -= pending.total_bytes;
+            false
+        });
     }
+
     fn insert_point(&mut self, key: SeriesKey, pt: RealtimePoint, cutoff_ms: i64) -> bool {
         let max_per_series = self.max_points_per_series;
         let max_total = self.max_total_points;
@@ -882,4 +909,30 @@ fn sample_to_point(sample: &MetricSample, commit_id: u64, provisional: bool) -> 
         provisional,
         commit_id,
     }
+}
+
+#[test]
+fn idle_topology_fragments_release_memory_under_pressure() {
+    let store = RealtimeStore::with_budget(10, 20, 1024);
+    let snapshot = TopologySnapshot {
+        collected_at_ms: i64::MAX,
+        chunk_total: 2,
+        degraded_reason: "x".repeat(700),
+        ..Default::default()
+    };
+    assert!(!store.ingest_topology_chunk("offline", snapshot.clone()));
+    let mut inner = store.inner.lock().unwrap();
+    inner
+        .topology_pending
+        .get_mut("offline")
+        .unwrap()
+        .last_update -= Duration::from_millis(REALTIME_RETENTION_MS as u64);
+    drop(inner);
+    let complete = TopologySnapshot {
+        chunk_total: 1,
+        ..snapshot
+    };
+    let bytes = complete.encoded_len();
+    assert!(store.ingest_topology_chunk("active", complete));
+    assert_eq!(store.estimated_memory_bytes(), bytes);
 }

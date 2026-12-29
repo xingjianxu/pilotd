@@ -504,8 +504,8 @@ impl HubDb {
                 Ok(GapRecord {
                     node_id: row.get(0)?,
                     session_id: row.get(1)?,
-                    first_seq: row.get(2)?,
-                    last_seq: row.get(3)?,
+                    first_seq: row.get::<_, i64>(2)?.max(0) as u64,
+                    last_seq: row.get::<_, i64>(3)?.max(0) as u64,
                     reason: row.get(4)?,
                     recorded_at_ms: row.get(5)?,
                 })

@@ -481,3 +481,29 @@ fn incomplete_topologies_share_the_budget_and_duplicate_chunks_are_counted_once(
     assert!(store.ingest_topology_chunk("first", finish));
     assert!(store.peak_memory_bytes() <= 1024);
 }
+
+#[test]
+fn large_chunked_topology_can_replace_its_own_snapshot_under_pressure() {
+    let store = pilotd_hub::realtime::RealtimeStore::with_budget(10, 20, 1024);
+    let whole = TopologySnapshot {
+        snapshot_seq: 1,
+        chunk_total: 1,
+        degraded_reason: "x".repeat(800),
+        ..Default::default()
+    };
+    assert!(store.ingest_topology_chunk("node", whole));
+    for index in 0..2 {
+        let chunk = TopologySnapshot {
+            snapshot_seq: 2,
+            chunk_index: index,
+            chunk_total: 2,
+            degraded_reason: index.to_string().repeat(400),
+            ..Default::default()
+        };
+        assert_eq!(store.ingest_topology_chunk("node", chunk), index == 1);
+    }
+    let current = store.latest_topology("node").unwrap();
+    assert_eq!(current.snapshot_seq, 2);
+    assert_eq!(current.degraded_reason.len(), 802);
+    assert!(store.peak_memory_bytes() <= 1024);
+}

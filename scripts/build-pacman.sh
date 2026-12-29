@@ -181,8 +181,9 @@ cleanup_tmp() {
 trap cleanup_tmp EXIT
 
 # Build only from our own inputs, even when a caller reuses --stage-dir.
-mkdir -p "$PILOTD_BUILD_DIR/pacman"
-STAGE_DIR="$(mktemp -d "$PILOTD_BUILD_DIR/pacman/stage.XXXXXXXX")"
+stage_root="$(realpath -m -- "$PILOTD_BUILD_DIR/pacman")"
+mkdir -p -- "$stage_root"
+STAGE_DIR="$(mktemp -d "$stage_root/stage.XXXXXXXX")"
 temporary_dirs+=("$STAGE_DIR")
 
 TARBALL="pilotd-${PKGVER}.tar.gz"

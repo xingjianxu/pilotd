@@ -120,7 +120,9 @@ function deviceField(value: string): string {
   return value === "unknown" ? "未知" : value === "other" ? "其他" : value;
 }
 
-const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
+const RemoteTerminal = lazy(() => import("./RemoteTerminal").catch(() => ({
+  default: () => <p role="alert">终端加载失败，请保存草稿后刷新页面重试。</p>,
+})));
 
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
 
@@ -207,7 +209,7 @@ function findHistorySeriesByLabel(
     && JSON.parse(series.labels_json)[labelKey] === labelValue)?.points ?? [];
 }
 
-export default function NodeDetailPage({
+export function NodeDetailPage({
   nodeId,
   overview,
   liveFlow,

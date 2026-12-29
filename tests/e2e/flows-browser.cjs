@@ -113,8 +113,10 @@ async function run() {
         sub.requests.map((request) => request.module_id).join(",") === "sys,net_if";
     });
 
-    consoleSocket.send(JSON.stringify({ type: "flow_cleared", node_id: nodeId }));
+    // A second subscriber may keep the Hub lease alive. Release the live
+    // snapshot locally even when the Hub never sends flow_cleared.
     await page.waitForFunction((id) => !window.__PILOTD_APP__.getFlowState()[id], nodeId);
+    snapshot({ total_scanned: 1, entries: [flow] }); // late frame after pause
     const search = main.getByLabel("筛选连接明细");
     await search.fill("203.0.113.31");
     await main.getByText(/没有匹配的连接/).first().waitFor();
@@ -126,10 +128,20 @@ async function run() {
     await page.waitForFunction(() => window.__PILOTD_APP__.getSubscription()
       .requests.some((request) => request.module_id === "conntrack" && request.include_details));
     await row.waitFor({ state: "hidden" });
+    await main.getByText("等待连接明细快照…").waitFor();
+    snapshot({ total_scanned: 1, entries: [flow] });
+    await row.waitFor();
+    await page.evaluate(() => window.__PILOTD_APP__.reconnectWs());
+    await page.waitForFunction((id) => window.__PILOTD_APP__.getWsState() === "connected"
+      && !window.__PILOTD_APP__.getFlowState()[id], nodeId);
+    await main.getByText("等待连接明细快照…").waitFor();
+    snapshot({ total_scanned: 1, entries: [flow] });
+    await row.waitFor();
     // The compact route filter belongs to the route section only.
     await button("网络与拓扑").click();
     await button("拓扑概览").click();
     await main.getByText("等待网络拓扑快照…").waitFor();
+    await page.waitForFunction((id) => !window.__PILOTD_APP__.getFlowState()[id], nodeId);
     await page.setViewportSize({ width: 390, height: 844 });
     const peer = {
       iface: "wg0", public_key_b64: Buffer.alloc(32, 1).toString("base64"),

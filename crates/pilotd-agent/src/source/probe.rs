@@ -1,15 +1,17 @@
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use futures_util::{stream, StreamExt};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Semaphore;
 
 static NEXT_ICMP_SEQ: AtomicU16 = AtomicU16::new(1);
@@ -651,14 +653,60 @@ pub trait DnsResolver: Send + Sync {
     fn resolve<'a>(&'a self, host: &'a str, port: u16) -> ResolveFuture<'a>;
 }
 
-pub struct TokioDnsResolver;
+pub struct TokioDnsResolver {
+    slots: Arc<Semaphore>,
+    runtime: Mutex<Option<Runtime>>,
+}
+
+impl TokioDnsResolver {
+    pub fn new(concurrency: usize) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(concurrency.max(1))),
+            runtime: Mutex::new(None),
+        }
+    }
+}
 
 impl DnsResolver for TokioDnsResolver {
     fn resolve<'a>(&'a self, host: &'a str, port: u16) -> ResolveFuture<'a> {
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host, port)).await?;
-            Ok(addrs.map(|sa| sa.ip()).collect())
+            let permit = self
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(io::Error::other)?;
+            let host = host.to_owned();
+            let task = {
+                let mut runtime = self
+                    .runtime
+                    .lock()
+                    .map_err(|_| io::Error::other("probe DNS runtime lock poisoned"))?;
+                if runtime.is_none() {
+                    *runtime = Some(Builder::new_current_thread().build()?);
+                }
+                runtime.as_ref().unwrap().spawn_blocking(move || {
+                    // A running system resolver cannot be interrupted. Keep
+                    // its slot until it returns, even if the tick is cancelled.
+                    let _permit = permit;
+                    Ok((host.as_str(), port)
+                        .to_socket_addrs()?
+                        .map(|addr| addr.ip())
+                        .collect())
+                })
+            };
+            task.await.map_err(io::Error::other)?
         })
+    }
+}
+
+impl Drop for TokioDnsResolver {
+    fn drop(&mut self) {
+        let runtime = self.runtime.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(runtime) = runtime.take() {
+            // Resolve through NSS without holding up Agent shutdown.
+            runtime.shutdown_background();
+        }
     }
 }
 
@@ -911,8 +959,9 @@ async fn probe_dns_once(
 
     let start = Instant::now();
     let deadline = start + timeout;
-    sock.send_to(&query, server)
+    tokio::time::timeout_at(deadline.into(), sock.send_to(&query, server))
         .await
+        .map_err(|_| "dns query timeout".to_owned())?
         .map_err(|e| format!("dns send failed: {e}"))?;
 
     let mut buf = [0u8; 1500];
@@ -1075,45 +1124,25 @@ pub async fn run_probe_cycle(
     resolver: Arc<dyn DnsResolver>,
     budget: &ProbeBudget,
 ) -> Vec<ProbeSampleResult> {
-    let max_conc = budget.max_concurrency.max(1);
     let timeout = Duration::from_millis(budget.timeout_ms.max(50));
     let count = budget.count_per_cycle.max(1);
-    let sem = Arc::new(Semaphore::new(max_conc));
-    let limited = targets.iter().take(budget.max_targets.max(1));
-
-    let mut handles = Vec::new();
-    for target in limited {
-        let t = target.clone();
-        let sem_c = sem.clone();
-        let rules_c = rules.clone();
-        let res_c = resolver.clone();
-        handles.push(tokio::spawn(async move {
-            let Ok(_permit) = sem_c.acquire_owned().await else {
-                return ProbeSampleResult {
-                    target: t.raw,
-                    protocol: t.protocol,
-                    sent: 0,
-                    lost: 0,
-                    rtt_ms: None,
-                    jitter_ms: None,
-                    dns_duration_ms: None,
-                    collected_at_ms: now_ms(),
-                    permission_denied: false,
-                    policy_rejected_reason: None,
-                    error: Some("probe semaphore closed".into()),
-                };
-            };
-            probe_target_once_cycle(t, rules_c, res_c, timeout, count).await
-        }));
-    }
-
-    let mut results = Vec::with_capacity(handles.len());
-    for h in handles {
-        if let Ok(r) = h.await {
-            results.push(r);
-        }
-    }
-    results
+    let targets = targets.iter().take(budget.max_targets.max(1)).cloned();
+    // Keep all network futures owned by this tick so dropping it cancels
+    // pending and in-flight targets.
+    let mut results: Vec<_> = stream::iter(targets.enumerate())
+        .map(|(index, target)| {
+            let rules = rules.clone();
+            let resolver = resolver.clone();
+            async move {
+                let result = probe_target_once_cycle(target, rules, resolver, timeout, count).await;
+                (index, result)
+            }
+        })
+        .buffer_unordered(budget.max_concurrency.max(1))
+        .collect()
+        .await;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 #[cfg(test)]

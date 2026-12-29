@@ -113,10 +113,13 @@ pub fn canonical_labels_json(labels: &[Label]) -> String {
 }
 
 /// Splits an integer `total` across buckets proportionally to `overlaps` using
-/// Hamilton's largest-remainder method so `sum(result) == total` holds strictly.
+/// Hamilton's largest-remainder method. A point sample belongs entirely to
+/// its only bucket, even when its overlap is zero.
 pub fn split_integer_proportionally(total: u64, overlaps: &[u64]) -> Vec<u64> {
-    if overlaps.is_empty() {
-        return Vec::new();
+    match overlaps {
+        [] => return Vec::new(),
+        [_] => return vec![total],
+        _ => {}
     }
     let total_dur: u128 = overlaps.iter().map(|&d| d as u128).sum();
     if total_dur == 0 || total == 0 {

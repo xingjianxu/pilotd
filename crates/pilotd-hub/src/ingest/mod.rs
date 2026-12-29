@@ -1067,8 +1067,11 @@ impl IngestService {
                     };
                     if let PendingPayload::Batch { topologies, .. } = item.payload {
                         for topo in topologies {
-                            self.realtime
-                                .ingest_topology_chunk(&item.session.node_id, topo);
+                            self.realtime.ingest_topology_chunk_for_session(
+                                &item.session.node_id,
+                                &item.session.session_id,
+                                topo,
+                            );
                         }
                     }
                     let acked = sess_updates

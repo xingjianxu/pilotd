@@ -6,7 +6,7 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use pilotd_hub::config::{AuthConfig, HubConfig, ServerConfig, StorageConfig, DAY_MS, HOUR_MS};
 use pilotd_hub::ingest::aggregate::{
-    aggregate_sample, BucketDelta, BucketKey, QUALITY_FLAG_COUNTER_RESET,
+    aggregate_sample, BucketDelta, BucketKey, QUALITY_FLAG_COUNTER_RESET, QUALITY_FLAG_NO_DATA,
 };
 use pilotd_hub::start_server;
 use pilotd_hub::storage::rollup::{
@@ -15,7 +15,7 @@ use pilotd_hub::storage::rollup::{
     MetricHistoryQuery, BUCKET_1H_MS, BUCKET_5M_MS, RETENTION_10S_MS, RETENTION_1H_MS,
     RETENTION_5M_MS,
 };
-use pilotd_hub::storage::{HubDb, SessionCommitUpdate};
+use pilotd_hub::storage::{GapRecord, HubDb, SessionCommitUpdate};
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
     CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, RateValue, RatioValue,
@@ -472,6 +472,157 @@ fn shorter_retention_keeps_complete_rollup_sources_across_batches() {
     assert_eq!(persisted_floor, cutoff_parent + BUCKET_5M_MS);
 }
 
+#[test]
+fn probe_history_keeps_point_counts_and_ratios_in_every_tier() {
+    let dir = temp_dir("probe-points");
+    let db = HubDb::open(&dir.join("pilotd.db"), "NORMAL").unwrap();
+    let base = bucket_start_1h(1_700_000_000_000);
+    let mut buckets = BTreeMap::new();
+    let mut add = |ts, metric_id: &str, target, kind, duration, value: Option<Value>| {
+        aggregate_sample(
+            &mut buckets,
+            "node-probe",
+            &MetricSample {
+                collected_at_ms: ts,
+                metric_id: metric_id.into(),
+                labels: vec![lbl("target", target)],
+                kind: kind as i32,
+                covered_duration_ms: duration,
+                quality: if value.is_some() {
+                    DataQuality::Ok as i32
+                } else {
+                    DataQuality::NoData as i32
+                },
+                value,
+                ..Default::default()
+            },
+        );
+    };
+    let counter = MetricKind::CounterDelta;
+    let ratio = MetricKind::Ratio;
+    let delta = |n| Some(Value::CounterDelta(n));
+    let loss = |numerator, denominator| {
+        Some(Value::RatioValue(RatioValue {
+            numerator,
+            denominator,
+            ..Default::default()
+        }))
+    };
+
+    // Probe attempts belong to the bucket containing their completion timestamp.
+    add(base, "probe.sent", "mixed", counter, None, delta(4));
+    add(base, "probe.lost", "mixed", counter, None, delta(3));
+    add(base, "probe.loss_ppm", "mixed", ratio, None, loss(3, 4));
+    let next_bucket = base + 30_000;
+    add(
+        next_bucket,
+        "probe.sent",
+        "mixed",
+        counter,
+        Some(0),
+        delta(2),
+    );
+    add(
+        next_bucket,
+        "probe.lost",
+        "mixed",
+        counter,
+        Some(0),
+        delta(0),
+    );
+    add(
+        next_bucket,
+        "probe.loss_ppm",
+        "mixed",
+        ratio,
+        Some(0),
+        loss(0, 2),
+    );
+    add(
+        base,
+        "probe.loss_ppm",
+        "unmeasured",
+        ratio,
+        None,
+        loss(0, 0),
+    );
+    add(base, "probe.loss_ppm", "missing", ratio, None, None);
+
+    // Existing interval counts still split across the UTC bucket boundary.
+    add(
+        base + 15_000,
+        "test.count",
+        "interval",
+        counter,
+        Some(30_000),
+        delta(11),
+    );
+    db.commit_ingest_batch(&buckets, &[], &[]).unwrap();
+
+    let now = base + BUCKET_1H_MS;
+    run_rollup_once(&db, now, 100).unwrap();
+    let query = |tier, metric_id, target| {
+        let labels_json = format!(r#"{{"target":"{target}"}}"#);
+        query_metric_history(
+            &db,
+            tier,
+            MetricHistoryQuery {
+                node_id: "node-probe",
+                metric_id,
+                labels_json: Some(&labels_json),
+                start_ms: base - 30_000,
+                end_ms: now,
+            },
+            now,
+        )
+        .unwrap()
+    };
+    for tier in ["30s", "5m", "1h"] {
+        let sent = query(tier, "probe.sent", "mixed");
+        let lost = query(tier, "probe.lost", "mixed");
+        assert_eq!(sent.iter().map(|r| r.delta_sum).sum::<i64>(), 6, "{tier}");
+        assert_eq!(lost.iter().map(|r| r.delta_sum).sum::<i64>(), 3, "{tier}");
+        assert!(sent
+            .iter()
+            .all(|r| r.covered_duration_ms == 0 && r.effective_rate_per_sec().is_none()));
+        let loss = query(tier, "probe.loss_ppm", "mixed");
+        assert!(loss.iter().all(|r| r.covered_duration_ms == 0));
+        if tier == "30s" {
+            assert_eq!(
+                sent.iter()
+                    .map(|r| (r.bucket_start_ms, r.delta_sum))
+                    .collect::<Vec<_>>(),
+                vec![(base, 4), (next_bucket, 2)]
+            );
+            assert_eq!(
+                loss.iter().map(|r| r.loss_ppm()).collect::<Vec<_>>(),
+                vec![Some(750_000), Some(0)]
+            );
+            let interval = query(tier, "test.count", "interval");
+            assert_eq!(
+                interval.iter().map(|r| r.delta_sum).collect::<Vec<_>>(),
+                vec![6, 5]
+            );
+            assert!(interval.iter().all(|r| r.covered_duration_ms == 15_000));
+        } else {
+            assert_eq!(loss.len(), 1);
+            assert_eq!(
+                (loss[0].ratio_num, loss[0].ratio_den, loss[0].loss_ppm()),
+                (3, 6, Some(500_000))
+            );
+        }
+        let unmeasured = query(tier, "probe.loss_ppm", "unmeasured");
+        assert_eq!(unmeasured[0].loss_ppm(), None);
+        let missing = query(tier, "probe.loss_ppm", "missing");
+        assert_eq!(missing[0].loss_ppm(), None);
+        assert_eq!(missing[0].sample_count, 0);
+        assert_eq!(missing[0].quality_flags, i64::from(QUALITY_FLAG_NO_DATA));
+    }
+
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_leases() {
     let dir = temp_dir("api");
@@ -523,7 +674,24 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
         .unwrap();
     old_key.bucket_start_ms += 10_000;
     b.insert(old_key, old_value);
-    hub.db.commit_ingest_batch(&b, &[], &[]).unwrap();
+    // A time range is inclusive at both ends. Configuration uses insertion
+    // order even when the node clock moves backwards.
+    let gaps: Vec<_> = (1..=54)
+        .map(|seq| GapRecord {
+            node_id: if seq == 54 { "other" } else { "node-h" }.into(),
+            session_id: vec![1; 16],
+            first_seq: seq,
+            last_seq: seq,
+            reason: "test".into(),
+            recorded_at_ms: match seq {
+                1 => base,
+                2 => base - 3_600_000,
+                54 => base - 1,
+                _ => base - 3_600_001,
+            },
+        })
+        .collect();
+    hub.db.commit_ingest_batch(&b, &gaps, &[]).unwrap();
     hub.ingest.rollup_now().await.unwrap();
 
     let (st_login, cookie, _) = http_get(
@@ -589,6 +757,26 @@ async fn history_rest_endpoint_validates_bounds_selects_tiers_and_acquires_no_le
     assert_eq!(body["pending_recompute"], false);
     assert_eq!(body["series"][0]["points"][0]["weighted_mean"], 42.0);
     assert_eq!(hub.leases.all_active_count(), 0);
+
+    let sequences = |response: &serde_json::Value| {
+        response["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["first_seq"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sequences(&body), [1, 2]);
+    let (status, _, config) = http_get(
+        hub.listen_addr,
+        "GET",
+        "/api/v1/nodes/node-h/config",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(sequences(&config), (4..=53).rev().collect::<Vec<_>>());
 
     // Valid 30d query -> 1h tier when max_points=300.
     let (st_30d, _, body30) = http_get(

@@ -116,6 +116,8 @@ impl Collector for SysCollector {
 
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
         if !cfg.enabled {
+            self.prev_stat = None;
+            self.prev_softirqs = None;
             self.disk_io = DiskIoCollector::default();
             self.prev_psi = [PsiReading::default(); 3];
             self.prev_psi_poll = None;

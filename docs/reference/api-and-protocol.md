@@ -36,7 +36,7 @@ service PilotdService {
 | 流 | 上行（Agent → Hub） | 下行（Hub → Agent） |
 | :--- | :--- | :--- |
 | `ControlStream` | `HelloReq`、`ConfigAck`、`NodeStatusReport`、`ControlPing`、`LeaseAck` | `HelloAck`、`ConfigPush`、`BoostLeaseUpdate`、`BoostLeaseRelease`、`ControlPong`、`ErrorNotice` |
-| `TelemetryStream` | `TelemetryFrame`（`MetricBatchFrame` 或闭区间 `SequenceGap`） | `MetricAck`（累计已提交 `acked_seq`） |
+| `TelemetryStream` | `TelemetryFrame`（常规批次 `batch`、闭区间 `gap` 或实时帧 `realtime`） | `MetricAck`（常规批次和缺口的累计已提交 `acked_seq`，实时帧不确认） |
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 | `UsersStream` | `UsersResponse`（单个视图或错误码） | `UsersRequest`（请求 ID 和视图） |

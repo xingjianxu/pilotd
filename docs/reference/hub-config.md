@@ -63,7 +63,7 @@ pilotd-hub [--version | --version-json] [--config <path>]
 | 字段 | 类型 | 默认值 | 校验约束与说明 |
 | :--- | :--- | :--- | :--- |
 | `session_ttl_secs` | u64 | `28800` | 必须 `> 0`，Web 会话有效期（默认 8 小时） |
-| `login_rate_limit_per_min` | u32 | `10` | 必须 `> 0`，单 IP 每分钟登录请求上限 |
+| `login_rate_limit_per_min` | u32 | `10` | 必须 `> 0`。按 Hub 看到的连接来源 IP 统计 60 秒内的失败次数，达到上限时拒绝后续登录，成功登录清零。经反向代理接入的用户可能共用同一来源 IP |
 | `public_https` | bool | `false` | 浏览器通过 HTTPS 代理访问时设为 `true`，启用 Secure Cookie 并按 HTTPS 校验同源。Hub 仍监听 HTTP |
 | `trusted_origins` | string[] | `[]` | 监控和终端 WebSocket 握手除与入口协议和 Host 匹配的来源外额外允许的 `Origin` 列表 |
 | `shell_nodes` | string[] | 省略时允许所有本机已启用的节点 | 限制 Web 登录用户能打开 [Shell](../guide/shell.md) 的节点 ID，`[]` 禁用全部，仅限可信网络 |

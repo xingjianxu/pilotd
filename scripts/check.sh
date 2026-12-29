@@ -35,6 +35,13 @@ cargo test --locked -p pilotd-ebpf-common
 cargo build --locked --bins
 
 echo "[check] 7/7 deploy templates & worktree hygiene"
+for service in pilotd-hub pilotd-agent; do
+  "$CARGO_TARGET_DIR/debug/$service" --version-json |
+    jq -e --arg service "$service" --arg sha "$PILOTD_GIT_SHA" \
+      --arg dirty "$PILOTD_GIT_DIRTY" --arg time "$PILOTD_BUILD_TIME" \
+      '.service == $service and .git_sha == $sha and .dirty == ($dirty == "true") and .build_time == $time' >/dev/null
+done
+
 test -f deploy/sysusers.d/pilotd.conf
 test -f deploy/tmpfiles.d/pilotd.conf
 test -f deploy/systemd/pilotd-hub.service
@@ -108,13 +115,15 @@ for pkg_file in \
   test -f "$pkg_file"
 done
 
-bash -n scripts/build-docs.sh scripts/build-pacman.sh packaging/archlinux/PKGBUILD packaging/archlinux/pilotd-hub.install packaging/archlinux/pilotd-agent.install
+for script in scripts/*.sh scripts/lib/*.sh tests/{e2e,packaging}/*.sh \
+              packaging/archlinux/PKGBUILD packaging/archlinux/*.install; do
+  bash -n "$script"
+done
 ./scripts/build-docs.sh --help >/dev/null
 ./scripts/build-pacman.sh --help >/dev/null
 ./scripts/release-pacman.sh --help >/dev/null
 ./tests/packaging/release-pacman.sh
 ./tests/packaging/install.sh
-bash -n scripts/deploy-dev-agents.sh
 ./scripts/deploy-dev-agents.sh --help >/dev/null
 
 ws_ver="$(sed -n '/^\[workspace\.package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p}' Cargo.toml | head -n 1)"

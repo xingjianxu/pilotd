@@ -12,7 +12,7 @@
 | `runtime/` | 共享开发环境（按 `bin/`、`etc/`、`data/`、`run/`、`logs/` 分目录） |
 | `packages/archlinux/` | 最新 Arch Linux `pacman` 安装包、`SHA256SUMS` 与 `manifest.json` |
 
-所有 `scripts/*.sh` 均自动 source `scripts/lib/env.sh`，设置 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR`、`PILOTD_BUILD_DIR` 并自动探测 `PROTOC`。
+构建、测试与开发部署脚本通过 `scripts/lib/env.sh` 设置 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR`、`PILOTD_BUILD_DIR` 并自动探测 `PROTOC`。安装脚本和包版本比较脚本可独立运行。
 
 ## 从源码启动开发环境 {#dev-start}
 
@@ -31,7 +31,7 @@
 
 | 脚本 | 作用 |
 | :--- | :--- |
-| `./scripts/build.sh --release` | 构建默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub` 及内嵌前端（可选 `--debug`、`--skip-web`、`--out-bin-dir <dir>`） |
+| `./scripts/build.sh --release` | 构建默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub`、`pilotd-packages` 共享库及内嵌前端（可选 `--debug`、`--skip-web`、`--out-bin-dir <dir>`） |
 | `./scripts/build-web.sh` | 在 `web/` 执行类型检查与 Vite 构建，输出至 `$PILOTD_BUILD_DIR/web`（含 `uPlot` 分块及 `.br`/`.gz` 预压缩） |
 | `./scripts/build-docs.sh` | 在 `docs/` 构建 VitePress 文档站并校验死链，输出至 `$PILOTD_BUILD_DIR/docs`（支持 `--out-dir <dir>`） |
 | `./scripts/build-ebpf.sh` | 独立构建可选 CO-RE eBPF 字节码（需 `nightly`、`rust-src` 与 `bpf-linker`） |
@@ -41,6 +41,12 @@
 | `./scripts/build-pacman.sh` | 本地或容器化构建 Arch Linux `pacman` 拆分包至 `/data/pilotd/dev/packages/archlinux/` |
 | `./scripts/deploy-dev.sh` | 串行部署至 `/data/pilotd/dev/runtime/`（含互斥锁、防回退、原子替换与失败回滚） |
 | `./scripts/dev-ctl.sh` | 独立管理开发实例：`{start|stop|restart} [hub|agent|all]`、`status`、`version`、`health` |
+
+## 监控与打包回归测试
+
+`./scripts/test-e2e.sh` 会列出跳过的场景。调试构建后运行 `PILOTD_TEST_MONITORS=1 ./scripts/test-e2e.sh`，在临时目录启动 Hub 和 Agent。将 `PILOTD_PLAYWRIGHT_CORE` 指向已安装的 `playwright-core` 模块目录、`PILOTD_CHROMIUM` 指向浏览器可执行文件，可同时验证网卡切换、历史曲线、连接明细暂停和重连。
+
+具备 eBPF 工具链时运行 `PILOTD_TEST_PACMAN_STAGE=1 ./scripts/test-e2e.sh`，并发生成两份打包源文件，核对内容一致且复用目录中的无关文件仍保留。此场景不更新共享安装包或来宾。
 
 ## 监听端口回归测试
 
@@ -66,8 +72,8 @@ Hub 在 `crates/pilotd-hub/src/api/dto.rs` 中定义 Web REST 与 WebSocket DTO�
 # 首次安装（复用项目共享 pnpm store）
 pnpm --dir docs install --frozen-lockfile --store-dir /data/pilotd/dev/cache/pnpm
 
-# 启动热更新预览
-pnpm --dir docs run dev
+# 启动热更新预览，缓存留在工作树外
+PILOTD_DOCS_CACHE=/data/pilotd/dev/tmp/docs-preview/cache pnpm --dir docs run dev
 
 # 执行隔离生产构建与死链检查
 ./scripts/build-docs.sh

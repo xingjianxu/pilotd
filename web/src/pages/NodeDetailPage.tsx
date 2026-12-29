@@ -199,17 +199,12 @@ function buildHistoryPair(
 function findHistorySeriesByLabel(
   historyData: HistoryQueryResponseDto,
   metricId: string,
-  labelKey: string,
-  labelValue: string | null | undefined,
+  labelKey: "cpu" | "iface",
+  labelValue: string,
 ): HistoryPointDto[] {
-  const candidates = historyData.series.filter((s) => s.metric_id === metricId);
-  if (candidates.length === 0) return [];
-  if (labelValue) {
-    const needle = `"${labelKey}":"${labelValue}"`;
-    const exact = candidates.find((s) => s.labels_json.includes(needle));
-    if (exact) return exact.points;
-  }
-  return candidates[0].points;
+  if (!labelValue) return [];
+  return historyData.series.find((series) => series.metric_id === metricId
+    && JSON.parse(series.labels_json)[labelKey] === labelValue)?.points ?? [];
 }
 
 export function NodeDetailPage({

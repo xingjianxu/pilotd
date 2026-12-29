@@ -1200,7 +1200,7 @@ fn spawn_module_worker(
         let mut pending_topologies = Vec::new();
         let mut last_collect_start: Option<Instant> = None;
 
-        loop {
+        'worker: loop {
             if cancel.is_cancelled() {
                 break;
             }
@@ -1247,29 +1247,26 @@ fn spawn_module_worker(
                 None => regular_at,
             };
             let sleep_dur = next_wake.saturating_duration_since(Instant::now());
-            if !sleep_dur.is_zero() {
-                let mut awakened_by_cfg = false;
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(sleep_dur) => {}
-                    changed = sched_rx.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                        schedule = sched_rx.borrow_and_update().clone();
-                        if let Ok(mut c) = collector_cell.lock() {
-                            let _ = c.reconfigure(&schedule.config);
-                        }
-                        awakened_by_cfg = true;
+            // Apply pending configuration even when a slow tick overruns the
+            // next deadline.
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                changed = sched_rx.changed() => {
+                    if changed.is_err() {
+                        break;
                     }
-                }
-                if awakened_by_cfg {
+                    schedule = sched_rx.borrow_and_update().clone();
+                    if let Ok(mut c) = collector_cell.lock() {
+                        let _ = c.reconfigure(&schedule.config);
+                    }
                     continue;
                 }
-            }
-
-            if cancel.is_cancelled() {
-                break;
+                _ = async {
+                    if !sleep_dur.is_zero() {
+                        tokio::time::sleep(sleep_dur).await;
+                    }
+                } => {}
             }
 
             let tick_start = Instant::now();
@@ -1297,15 +1294,51 @@ fn spawn_module_worker(
                 include_details: schedule.config.include_details,
             };
 
-            let cell_for_task = collector_cell.clone();
-            let blocking = tokio::task::spawn_blocking(move || {
-                let mut guard = cell_for_task
-                    .lock()
-                    .map_err(|_| "collector mutex poisoned".to_string())?;
-                guard.collect(&ctx).map_err(|e| e.to_string())
-            });
-
-            let result = tokio::time::timeout(collect_timeout, blocking).await;
+            let async_collection = collector_cell
+                .lock()
+                .ok()
+                .and_then(|mut collector| collector.collect_async(&ctx));
+            let (result, timed_out_task) = if let Some(collection) = async_collection {
+                let mut updates = sched_rx.clone();
+                let targets_changed = updates.wait_for(|current| {
+                    !current.config.enabled
+                        || current.config.probe_targets != schedule.config.probe_targets
+                });
+                // Probe attempts have their own deadlines. Keep the cycle
+                // running across interval changes and cancel obsolete targets.
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break 'worker,
+                    _ = targets_changed => {
+                        last_regular = None;
+                        continue 'worker;
+                    }
+                    result = collection => result.map_err(|e| e.to_string()),
+                };
+                (Ok(Ok(result)), None)
+            } else {
+                let cell_for_task = collector_cell.clone();
+                let collect_cancel = cancel.clone();
+                let mut blocking = tokio::task::spawn_blocking(move || {
+                    let mut guard = cell_for_task
+                        .lock()
+                        .map_err(|_| "collector mutex poisoned".to_string())?;
+                    if collect_cancel.is_cancelled() {
+                        return Err("collection cancelled".into());
+                    }
+                    guard.collect(&ctx).map_err(|e| e.to_string())
+                });
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        blocking.abort();
+                        break 'worker;
+                    }
+                    result = tokio::time::timeout(collect_timeout, &mut blocking) => result,
+                };
+                let timed_out_task = result.is_err().then_some(blocking);
+                (result, timed_out_task)
+            };
             if observed {
                 let completed = Instant::now();
                 let output = match &result {
@@ -1435,6 +1468,16 @@ fn spawn_module_worker(
                         schedule.config.interval_ms,
                         "collection timed out".into(),
                     );
+                    // A running blocking task cannot be aborted. Discard its
+                    // result and wait without holding the runtime thread or
+                    // queuing another tick against the same collector.
+                    if let Some(blocking) = timed_out_task {
+                        blocking.abort();
+                        tokio::select! {
+                            _ = cancel.cancelled() => break,
+                            _ = blocking => {}
+                        }
+                    }
                 }
             }
         }

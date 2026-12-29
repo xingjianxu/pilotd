@@ -4,7 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use pilotd_proto::v1::{CoverageState, DataQuality, FlowSnapshot, ModuleState, TopologySnapshot};
+use pilotd_proto::v1::{
+    BufferStats, CoverageState, DataQuality, FlowSnapshot, ModuleCapability, ModuleState,
+    ModuleStatus, TopologySnapshot,
+};
 
 use crate::api::dto::{
     ActiveLeaseDto, BufferStatsDto, ClientActiveFlowsDto, ConntrackSummaryDto, DomainLiveRankDto,
@@ -71,52 +74,37 @@ fn parse_single_label(labels_json: &str, key: &str) -> Option<String> {
     map.get(key).cloned()
 }
 
+fn iface_labels(name: &str) -> String {
+    serde_json::json!({ "iface": name }).to_string()
+}
+
 fn select_primary_iface(
     latest: &BTreeMap<(String, String), RealtimePoint>,
+    ifaces: &[String],
 ) -> Option<PrimaryInterfaceDto> {
-    let mut ifaces: BTreeSet<String> = BTreeSet::new();
-    for (metric_id, labels_json) in latest.keys() {
-        if metric_id.starts_with("net_if.") {
-            if let Some(name) = parse_single_label(labels_json, "iface") {
-                ifaces.insert(name);
+    let throughput = |iface: &PrimaryInterfaceDto| {
+        iface.rx_bytes_per_sec.value.unwrap_or(0.0) + iface.tx_bytes_per_sec.value.unwrap_or(0.0)
+    };
+    ifaces
+        .iter()
+        .map(|iface| {
+            let labels = iface_labels(iface);
+            let get = |metric: &str| latest.get(&(metric.to_owned(), labels.clone()));
+            PrimaryInterfaceDto {
+                iface: iface.clone(),
+                operstate: get("net_if.operstate")
+                    .and_then(|p| p.state_text.clone())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                rx_bytes_per_sec: point_to_datum(get("net_if.rx_bytes_rate")),
+                tx_bytes_per_sec: point_to_datum(get("net_if.tx_bytes_rate")),
             }
-        }
-    }
-    if ifaces.is_empty() {
-        return None;
-    }
-
-    let mut candidates: Vec<(String, String, MetricDatumDto, MetricDatumDto, f64, bool)> =
-        Vec::new();
-    for iface in ifaces {
-        let lbl = format!("{{\"iface\":\"{iface}\"}}");
-        let oper = latest
-            .get(&("net_if.operstate".to_string(), lbl.clone()))
-            .and_then(|p| p.state_text.clone())
-            .unwrap_or_else(|| "unknown".to_string());
-        let rx = point_to_datum(latest.get(&("net_if.rx_bytes_rate".to_string(), lbl.clone())));
-        let tx = point_to_datum(latest.get(&("net_if.tx_bytes_rate".to_string(), lbl)));
-        let total_rate = rx.value.unwrap_or(0.0) + tx.value.unwrap_or(0.0);
-        let is_lo = iface == "lo";
-        candidates.push((iface, oper, rx, tx, total_rate, is_lo));
-    }
-
-    // Prefer non-loopback, then operstate == "up", then highest total rate, then name.
-    candidates.sort_by(|a, b| {
-        a.5.cmp(&b.5)
-            .then_with(|| (b.1 == "up").cmp(&(a.1 == "up")))
-            .then_with(|| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    candidates
-        .into_iter()
-        .next()
-        .map(|(iface, operstate, rx, tx, _, _)| PrimaryInterfaceDto {
-            iface,
-            operstate,
-            rx_bytes_per_sec: rx,
-            tx_bytes_per_sec: tx,
+        })
+        .min_by(|a, b| {
+            (a.iface == "lo")
+                .cmp(&(b.iface == "lo"))
+                .then_with(|| (b.operstate == "up").cmp(&(a.operstate == "up")))
+                .then_with(|| throughput(b).total_cmp(&throughput(a)))
+                .then_with(|| a.iface.cmp(&b.iface))
         })
 }
 
@@ -459,6 +447,50 @@ fn build_probes_from_latest(
     targets
 }
 
+impl From<&ModuleCapability> for ModuleCapabilityDto {
+    fn from(c: &ModuleCapability) -> Self {
+        Self {
+            module_id: c.module_id.clone(),
+            state: module_state_str(c.state),
+            min_interval_ms: c.min_interval_ms,
+            supports_details: c.supports_details,
+            reason: c.reason.clone(),
+        }
+    }
+}
+
+impl From<&ModuleStatus> for ModuleHealthDto {
+    fn from(m: &ModuleStatus) -> Self {
+        Self {
+            module_id: m.module_id.clone(),
+            state: module_state_str(m.state),
+            coverage: coverage_str(m.coverage),
+            active_interval_ms: m.active_interval_ms,
+            samples_emitted: m.samples_emitted,
+            errors: m.errors,
+            drops: m.drops,
+            kernel_ring_drops: m.kernel_ring_drops,
+            map_entries_used: m.map_entries_used,
+            map_entries_max: m.map_entries_max,
+            map_evictions: m.map_evictions,
+            reason: m.reason.clone(),
+        }
+    }
+}
+
+impl From<&BufferStats> for BufferStatsDto {
+    fn from(b: &BufferStats) -> Self {
+        Self {
+            buffered_batches: b.buffered_batches,
+            buffered_bytes: b.buffered_bytes,
+            in_flight_batches: b.in_flight_batches,
+            oldest_batch_age_ms: b.oldest_batch_age_ms,
+            evicted_batches: b.evicted_batches,
+            dropped_oversize_samples: b.dropped_oversize_samples,
+        }
+    }
+}
+
 pub fn build_node_view(
     record: &NodeRecord,
     realtime: &RealtimeStore,
@@ -479,9 +511,9 @@ pub fn build_node_view(
     let mem_total_bytes =
         point_to_datum(latest.get(&("sys.mem.total_bytes".into(), empty_lbl.into())));
     let load_1m = point_to_datum(latest.get(&("sys.load.1m".into(), empty_lbl.into())));
-    let primary_net_if = select_primary_iface(&latest);
     let available_cpus = vec!["total".to_owned()];
     let available_ifaces = collect_available_ifaces(&latest);
+    let primary_net_if = select_primary_iface(&latest, &available_ifaces);
     let pppoe_uptime_secs = extract_pppoe_uptime(&record.node_id, &latest, realtime);
     let conntrack = Some(build_conntrack_from_latest(
         &record.node_id,
@@ -500,34 +532,11 @@ pub fn build_node_view(
     let capabilities: Vec<ModuleCapabilityDto> = record
         .capabilities
         .iter()
-        .map(|c| ModuleCapabilityDto {
-            module_id: c.module_id.clone(),
-            state: module_state_str(c.state),
-            min_interval_ms: c.min_interval_ms,
-            supports_details: c.supports_details,
-            reason: c.reason.clone(),
-        })
+        .map(ModuleCapabilityDto::from)
         .collect();
 
     let modules = if !record.modules.is_empty() {
-        record
-            .modules
-            .iter()
-            .map(|m| ModuleHealthDto {
-                module_id: m.module_id.clone(),
-                state: module_state_str(m.state),
-                coverage: coverage_str(m.coverage),
-                active_interval_ms: m.active_interval_ms,
-                samples_emitted: m.samples_emitted,
-                errors: m.errors,
-                drops: m.drops,
-                kernel_ring_drops: m.kernel_ring_drops,
-                map_entries_used: m.map_entries_used,
-                map_entries_max: m.map_entries_max,
-                map_evictions: m.map_evictions,
-                reason: m.reason.clone(),
-            })
-            .collect()
+        record.modules.iter().map(ModuleHealthDto::from).collect()
     } else {
         record
             .capabilities
@@ -551,7 +560,7 @@ pub fn build_node_view(
 
     let primary_iface_name = primary_net_if.as_ref().map(|p| p.iface.clone());
     let (net_rx, net_tx) = if let Some(ref iface) = primary_iface_name {
-        let lbl = format!("{{\"iface\":\"{iface}\"}}");
+        let lbl = iface_labels(iface);
         (
             to_series_points(realtime.series_points(&record.node_id, "net_if.rx_bytes_rate", &lbl)),
             to_series_points(realtime.series_points(&record.node_id, "net_if.tx_bytes_rate", &lbl)),
@@ -577,14 +586,7 @@ pub fn build_node_view(
         net_tx,
     };
 
-    let buffer = record.buffer.as_ref().map(|b| BufferStatsDto {
-        buffered_batches: b.buffered_batches,
-        buffered_bytes: b.buffered_bytes,
-        in_flight_batches: b.in_flight_batches,
-        oldest_batch_age_ms: b.oldest_batch_age_ms,
-        evicted_batches: b.evicted_batches,
-        dropped_oversize_samples: b.dropped_oversize_samples,
-    });
+    let buffer = record.buffer.as_ref().map(BufferStatsDto::from);
     let backfilling = record.online
         && buffer
             .as_ref()
@@ -684,7 +686,7 @@ pub fn build_node_detail_series(
     let available_cpus = vec!["total".to_owned()];
     let available_ifaces = collect_available_ifaces(&latest);
 
-    let primary_iface = select_primary_iface(&latest).map(|p| p.iface);
+    let primary_iface = select_primary_iface(&latest, &available_ifaces).map(|p| p.iface);
     let iface = iface_req
         .map(str::trim)
         .filter(|s| !s.is_empty() && available_ifaces.iter().any(|i| i == s))
@@ -705,7 +707,7 @@ pub fn build_node_detail_series(
         to_series_points(realtime.series_points(node_id, "sys.softirq.net_tx_rate", cpu_lbl));
 
     let (if_rx_bytes_rate, if_tx_bytes_rate, if_rx_pps, if_tx_pps) = if let Some(ref name) = iface {
-        let lbl = serde_json::json!({ "iface": name }).to_string();
+        let lbl = iface_labels(name);
         (
             to_series_points(realtime.series_points(node_id, "net_if.rx_bytes_rate", &lbl)),
             to_series_points(realtime.series_points(node_id, "net_if.tx_bytes_rate", &lbl)),
@@ -1228,9 +1230,49 @@ pub fn build_node_domains_dto(
 }
 
 #[cfg(test)]
-mod memory_tests {
+mod tests {
     use super::*;
     use pilotd_proto::v1::{metric_sample::Value, Label, MetricSample};
+
+    #[test]
+    fn overview_and_detail_use_the_same_escaped_interface_label() {
+        let rt = RealtimeStore::default();
+        let iface = r#"test"lan"#;
+        let sample = MetricSample {
+            collected_at_ms: 30_000,
+            metric_id: "net_if.rx_bytes_rate".into(),
+            labels: vec![Label {
+                key: "iface".into(),
+                value: iface.into(),
+            }],
+            value: Some(Value::RateValue(pilotd_proto::v1::RateValue {
+                value_per_sec: 123.0,
+                ..Default::default()
+            })),
+            quality: DataQuality::Ok as i32,
+            ..Default::default()
+        };
+        rt.stage_samples("node", &[sample], 1, 30_000);
+        let nodes = NodeRegistry::default();
+        nodes.on_hello(
+            &pilotd_proto::v1::HelloReq {
+                node_id: "node".into(),
+                ..Default::default()
+            },
+            "conn",
+            0,
+        );
+        let leases = LeaseManager::new(Default::default(), nodes.clone(), rt.clone());
+        let (node, series) = build_node_view(&nodes.get("node").unwrap(), &rt, &leases, 30_000);
+        let detail = build_node_detail_series("node", Some(iface), &rt);
+        assert_eq!(
+            node.primary_net_if.unwrap().rx_bytes_per_sec.value,
+            Some(123.0)
+        );
+        assert_eq!(series.primary_iface.as_deref(), Some(iface));
+        assert_eq!(series.net_rx[0].value, Some(123.0));
+        assert_eq!(detail.if_rx_bytes_rate[0].value, Some(123.0));
+    }
 
     #[test]
     fn aligns_layers_by_node_and_time_even_across_batches_and_rollback() {

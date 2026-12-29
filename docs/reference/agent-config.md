@@ -53,7 +53,7 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 
 ## `[policy]`（本机授权）
 
-监测开关默认允许，省略配置节、保留空节或仅配置部分字段均适用。`[node]` 和 `[hub]` 仍为必填。Hub 不能覆盖本机限制。
+监测开关默认允许，省略配置节、保留空节或仅配置部分字段均适用。`[hub]` 为必填，省略 `[node]` 时使用主机名和默认状态目录。Hub 不能覆盖本机限制。
 
 **升级前请核对现有配置和 `.pacnew`。** 旧模板写入的 `false` 仍会禁用相应监测。删除该行或改为 `true`，检查配置并重启 Agent 即可恢复默认值。请限制 Hub 登录来源。
 
@@ -71,6 +71,7 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `allow_hardware_query` | bool | `true` | 允许登录用户按需查看[硬件资产](../guide/web-console.md#硬件资产)。本机设置为 `false` 后拒绝整个查询 |
 | `allow_hardware_identifiers` | bool | `false` | 硬件查询开启时设置为 `true`，所有已登录用户均可查看完整序列号、系统 UUID 和当前网卡 MAC。修改后重启 Agent。此项仅控制硬件资产接口 |
 | `allow_disk_query` | bool | `true` | 允许登录用户按需查看本地磁盘、分区、挂载点和已挂载的 Btrfs 子卷。设为 `false` 并重启 Agent 可关闭 |
+| `allow_lan_peers` | bool | `true` | 允许上报[内网设备对端统计](../guide/ebpf-and-routing.md#终端与对端通信)，还需允许 TC 并启用 `ebpf_net` 和 `lan_clients` |
 | `allow_dhcp_leases` | bool | `true` | 允许读取本地 DHCP 租约文件关联终端主机名 |
 | `allow_dhcp_query` | bool | `true` | 允许 Hub 按需查询 dnsmasq 的 IPv4 租约 |
 | `dhcp_lease_file` | path \| none | 自动查找 | 两项租约授权共用的本地 dnsmasq 租约文件路径 |

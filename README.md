@@ -24,7 +24,7 @@ curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 
 1. 在中心主机[配置并启动 Hub](https://xingjianxu.github.io/pilotd/guide/quick-start#hub)。Web 密码固定为 `1`，请先限制管理面访问来源。
 2. 在控制台为每台机器[签发节点 Token](https://xingjianxu.github.io/pilotd/guide/quick-start#token)。
-3. 根据位置选择[同机套接字](https://xingjianxu.github.io/pilotd/guide/quick-start#uds)或[远程 TLS](https://xingjianxu.github.io/pilotd/guide/quick-start#tls)，启动 Agent 后在多节点总览确认指标更新。
+3. 根据位置选择[同机套接字](https://xingjianxu.github.io/pilotd/guide/quick-start#uds)或[远程接入](https://xingjianxu.github.io/pilotd/guide/quick-start#tls)，启动 Agent 后在多节点总览确认指标更新。
 
 遇到问题请看[服务管理与排错](https://xingjianxu.github.io/pilotd/guide/troubleshooting)。
 
@@ -70,7 +70,7 @@ curl -fsSL https://xingjianxu.github.io/pilotd/install.sh | bash -s --
 
 ## 仓库目录
 
-- `crates/`：Rust Workspace（`pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub`）
+- `crates/`：Rust Workspace（`pilotd-proto`、`pilotd-ebpf-common`、`pilotd-ebpf`、`pilotd-agent`、`pilotd-hub`、`pilotd-packages`）
 - `web/`：React + TypeScript + Vite 内嵌监控台前端
 - `docs/`：VitePress 文档站点源码及架构/安全文档
 - `deploy/`：Linux `systemd`、`sysusers.d`、`tmpfiles.d` 与示例配置模板

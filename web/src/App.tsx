@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MtoneProvider, Tag } from "@bixlab/mtone";
 import { fetchNodeTopology, fetchOverview, fetchSession, logout } from "./api/client";
 import { PilotdWsClient, type FollowJournal, type SubscribeMessage, type WsConnectionState } from "./api/ws";
@@ -15,7 +15,6 @@ import { readRoute, routePath, type DetailSubTab, type LanDeviceRoute, type Rout
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
-import { NodeDetailPage } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 import {
@@ -39,6 +38,10 @@ declare global {
     };
   }
 }
+
+const NodeDetailPage = lazy(() => import("./pages/NodeDetailPage").catch(() => ({
+  default: () => <p role="alert">节点详情加载失败，请保存草稿后刷新页面重试。</p>,
+})));
 
 function hasTimeRange(section: DetailSubTab) {
   return section === "metrics" || monitors.some((monitor) => monitor.id === section);
@@ -472,6 +475,7 @@ export default function App() {
     );
   }
 
+  const loadingNode = <span className="muted" role="status">正在加载节点…</span>;
   const wsLabel =
     wsState === "connected"
       ? "WS 已连接"
@@ -511,7 +515,7 @@ export default function App() {
         {/* Keep drafts and the in-flight write together until the user signs out. */}
         <ConfigSecurityPage csrfToken={session.csrf_token} active={activeTab === "config"} />
         {pendingNode && wsState !== "reconnecting" ? (
-          <span className="muted" role="status">正在加载节点…</span>
+          loadingNode
         ) : activeTab === "overview" ? (
           <OverviewPage
             onOpenTokens={() => navigate({ page: "tokens" })}
@@ -521,39 +525,41 @@ export default function App() {
             onOpenNodeDetail={handleOpenNodeDetail}
           />
         ) : activeTab === "detail" && detailNodeId ? (
-          <NodeDetailPage
-            key={detailNodeId}
-            nodeId={detailNodeId}
-            overview={overview}
-            liveFlow={liveFlow?.node_id === detailNodeId ? liveFlow : null}
-            topology={topologyByNode[detailNodeId] ?? null}
-            leases={leasesByNode[detailNodeId] ?? []}
-            theme={theme}
-            historyMode={detailHistoryMode}
-            cpuMode={detailCpuMode}
-            cpuDetailsSupported={cpuDetailsSupported}
-            cpuDetailsLive={cpuDetailsRequested && !detailHistoryMode && !pageHidden
-              && wsState === "connected" && detailNode?.online === true}
-            clientsHistoryMode={clientsHistoryMode}
-            lanDevice={lanDevice}
-            onLanDevice={handleLanDevice}
-            onLanDeviceTitle={handleDeviceTitle}
-            domainsHistoryMode={domainsHistoryMode}
-            flowPaused={flowPaused}
-            csrfToken={session.csrf_token}
-            pageHidden={pageHidden}
-            wsState={wsState}
-            followJournal={followJournal}
-            subTab={detailSubTab}
-            memoryLive={memoryLive}
-            onMemoryLiveChange={setMemoryLive}
-            onHistoryModeChange={setRangeHistory}
-            onCpuModeChange={setDetailCpuMode}
-            onClientsHistoryModeChange={setClientsHistoryMode}
-            onDomainsHistoryModeChange={setDomainsHistoryMode}
-            onSubTabChange={handleSectionChange}
-            onFlowPausedChange={setFlowPaused}
-          />
+          <Suspense fallback={loadingNode}>
+            <NodeDetailPage
+              key={detailNodeId}
+              nodeId={detailNodeId}
+              overview={overview}
+              liveFlow={liveFlow?.node_id === detailNodeId ? liveFlow : null}
+              topology={topologyByNode[detailNodeId] ?? null}
+              leases={leasesByNode[detailNodeId] ?? []}
+              theme={theme}
+              historyMode={detailHistoryMode}
+              cpuMode={detailCpuMode}
+              cpuDetailsSupported={cpuDetailsSupported}
+              cpuDetailsLive={cpuDetailsRequested && !detailHistoryMode && !pageHidden
+                && wsState === "connected" && detailNode?.online === true}
+              clientsHistoryMode={clientsHistoryMode}
+              lanDevice={lanDevice}
+              onLanDevice={handleLanDevice}
+              onLanDeviceTitle={handleDeviceTitle}
+              domainsHistoryMode={domainsHistoryMode}
+              flowPaused={flowPaused}
+              csrfToken={session.csrf_token}
+              pageHidden={pageHidden}
+              wsState={wsState}
+              followJournal={followJournal}
+              subTab={detailSubTab}
+              memoryLive={memoryLive}
+              onMemoryLiveChange={setMemoryLive}
+              onHistoryModeChange={setRangeHistory}
+              onCpuModeChange={setDetailCpuMode}
+              onClientsHistoryModeChange={setClientsHistoryMode}
+              onDomainsHistoryModeChange={setDomainsHistoryMode}
+              onSubTabChange={handleSectionChange}
+              onFlowPausedChange={setFlowPaused}
+            />
+          </Suspense>
         ) : activeTab === "tokens" ? (
           <TokensPage csrfToken={session.csrf_token} />
         ) : null}

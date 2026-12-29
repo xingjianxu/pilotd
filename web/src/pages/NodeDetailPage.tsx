@@ -207,7 +207,7 @@ function findHistorySeriesByLabel(
     && JSON.parse(series.labels_json)[labelKey] === labelValue)?.points ?? [];
 }
 
-export function NodeDetailPage({
+export default function NodeDetailPage({
   nodeId,
   overview,
   liveFlow,

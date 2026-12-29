@@ -139,9 +139,13 @@ async function run() {
     for (const path of ["/nodes/test.example/missing.js", "/assets/missing.js", "/api/missing"]) {
       assert.equal((await page.request.get(process.argv[2] + path)).status(), 404);
     }
+    // A tab can still reference an old chunk after a Hub upgrade.
+    await page.route("**/assets/NodeDetailPage-*.js", route => route.abort(), { times: 1 });
     await page.goto(process.argv[2] + "/nodes/dev-local/memory");
     await page.getByPlaceholder("输入访问密码").fill("1");
     await button("登录").click();
+    await main.getByRole("alert").filter({ hasText: "节点详情加载失败" }).waitFor();
+    await page.reload();
     await checkPage("内存");
     checkPath("/nodes/dev-local/memory");
     await button("浅色").waitFor();
@@ -417,7 +421,7 @@ async function run() {
     await button("登录").waitFor();
     checkPath("/");
     assert.deepEqual(errors, []);
-    console.log("Console layout and navigation PASS");
+    console.log("Console layout, navigation and detail chunk recovery PASS");
   } finally {
     await browser.close();
   }

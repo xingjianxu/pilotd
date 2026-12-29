@@ -29,6 +29,8 @@ async function run() {
     await main.getByRole("button", { name: "签发节点 Token", exact: true }).click();
     await page.waitForURL(url + "/tokens");
     await main.getByRole("heading", { level: 1, name: "节点 Token", exact: true }).waitFor();
+    const resources = await page.evaluate(() => performance.getEntriesByType("resource").map(r => r.name));
+    assert.equal(resources.some(url => /\/assets\/(NodeDetailPage|RemoteTerminal|xterm)-.*\.js$/.test(url)), false);
     assert.deepEqual(errors, []);
     console.log("Empty overview and login PASS");
   } finally {

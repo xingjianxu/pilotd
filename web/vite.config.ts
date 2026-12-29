@@ -76,8 +76,15 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          uplot: ["uplot"],
+        // Keep dependencies cacheable across application changes. The terminal
+        // and Mtone's optional highlighter should remain on-demand imports.
+        manualChunks(id) {
+          if (!id.includes("/node_modules/")) return;
+          if (id.includes("/uplot/")) return "uplot";
+          if (id.includes("/@xterm/")) return "xterm";
+          if (id.includes("/@base-ui/")) return "base-ui";
+          if (id.includes("/@bixlab/mtone/")) return id.endsWith("/index.js") ? "mtone" : undefined;
+          return "vendor";
         },
       },
     },

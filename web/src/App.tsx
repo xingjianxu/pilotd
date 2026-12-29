@@ -15,7 +15,6 @@ import { readRoute, routePath, type DetailSubTab, type LanDeviceRoute, type Rout
 import { ConfigSecurityPage } from "./pages/ConfigSecurityPage";
 import { LoginPage } from "./pages/LoginPage";
 import { monitors } from "./pages/monitors";
-import { NodeDetailPage } from "./pages/NodeDetailPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 import {
@@ -166,6 +165,16 @@ export default function App() {
   const lanDeviceKey = lanDevice && JSON.stringify([detailNodeId, lanDevice.selection]);
   const lanHistory = lanDevice ? lanDevice.days > 0 : clientsHistoryMode;
 
+  // Load once per tab. Until the page can render, keep the node selected
+  // without requesting live collection or connection snapshots.
+  const [detailModule, setDetailModule] = useState<typeof import("./pages/NodeDetailPage") | null>();
+  const NodeDetailPage = detailModule?.NodeDetailPage;
+  useEffect(() => {
+    if (session && detailNodeId && detailModule === undefined) {
+      void import("./pages/NodeDetailPage").then(setDetailModule, () => setDetailModule(null));
+    }
+  }, [session, detailNodeId, detailModule]);
+
   // Only the charts with a common time range share a history selection.
   const detailHistoryMode = rangeHistory && hasTimeRange(detailSubTab);
 
@@ -203,13 +212,13 @@ export default function App() {
         : subscriptionTab === "domains" ? domainsHistoryMode
         : subscriptionTab === "memory" ? !memoryLive
         : detailHistoryMode;
-      if (history) {
+      if (!NodeDetailPage || history) {
         return {
           type: "subscribe",
           node_ids: [detailNodeId],
           modules: [],
           requests: [],
-          view: "history",
+          view: history ? "history" : "detail",
         };
       }
       if (subscriptionTab === "memory" || monitors.some((m) => m.id === subscriptionTab)) {
@@ -291,6 +300,7 @@ export default function App() {
     };
   }, [
     activeTab,
+    NodeDetailPage,
     trendNode,
     canProbe,
     lanHistory,
@@ -347,7 +357,7 @@ export default function App() {
   }, [session, computeSubscription]);
 
   useEffect(() => {
-    if (!session || activeTab !== "detail" || !detailNodeId) return;
+    if (!session || !NodeDetailPage || !detailNodeId) return;
     let alive = true;
     fetchNodeTopology(detailNodeId)
       .then((topo) => {
@@ -359,7 +369,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [session, activeTab, detailNodeId]);
+  }, [session, NodeDetailPage, detailNodeId]);
 
   useEffect(() => {
     window.__PILOTD_APP__ = {
@@ -510,7 +520,9 @@ export default function App() {
       >
         {/* Keep drafts and the in-flight write together until the user signs out. */}
         <ConfigSecurityPage csrfToken={session.csrf_token} active={activeTab === "config"} />
-        {pendingNode && wsState !== "reconnecting" ? (
+        {detailNodeId && detailModule === null ? (
+          <p role="alert">节点详情加载失败，请保存草稿后刷新页面重试。</p>
+        ) : (pendingNode && wsState !== "reconnecting") || (detailNodeId && !NodeDetailPage) ? (
           <span className="muted" role="status">正在加载节点…</span>
         ) : activeTab === "overview" ? (
           <OverviewPage
@@ -520,7 +532,7 @@ export default function App() {
             theme={theme}
             onOpenNodeDetail={handleOpenNodeDetail}
           />
-        ) : activeTab === "detail" && detailNodeId ? (
+        ) : detailNodeId && NodeDetailPage ? (
           <NodeDetailPage
             key={detailNodeId}
             nodeId={detailNodeId}

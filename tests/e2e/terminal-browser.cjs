@@ -29,8 +29,13 @@ async function run() {
       await connect(password);
       await terminal.getByText("fixture-ready", { exact: false }).first().waitFor();
     };
+    const terminalScript = "**/assets/xterm-*.js";
+    if (key === "other") await page.route(terminalScript, route => route.abort());
     await login();
     if (key === "other") {
+      await page.getByRole("alert").filter({ hasText: "终端加载失败" }).waitFor();
+      await page.unroute(terminalScript);
+      await page.reload();
       await connect(password);
       await page.getByText(/SSH 主机密钥不匹配/).waitFor();
       return;

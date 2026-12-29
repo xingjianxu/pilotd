@@ -26,7 +26,6 @@ axum = { version = "0.8", features = ["ws", "json"] }
 aya = "0.13.1"
 aya-ebpf = "0.1.1"
 base64 = "0.22"
-bytes = "1"
 http = "1"
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service", "http1", "http2"] }

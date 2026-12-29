@@ -32,7 +32,7 @@
 | 脚本 | 作用 |
 | :--- | :--- |
 | `./scripts/build.sh --release` | 构建默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub`、`pilotd-packages` 共享库及内嵌前端（可选 `--debug`、`--skip-web`、`--out-bin-dir <dir>`） |
-| `./scripts/build-web.sh` | 在 `web/` 执行类型检查与 Vite 构建，输出至 `$PILOTD_BUILD_DIR/web`（含 `uPlot` 分块及 `.br`/`.gz` 预压缩） |
+| `./scripts/build-web.sh` | 在 `web/` 执行类型检查与 Vite 构建，输出至 `$PILOTD_BUILD_DIR/web`。第三方库分块缓存，节点详情和远程终端按需加载，静态资源提供 `.br` 和 `.gz` 预压缩版本 |
 | `./scripts/build-docs.sh` | 在 `docs/` 构建 VitePress 文档站并校验死链，输出至 `$PILOTD_BUILD_DIR/docs`（支持 `--out-dir <dir>`） |
 | `./scripts/build-ebpf.sh` | 独立构建可选 CO-RE eBPF 字节码（需 `nightly`、`rust-src` 与 `bpf-linker`） |
 | `./scripts/check-web-types.sh` | 校验 `ts-rs` 生成的 `web/src/generated/` 与 Hub `api/` DTO 是否一致 |

@@ -56,7 +56,7 @@
 - 串行更新共享开发环境。部署前核实目标包含本次合并，部署后核对实际运行版本、服务健康和任务相关的只读结果。若已运行包含本次改动的更新版本，直接验证该版本，避免回退。
 - **暂不部署生产环境。** 开发和生产环境均只保留当前部署版本，更新成功后清理被替换的程序和部署包，不维护历史发布目录。此规则不涉及 Git 历史、配置、凭据、数据库或监控历史数据。
 - 当前已提供的构建、检查、测试与开发部署入口如下（均自动把 `CARGO_HOME`、`CARGO_TARGET_DIR`、`TMPDIR` 指向 `/data/pilotd/dev/`，并自动探测 `PROTOC`）：
-  - 常规构建（默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub`，无需 eBPF 工具链）：`./scripts/build.sh --release`（调试构建加 `--debug`，拷贝二进制加 `--out-bin-dir <dir>`）。
+  - 常规构建（默认成员 `pilotd-proto`、`pilotd-agent`、`pilotd-hub` 和 `pilotd-packages` 共享库，无需 eBPF 工具链或 libalpm）：`./scripts/build.sh --release`（调试构建加 `--debug`，拷贝二进制加 `--out-bin-dir <dir>`）。
   - 文档站构建（VitePress，产物默认输出至 `/data/pilotd/dev/tmp/<task>/build/docs/`，支持 `--out-dir <dir>`）：`./scripts/build-docs.sh`。
   - 可选 eBPF 独立构建（需 nightly、`rust-src` 与 `bpf-linker`）：`./scripts/build-ebpf.sh`。
   - 标准检查（元数据锁校验、`rustfmt`、`clippy -D warnings`、单元/集成测试、`deploy/` 模板与配置校验、工作树卫生检查）：`./scripts/check.sh`。

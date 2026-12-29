@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
-use pilotd_proto::v1::{ConfigPush, HubControl, ModuleConfig, ModuleState};
+use pilotd_proto::v1::{ConfigPush, HubControl, ModuleConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -54,7 +54,7 @@ use crate::auth::{
 use crate::ingest::{IngestHealthSnapshot, IngestService};
 use crate::node::NodeRegistry;
 use crate::realtime::{LeaseDemand, LeaseManager, RealtimeEvent, RealtimeStore};
-use crate::storage::HubDb;
+use crate::storage::{GapRecord, HubDb};
 use crate::version::BuildInfo;
 
 #[derive(Debug, Clone, Copy)]
@@ -472,20 +472,6 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     resp
 }
 
-fn map_module_state(code: i32) -> String {
-    match ModuleState::try_from(code).unwrap_or(ModuleState::Unspecified) {
-        ModuleState::Ok => "ok",
-        ModuleState::Disabled => "disabled",
-        ModuleState::Unauthorized => "unauthorized",
-        ModuleState::Unsupported => "unsupported",
-        ModuleState::PermissionDenied => "permission_denied",
-        ModuleState::Degraded => "degraded",
-        ModuleState::Error => "error",
-        ModuleState::Unspecified => "unspecified",
-    }
-    .to_string()
-}
-
 fn to_module_config_dtos(mods: Vec<crate::storage::StoredModuleConfig>) -> Vec<ModuleConfigDto> {
     mods.into_iter()
         .map(|m| ModuleConfigDto {
@@ -500,6 +486,15 @@ fn to_module_config_dtos(mods: Vec<crate::storage::StoredModuleConfig>) -> Vec<M
         .collect()
 }
 
+fn sequence_gap_dto(gap: GapRecord) -> SequenceGapDto {
+    SequenceGapDto {
+        first_seq: gap.first_seq,
+        last_seq: gap.last_seq,
+        reason: gap.reason,
+        recorded_at_ms: gap.recorded_at_ms,
+    }
+}
+
 fn build_node_config_detail(state: &WebState, node_id: &str) -> NodeConfigDetailDto {
     let rec = state.nodes.get(node_id);
     let stored = state.db.get_node_config(node_id).ok().flatten();
@@ -509,67 +504,22 @@ fn build_node_config_detail(state: &WebState, node_id: &str) -> NodeConfigDetail
         .unwrap_or_default();
     let gaps = state
         .db
-        .query_sequence_gaps(Some(node_id))
+        .recent_sequence_gaps(node_id, 50)
         .unwrap_or_default()
         .into_iter()
-        .rev()
-        .take(50)
-        .map(|g| SequenceGapDto {
-            first_seq: g.first_seq,
-            last_seq: g.last_seq,
-            reason: g.reason,
-            recorded_at_ms: g.recorded_at_ms,
-        })
+        .map(sequence_gap_dto)
         .collect();
 
     let (online, capabilities, modules, buffer) = if let Some(r) = rec {
-        let caps = r
-            .capabilities
-            .into_iter()
-            .map(|c| ModuleCapabilityDto {
-                module_id: c.module_id,
-                state: map_module_state(c.state),
-                min_interval_ms: c.min_interval_ms,
-                supports_details: c.supports_details,
-                reason: c.reason,
-            })
-            .collect();
-        let mods = r
-            .modules
-            .into_iter()
-            .map(|m| ModuleHealthDto {
-                module_id: m.module_id,
-                state: map_module_state(m.state),
-                coverage: match pilotd_proto::v1::CoverageState::try_from(m.coverage)
-                    .unwrap_or(pilotd_proto::v1::CoverageState::Unspecified)
-                {
-                    pilotd_proto::v1::CoverageState::Full => "full",
-                    pilotd_proto::v1::CoverageState::Partial => "partial",
-                    pilotd_proto::v1::CoverageState::Unknown => "unknown",
-                    pilotd_proto::v1::CoverageState::Unavailable => "unavailable",
-                    pilotd_proto::v1::CoverageState::Unspecified => "unspecified",
-                }
-                .to_string(),
-                active_interval_ms: m.active_interval_ms,
-                samples_emitted: m.samples_emitted,
-                errors: m.errors,
-                drops: m.drops,
-                kernel_ring_drops: m.kernel_ring_drops,
-                map_entries_used: m.map_entries_used,
-                map_entries_max: m.map_entries_max,
-                map_evictions: m.map_evictions,
-                reason: m.reason,
-            })
-            .collect();
-        let buf = r.buffer.map(|b| BufferStatsDto {
-            buffered_batches: b.buffered_batches,
-            buffered_bytes: b.buffered_bytes,
-            in_flight_batches: b.in_flight_batches,
-            oldest_batch_age_ms: b.oldest_batch_age_ms,
-            evicted_batches: b.evicted_batches,
-            dropped_oversize_samples: b.dropped_oversize_samples,
-        });
-        (r.online, caps, mods, buf)
+        (
+            r.online,
+            r.capabilities
+                .iter()
+                .map(ModuleCapabilityDto::from)
+                .collect(),
+            r.modules.iter().map(ModuleHealthDto::from).collect(),
+            r.buffer.as_ref().map(BufferStatsDto::from),
+        )
     } else {
         (false, Vec::new(), Vec::new(), None)
     };
@@ -940,16 +890,10 @@ async fn get_node_history(
     );
     let gaps = state
         .db
-        .query_sequence_gaps(Some(&node_id))
+        .sequence_gaps_in_range(&node_id, query.start_ms, query.end_ms)
         .unwrap_or_default()
         .into_iter()
-        .filter(|g| g.recorded_at_ms >= query.start_ms && g.recorded_at_ms <= query.end_ms)
-        .map(|g| SequenceGapDto {
-            first_seq: g.first_seq,
-            last_seq: g.last_seq,
-            reason: g.reason,
-            recorded_at_ms: g.recorded_at_ms,
-        })
+        .map(sequence_gap_dto)
         .collect();
 
     (

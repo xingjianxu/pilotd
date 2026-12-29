@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -8,15 +8,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pilotd_agent::collector::{
     metrics, CollectContext, Collector, EffectiveModuleConfig, InitContext, ProbeCollector,
 };
-use pilotd_agent::source::probe::{DnsResolver, ProbeBudget, ResolveFuture};
+use pilotd_agent::config::PolicyConfig;
+use pilotd_agent::scheduler::{CollectedBatch, CollectorScheduler, SchedulerConfig};
+use pilotd_agent::source::probe::{DnsResolver, ProbeBudget, ResolveFuture, TokioDnsResolver};
 use pilotd_agent::source::{
     HwmonReading, HwmonSource, LoadAvg, MemInfo, NetIfCounterReading, NetIfSource,
     NoopTopologySource, ProcSource, ProcStatSnapshot, SoftirqCounts, SourceError, SystemSources,
     SystemdSource, SystemdUnitSnapshot,
 };
 use pilotd_proto::v1::metric_sample::Value;
-use pilotd_proto::v1::{DataQuality, MetricSample, ModuleState};
+use pilotd_proto::v1::{
+    ConfigAckStatus, ConfigPush, DataQuality, MetricSample, ModuleConfig, ModuleState,
+};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::{mpsc, oneshot};
 
 struct DummyProc;
 impl ProcSource for DummyProc {
@@ -318,24 +323,16 @@ fn dns_rebinding_outside_allowlist_sends_zero_packets() {
     drop(_task);
 }
 
-#[test]
-fn timeout_and_partial_loss_budget_enforced() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+#[tokio::test]
+async fn scheduled_probe_reports_all_waves_after_blocking_collectors_deadline() {
     // Bind a UDP socket that never replies so DNS probes time out deterministically.
-    let silent_addr: SocketAddr = rt.block_on(async {
-        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let addr = sock.local_addr().unwrap();
-        std::mem::forget(sock);
-        addr
-    });
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
 
     let targets: Vec<String> = (0..4)
-        .map(|i| format!("dns://127.0.0.1:{}/t{i}.test", silent_addr.port()))
+        .map(|i| format!("dns://127.0.0.1:{port}/t{i}.test"))
         .collect();
-    let mut collector = ProbeCollector::with_resolver(
+    let collector = ProbeCollector::with_resolver(
         1_000,
         targets.clone(),
         ProbeBudget {
@@ -349,19 +346,15 @@ fn timeout_and_partial_loss_budget_enforced() {
         }),
         Some(false),
     );
-    let _ = collector.init(&dummy_init_ctx());
     let start = Instant::now();
-    let out = collector
-        .collect(&CollectContext {
-            collected_at_ms: now_ms(),
-            now: Instant::now(),
-            expected_interval_ms: 1_000,
-            include_details: false,
-        })
+    let (scheduler, mut samples) = start_probe(collector, targets.clone());
+    let batch = tokio::time::timeout(Duration::from_secs(2), samples.recv())
+        .await
+        .unwrap()
         .unwrap();
     let elapsed = start.elapsed();
 
-    // 4 targets * 120ms timeout with max_concurrency=2 -> ~240ms (must exceed 180ms, well below 1000ms).
+    // Two 120 ms waves exceed the scheduler's 100 ms timeout for blocking collectors.
     assert!(elapsed >= Duration::from_millis(180), "elapsed={elapsed:?}");
     assert!(
         elapsed < Duration::from_millis(1_500),
@@ -369,7 +362,7 @@ fn timeout_and_partial_loss_budget_enforced() {
     );
 
     for t in &targets {
-        let loss = find_sample(&out.samples, metrics::PROBE_LOSS_PPM, t).unwrap();
+        let loss = find_sample(&batch.samples, metrics::PROBE_LOSS_PPM, t).unwrap();
         match loss.value.as_ref() {
             Some(Value::RatioValue(r)) => {
                 assert_eq!(r.numerator, 1);
@@ -378,9 +371,124 @@ fn timeout_and_partial_loss_budget_enforced() {
             }
             other => panic!("unexpected loss value: {other:?}"),
         }
-        let dns_dur = find_sample(&out.samples, metrics::PROBE_DNS_DURATION_MS, t).unwrap();
+        let dns_dur = find_sample(&batch.samples, metrics::PROBE_DNS_DURATION_MS, t).unwrap();
         assert_eq!(dns_dur.quality, DataQuality::NoData as i32);
     }
 
-    collector.shutdown();
+    assert_eq!(scheduler.module_statuses()[0].errors, 0);
+    scheduler.shutdown().await;
+}
+
+fn start_probe(
+    collector: ProbeCollector,
+    targets: Vec<String>,
+) -> (CollectorScheduler, mpsc::Receiver<CollectedBatch>) {
+    CollectorScheduler::start(
+        vec![Box::new(collector)],
+        dummy_init_ctx().sources,
+        SchedulerConfig {
+            collect_timeout_ms: 100,
+            policy: PolicyConfig {
+                probe_targets: targets,
+                ..PolicyConfig::default()
+            },
+            ..SchedulerConfig::default()
+        },
+        None,
+    )
+}
+
+struct PendingResolver(mpsc::UnboundedSender<(String, oneshot::Receiver<()>)>);
+
+impl DnsResolver for PendingResolver {
+    fn resolve<'a>(&'a self, host: &'a str, _port: u16) -> ResolveFuture<'a> {
+        Box::pin(async move {
+            let (alive, stopped) = oneshot::channel();
+            self.0.send((host.to_owned(), stopped)).unwrap();
+            let result = std::future::pending().await;
+            drop(alive);
+            result
+        })
+    }
+}
+
+#[tokio::test]
+async fn changing_targets_disabling_and_shutting_down_cancel_probe_futures() {
+    let hosts = ["old.test", "queued.test", "new.test", "last.test"];
+    let targets = hosts.map(|host| format!("tcp://{host}:80"));
+    let (started, mut activity) = mpsc::unbounded_channel();
+    let collector = ProbeCollector::with_resolver(
+        30_000,
+        targets.to_vec(),
+        ProbeBudget {
+            max_concurrency: 1,
+            timeout_ms: 5_000,
+            ..ProbeBudget::default()
+        },
+        Arc::new(PendingResolver(started)),
+        Some(false),
+    );
+    let (scheduler, mut samples) = start_probe(collector, targets.to_vec());
+    let apply = |version, enabled, probe_targets| {
+        let ack = scheduler.apply_config_push(&ConfigPush {
+            version,
+            modules: vec![ModuleConfig {
+                module_id: "probe".into(),
+                enabled,
+                interval_ms: 30_000,
+                probe_targets,
+                ..Default::default()
+            }],
+        });
+        assert_eq!(ack.status(), ConfigAckStatus::Applied);
+    };
+
+    let deadline = Duration::from_secs(3);
+    let stop = |stopped: oneshot::Receiver<()>| async move {
+        assert!(tokio::time::timeout(deadline, stopped)
+            .await
+            .unwrap()
+            .is_err());
+    };
+    apply(1, true, targets[..2].to_vec());
+    let (first, first_stopped) = tokio::time::timeout(deadline, activity.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, hosts[0]);
+    apply(2, true, vec![targets[2].clone()]);
+    stop(first_stopped).await;
+    let (new, new_stopped) = tokio::time::timeout(deadline, activity.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new, hosts[2]);
+
+    apply(3, false, vec![]);
+    stop(new_stopped).await;
+    assert_eq!(
+        scheduler.module_statuses()[0].state(),
+        ModuleState::Disabled
+    );
+    assert_eq!(scheduler.module_statuses()[0].errors, 0);
+    assert!(samples.try_recv().is_err());
+
+    apply(4, true, vec![targets[3].clone()]);
+    let (last, last_stopped) = tokio::time::timeout(deadline, activity.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last, hosts[3]);
+    tokio::time::timeout(deadline, scheduler.shutdown())
+        .await
+        .unwrap();
+    stop(last_stopped).await;
+    assert!(activity.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn system_resolver_runs_in_its_own_executor() {
+    let resolver = TokioDnsResolver::new(1);
+    let addresses = resolver.resolve("127.0.0.1", 80).await.unwrap();
+    assert_eq!(addresses, vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]);
 }

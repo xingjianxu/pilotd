@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -158,6 +158,35 @@ fn cpu_times(user: u64, system: u64, idle: u64, iowait: u64, softirq: u64) -> Cp
     }
 }
 
+fn resume_after_pause(
+    collector: &mut impl Collector,
+    start: Instant,
+    start_ms: i64,
+) -> (Vec<MetricSample>, Vec<MetricSample>) {
+    let mut config = EffectiveModuleConfig {
+        enabled: false,
+        interval_ms: 2_000,
+        topology_every_n: 10,
+        include_details: false,
+        probe_targets: Vec::new(),
+    };
+    collector.reconfigure(&config).unwrap();
+    config.enabled = true;
+    collector.reconfigure(&config).unwrap();
+    let mut poll = |elapsed_ms| {
+        collector
+            .collect(&CollectContext {
+                collected_at_ms: start_ms + elapsed_ms as i64,
+                now: start + Duration::from_millis(elapsed_ms),
+                expected_interval_ms: 2_000,
+                include_details: false,
+            })
+            .unwrap()
+            .samples
+    };
+    (poll(60_000), poll(62_000))
+}
+
 #[test]
 fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
     let stat1 = ProcStatSnapshot {
@@ -190,11 +219,30 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
         net_rx: vec![1400, 700],
         net_tx: vec![120, 240],
     };
+    let resumed_stat = |user, idle| ProcStatSnapshot {
+        total: cpu_times(user, 60, idle, 40, 40),
+        per_cpu: vec![],
+    };
+    let resumed_softirqs = |tx| SoftirqCounts {
+        cpu_names: vec!["cpu0".into(), "cpu1".into()],
+        net_rx: vec![5_000, 5_000],
+        net_tx: vec![5_000, tx],
+    };
 
     let sources = SystemSources {
         proc_fs: Arc::new(MockProc {
-            stats: Mutex::new(VecDeque::from([stat1, stat2])),
-            softirqs: Mutex::new(VecDeque::from([soft1, soft2])),
+            stats: Mutex::new(VecDeque::from([
+                stat1,
+                stat2,
+                resumed_stat(1_000, 10_000),
+                resumed_stat(1_020, 10_080),
+            ])),
+            softirqs: Mutex::new(VecDeque::from([
+                soft1,
+                soft2,
+                resumed_softirqs(5_000),
+                resumed_softirqs(5_100),
+            ])),
             mem: MemInfo {
                 total_bytes: 8_000_000_000,
                 available_bytes: 2_000_000_000,
@@ -348,6 +396,21 @@ fn sys_collector_computes_accurate_cpu_softirq_mem_load_temp_and_systemd() {
         }
         _ => panic!("expected state value"),
     }
+
+    let (first, resumed) = resume_after_pause(&mut collector, t0, 1_700_000_010_000);
+    for metric in [
+        metrics::SYS_CPU_UTILIZATION,
+        metrics::SYS_SOFTIRQ_NET_TX_RATE,
+    ] {
+        assert!(find_sample(&first, metric, None).is_none());
+    }
+
+    let cpu = find_sample(&resumed, metrics::SYS_CPU_UTILIZATION, None).unwrap();
+    assert_eq!(cpu.value, Some(Value::GaugeValue(20.0)));
+    assert_eq!(cpu.covered_duration_ms, Some(2_000));
+    let net_tx = find_sample(&resumed, metrics::SYS_SOFTIRQ_NET_TX_RATE, None).unwrap();
+    assert_eq!(net_tx.covered_duration_ms, Some(2_000));
+    assert!(matches!(&net_tx.value, Some(Value::RateValue(rate)) if rate.delta == 100));
 }
 
 #[test]
@@ -375,6 +438,8 @@ fn net_if_collector_handles_known_traffic_real_zero_counter_reset_and_device_rep
         vec![mk(2, 500, 100, 5, 1, 0, 0, 0, 0)],           // t3 +6s: counter reset!
         vec![mk(2, 2_500, 1_100, 25, 11, 0, 0, 0, 0)], // t4 +8s: normal after reset (+1000B/s rx, +500B/s tx)
         vec![mk(9, 99_999, 88_888, 999, 888, 0, 0, 0, 0)], // t5 +10s: device replaced (ifindex 2 -> 9)!
+        vec![mk(9, 109_999, 98_888, 1099, 988, 0, 0, 0, 0)], // t6 +60s: monitoring resumes
+        vec![mk(9, 110_399, 99_088, 1103, 990, 0, 0, 0, 0)], // t7 +62s: traffic after resuming
     ]);
 
     let sources = SystemSources {
@@ -554,6 +619,14 @@ fn net_if_collector_handles_known_traffic_real_zero_counter_reset_and_device_rep
     .unwrap();
     assert_eq!(rx_repl.quality, DataQuality::CounterReset as i32);
     assert!(rx_repl.value.is_none());
+
+    let (first, resumed) = resume_after_pause(&mut collector, t0, 1000);
+    assert!(find_sample(&first, metrics::NET_IF_RX_BYTES_RATE, None).is_none());
+    assert!(find_sample(&first, metrics::NET_IF_OPERSTATE, None).is_some());
+
+    let rx_rate = find_sample(&resumed, metrics::NET_IF_RX_BYTES_RATE, None).unwrap();
+    assert_eq!(rx_rate.covered_duration_ms, Some(2_000));
+    assert!(matches!(&rx_rate.value, Some(Value::RateValue(rate)) if rate.delta == 400));
 }
 
 #[test]
@@ -847,6 +920,119 @@ async fn scheduler_degrades_independently_clamps_intervals_and_defaults_to_sys_n
 
     scheduler.shutdown().await;
     assert!(probe_shutdown.load(Ordering::SeqCst));
+}
+
+struct SlowFirstTick {
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+    release: std::sync::mpsc::Receiver<()>,
+    attempts: Arc<AtomicUsize>,
+}
+
+impl Collector for SlowFirstTick {
+    fn meta(&self) -> CollectorMeta {
+        CollectorMeta {
+            module_id: "sys",
+            min_interval_ms: 20,
+            default_interval_ms: 20,
+            supports_details: false,
+            required_caps: 0,
+        }
+    }
+
+    fn init(&mut self, _ctx: &InitContext) -> ModuleCapability {
+        ModuleCapability {
+            module_id: "sys".into(),
+            state: ModuleState::Ok as i32,
+            min_interval_ms: 20,
+            ..Default::default()
+        }
+    }
+
+    fn reconfigure(&mut self, _cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
+        Ok(())
+    }
+
+    fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError> {
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(started) = self.started.take() {
+            let _ = started.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(5));
+        }
+        Ok(CollectOutput::ok(vec![MetricSample {
+            metric_id: metrics::SYS_MEM_USED_PCT.into(),
+            collected_at_ms: ctx.collected_at_ms,
+            value: Some(Value::GaugeValue(attempt as f64)),
+            ..Default::default()
+        }]))
+    }
+
+    fn shutdown(&mut self) {}
+}
+
+#[tokio::test]
+async fn scheduler_discards_timed_out_tick_and_applies_pending_config_before_retry() {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let collector = SlowFirstTick {
+        started: Some(started_tx),
+        release: release_rx,
+        attempts: attempts.clone(),
+    };
+    let root = std::env::temp_dir().join("pilotd-slow-tick");
+    let sources = SystemSources::from_paths(root.clone(), root.clone(), root, false);
+    let (scheduler, mut samples) = CollectorScheduler::start(
+        vec![Box::new(collector)],
+        sources,
+        SchedulerConfig {
+            limits: LimitsConfig {
+                min_interval_ms: 20,
+                ..LimitsConfig::default()
+            },
+            default_interval_ms: 20,
+            collect_timeout_ms: 100,
+            ..SchedulerConfig::default()
+        },
+        None,
+    );
+    let deadline = Duration::from_secs(2);
+    tokio::time::timeout(deadline, started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let status = || scheduler.module_statuses().pop().unwrap();
+    let wait_for_state = |state| async move {
+        tokio::time::timeout(deadline, async {
+            while status().state() != state {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+
+    wait_for_state(ModuleState::Error).await;
+    // Hold the collector across another full timeout and several tick deadlines.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(status().errors, 1);
+
+    scheduler.update_schedule("sys", false, 20, false).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for_state(ModuleState::Disabled).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        samples.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+
+    scheduler.update_schedule("sys", true, 20, false).unwrap();
+    let batch = tokio::time::timeout(deadline, samples.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.samples[0].value, Some(Value::GaugeValue(2.0)));
+    assert_eq!(status().errors, 1);
+    scheduler.shutdown().await;
 }
 
 #[test]

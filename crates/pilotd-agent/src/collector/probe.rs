@@ -8,12 +8,12 @@ use pilotd_proto::v1::{
 use tokio::runtime::Runtime;
 
 use crate::collector::{
-    label, make_sample, metrics, CollectContext, CollectOutput, Collector, CollectorError,
-    CollectorMeta, EffectiveModuleConfig, InitContext,
+    label, make_sample, metrics, AsyncCollection, CollectContext, CollectOutput, Collector,
+    CollectorError, CollectorMeta, EffectiveModuleConfig, InitContext,
 };
 use crate::source::probe::{
     icmp_raw_socket_available, parse_allowlist, parse_probe_target, run_probe_cycle, DnsResolver,
-    ProbeAllowRule, ProbeBudget, ProbeProtocol, ProbeTarget, TokioDnsResolver,
+    ProbeAllowRule, ProbeBudget, ProbeProtocol, ProbeSampleResult, ProbeTarget, TokioDnsResolver,
 };
 
 pub struct ProbeCollector {
@@ -29,13 +29,8 @@ pub struct ProbeCollector {
 
 impl ProbeCollector {
     pub fn new(default_interval_ms: u32, policy_entries: Vec<String>, budget: ProbeBudget) -> Self {
-        Self::with_resolver(
-            default_interval_ms,
-            policy_entries,
-            budget,
-            Arc::new(TokioDnsResolver),
-            None,
-        )
+        let resolver = Arc::new(TokioDnsResolver::new(budget.max_concurrency));
+        Self::with_resolver(default_interval_ms, policy_entries, budget, resolver, None)
     }
 
     pub fn with_resolver(
@@ -164,22 +159,34 @@ impl Collector for ProbeCollector {
     }
 
     fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError> {
-        if self.active_targets.is_empty() {
-            return Ok(CollectOutput::degraded(
-                Vec::new(),
-                "no concrete probe targets configured".into(),
-            ));
-        }
+        let cycle = self.collect_async(ctx).expect("probe collection is async");
+        self.ensure_runtime()?.block_on(cycle)
+    }
 
+    fn collect_async(&mut self, _ctx: &CollectContext) -> Option<AsyncCollection> {
         let targets = self.active_targets.clone();
         let rules = self.allow_rules.clone();
         let resolver = self.resolver.clone();
         let budget = self.budget.clone();
-        let _ = ctx;
+        Some(Box::pin(async move {
+            if targets.is_empty() {
+                return Ok(CollectOutput::degraded(
+                    Vec::new(),
+                    "no concrete probe targets configured".into(),
+                ));
+            }
+            let results = run_probe_cycle(&targets, rules, resolver, &budget).await;
+            Ok(Self::samples(results))
+        }))
+    }
 
-        let rt = self.ensure_runtime()?;
-        let results = rt.block_on(run_probe_cycle(&targets, rules, resolver, &budget));
+    fn shutdown(&mut self) {
+        self.rt.take();
+    }
+}
 
+impl ProbeCollector {
+    fn samples(results: Vec<ProbeSampleResult>) -> CollectOutput {
         let mut samples: Vec<MetricSample> = Vec::with_capacity(results.len() * 6);
         let mut degraded_reasons: Vec<String> = Vec::new();
 
@@ -390,16 +397,9 @@ impl Collector for ProbeCollector {
         }
 
         if degraded_reasons.is_empty() {
-            Ok(CollectOutput::ok(samples))
+            CollectOutput::ok(samples)
         } else {
-            Ok(CollectOutput::degraded(
-                samples,
-                degraded_reasons.join("; "),
-            ))
+            CollectOutput::degraded(samples, degraded_reasons.join("; "))
         }
-    }
-
-    fn shutdown(&mut self) {
-        self.rt.take();
     }
 }

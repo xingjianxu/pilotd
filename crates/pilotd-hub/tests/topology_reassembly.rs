@@ -339,3 +339,171 @@ async fn topology_chunk_reassembly_rest_ws_and_no_secret_fields() {
     let _ = tokio::time::timeout(Duration::from_secs(5), srv_task).await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn topology_reassembles_only_within_the_current_agent_session() {
+    let dir = temp_dir("topology-restart");
+    let (hub, task) = start_server(HubConfig {
+        server: ServerConfig {
+            listen: "127.0.0.1:0".into(),
+            ..ServerConfig::default()
+        },
+        storage: StorageConfig {
+            data_dir: dir.join("data"),
+            commit_interval_ms: 50,
+            ..StorageConfig::default()
+        },
+        auth: AuthConfig::default(),
+        ws: WsConfig::default(),
+        runtime: Default::default(),
+    })
+    .await
+    .unwrap();
+
+    use pilotd_hub::ingest::{EnqueueOutcome, IngestError};
+
+    let frame =
+        |session_id: u8, seq, snapshot_seq, chunk_index, chunk_total, route_octet| TelemetryFrame {
+            session_id: vec![session_id; 16],
+            body: Some(TelBody::Batch(MetricBatchFrame {
+                seq,
+                batch: Some(MetricBatch {
+                    topologies: vec![TopologySnapshot {
+                        snapshot_seq,
+                        chunk_index,
+                        chunk_total,
+                        routes: vec![RouteEntry {
+                            dst_ip: vec![192, 0, 2, route_octet],
+                            prefix_len: 32,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            })),
+        };
+
+    // A fresh process may restart the snapshot number or reuse the previous
+    // process's number. Neither can reuse acknowledged chunks from that process.
+    for (node, snapshot_seq) in [("low-sequence", 1), ("same-sequence", 9)] {
+        hub.ingest
+            .takeover_node(node, "old", &[1; 16])
+            .await
+            .unwrap();
+        let ingest = &hub.ingest;
+        let send = |conn: &'static str, frame| async move {
+            let EnqueueOutcome::PendingCommit(waiter) =
+                ingest.enqueue_frame_for_conn(node, conn, frame).unwrap()
+            else {
+                panic!("expected pending commit");
+            };
+            waiter.await.unwrap().unwrap()
+        };
+        assert_eq!(send("old", frame(1, 1, 9, 0, 2, 10)).await, 1);
+        assert!(hub.realtime.latest_topology(node).is_none());
+
+        hub.ingest
+            .takeover_node(node, "new", &[2; 16])
+            .await
+            .unwrap();
+        assert!(matches!(
+            ingest.enqueue_frame_for_conn(node, "old", frame(1, 2, 9, 1, 2, 11)),
+            Err(IngestError::SessionSuperseded)
+        ));
+        send("new", frame(2, 1, snapshot_seq, 1, 2, 21)).await;
+        assert!(hub.realtime.latest_topology(node).is_none());
+
+        // A reconnect of the same process can still complete the partial snapshot.
+        assert_eq!(
+            hub.ingest
+                .takeover_node(node, "retry", &[2; 16])
+                .await
+                .unwrap(),
+            1
+        );
+        send("retry", frame(2, 2, snapshot_seq, 0, 2, 20)).await;
+        let topology = hub.realtime.latest_topology(node).unwrap();
+        assert_eq!(topology.snapshot_seq, snapshot_seq);
+        assert_eq!(
+            topology
+                .routes
+                .iter()
+                .map(|route| route.dst_ip[3])
+                .collect::<Vec<_>>(),
+            [20, 21]
+        );
+
+        // A newer complete snapshot supersedes the older pending one.
+        send("retry", frame(2, 3, snapshot_seq + 1, 0, 2, 30)).await;
+        send("retry", frame(2, 4, snapshot_seq + 2, 0, 1, 40)).await;
+        send("retry", frame(2, 5, snapshot_seq + 1, 1, 2, 31)).await;
+        let topology = hub.realtime.latest_topology(node).unwrap();
+        assert_eq!(topology.snapshot_seq, snapshot_seq + 2);
+        assert_eq!(
+            topology
+                .routes
+                .iter()
+                .map(|route| route.dst_ip[3])
+                .collect::<Vec<_>>(),
+            [40]
+        );
+    }
+
+    hub.shutdown_tx.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    drop(hub);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn incomplete_topologies_share_the_budget_and_duplicate_chunks_are_counted_once() {
+    let store = pilotd_hub::realtime::RealtimeStore::with_budget(10, 20, 1024);
+    let chunk = TopologySnapshot {
+        snapshot_seq: 1,
+        chunk_total: 2,
+        degraded_reason: "x".repeat(600),
+        ..Default::default()
+    };
+    assert!(!store.ingest_topology_chunk("first", chunk.clone()));
+    let bytes = store.estimated_memory_bytes();
+    assert!(bytes >= 600);
+    for node in ["first", "second"] {
+        assert!(!store.ingest_topology_chunk(node, chunk.clone()));
+        assert_eq!(store.estimated_memory_bytes(), bytes);
+    }
+    let finish = TopologySnapshot {
+        chunk_index: 1,
+        degraded_reason: String::new(),
+        ..chunk
+    };
+    assert!(!store.ingest_topology_chunk("second", finish.clone()));
+    assert!(store.ingest_topology_chunk("first", finish));
+    assert!(store.peak_memory_bytes() <= 1024);
+}
+
+#[test]
+fn large_chunked_topology_can_replace_its_own_snapshot_under_pressure() {
+    let store = pilotd_hub::realtime::RealtimeStore::with_budget(10, 20, 1024);
+    let whole = TopologySnapshot {
+        snapshot_seq: 1,
+        chunk_total: 1,
+        degraded_reason: "x".repeat(800),
+        ..Default::default()
+    };
+    assert!(store.ingest_topology_chunk("node", whole));
+    for index in 0..2 {
+        let chunk = TopologySnapshot {
+            snapshot_seq: 2,
+            chunk_index: index,
+            chunk_total: 2,
+            degraded_reason: index.to_string().repeat(400),
+            ..Default::default()
+        };
+        assert_eq!(store.ingest_topology_chunk("node", chunk), index == 1);
+    }
+    let current = store.latest_topology("node").unwrap();
+    assert_eq!(current.snapshot_seq, 2);
+    assert_eq!(current.degraded_reason.len(), 802);
+    assert!(store.peak_memory_bytes() <= 1024);
+}

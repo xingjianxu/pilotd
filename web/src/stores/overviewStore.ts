@@ -52,27 +52,25 @@ export function mergeSeriesDedup(
   return sorted;
 }
 
+function mergeNodeSeries(previous: NodeSeriesDto | undefined, incoming: NodeSeriesDto): NodeSeriesDto {
+  // A change of primary interface starts a new network series for this chart.
+  const previousNetwork = incoming.primary_iface !== null && previous?.primary_iface === incoming.primary_iface
+    ? previous
+    : undefined;
+  return {
+    node_id: incoming.node_id,
+    primary_iface: incoming.primary_iface,
+    cpu: mergeSeriesDedup(previous?.cpu ?? [], incoming.cpu),
+    softirq: mergeSeriesDedup(previous?.softirq ?? [], incoming.softirq),
+    net_rx: mergeSeriesDedup(previousNetwork?.net_rx ?? [], incoming.net_rx),
+    net_tx: mergeSeriesDedup(previousNetwork?.net_tx ?? [], incoming.net_tx),
+  };
+}
+
 export function applySnapshot(prev: OverviewState, snapshot: OverviewSnapshotDto): OverviewState {
   const seriesByNode: Record<string, NodeSeriesDto> = {};
   for (const s of snapshot.series) {
-    const old = prev.seriesByNode[s.node_id];
-    seriesByNode[s.node_id] = old
-      ? {
-          node_id: s.node_id,
-          primary_iface: s.primary_iface ?? old.primary_iface,
-          cpu: mergeSeriesDedup(old.cpu, s.cpu),
-          softirq: mergeSeriesDedup(old.softirq, s.softirq),
-          net_rx: mergeSeriesDedup(old.net_rx, s.net_rx),
-          net_tx: mergeSeriesDedup(old.net_tx, s.net_tx),
-        }
-      : {
-          node_id: s.node_id,
-          primary_iface: s.primary_iface,
-          cpu: mergeSeriesDedup([], s.cpu),
-          softirq: mergeSeriesDedup([], s.softirq),
-          net_rx: mergeSeriesDedup([], s.net_rx),
-          net_tx: mergeSeriesDedup([], s.net_tx),
-        };
+    seriesByNode[s.node_id] = mergeNodeSeries(prev.seriesByNode[s.node_id], s);
   }
   const nodes = [...snapshot.nodes].sort((a, b) => a.node_id.localeCompare(b.node_id));
   return {
@@ -100,32 +98,13 @@ export function applyDelta(
   byId.set(node.node_id, node);
   const nodes = Array.from(byId.values()).sort((a, b) => a.node_id.localeCompare(b.node_id));
 
-  const oldSeries = prev.seriesByNode[points.node_id];
-  const mergedSeries: NodeSeriesDto = oldSeries
-    ? {
-        node_id: points.node_id,
-        primary_iface: points.primary_iface ?? oldSeries.primary_iface,
-        cpu: mergeSeriesDedup(oldSeries.cpu, points.cpu),
-        softirq: mergeSeriesDedup(oldSeries.softirq, points.softirq),
-        net_rx: mergeSeriesDedup(oldSeries.net_rx, points.net_rx),
-        net_tx: mergeSeriesDedup(oldSeries.net_tx, points.net_tx),
-      }
-    : {
-        node_id: points.node_id,
-        primary_iface: points.primary_iface,
-        cpu: mergeSeriesDedup([], points.cpu),
-        softirq: mergeSeriesDedup([], points.softirq),
-        net_rx: mergeSeriesDedup([], points.net_rx),
-        net_tx: mergeSeriesDedup([], points.net_tx),
-      };
-
   return {
     serverTimeMs,
     receivedAtMs: Date.now(),
     nodes,
     seriesByNode: {
       ...prev.seriesByNode,
-      [points.node_id]: mergedSeries,
+      [points.node_id]: mergeNodeSeries(prev.seriesByNode[points.node_id], points),
     },
     storage,
     snapshotCount: prev.snapshotCount,

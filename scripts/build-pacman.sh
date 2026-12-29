@@ -14,7 +14,7 @@ source "$SCRIPT_DIR/lib/env.sh"
 PKG_SOURCE_DIR="packaging/archlinux"
 DEFAULT_OUT_DIR="$PILOTD_DEV_ROOT/packages/archlinux"
 OUT_DIR="${PILOTD_PKG_OUT_DIR:-$DEFAULT_OUT_DIR}"
-STAGE_DIR="$PILOTD_BUILD_DIR/pacman/stage"
+STAGE_DEST=""
 PACMAN_CACHE_DIR="${PILOTD_PACMAN_CACHE_DIR:-$PILOTD_CACHE_DIR/pacman}"
 REF="HEAD"
 PKGVER=""
@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --stage-dir)
       shift
-      STAGE_DIR="${1:?--stage-dir requires a path}"
+      STAGE_DEST="${1:?--stage-dir requires a path}"
       ;;
     --ref)
       shift
@@ -87,7 +87,8 @@ usage: scripts/build-pacman.sh [options]
 Options:
   --out-dir <dir>        Output directory for .pkg.tar.* packages, SHA256SUMS, and manifest.json
                          (default: $PILOTD_PKG_OUT_DIR or /data/pilotd/dev/packages/archlinux)
-  --stage-dir <dir>      Isolated staging directory for tarball and PKGBUILD
+  --stage-dir <dir>      Write staged sources to this directory, preserving unrelated files
+                         (default: unique temporary directory, kept for --source-only)
   --ref <git-ref>        Git ref to archive (default: HEAD)
   --pkgver <ver>         Override pkgver (default: Cargo.toml workspace version)
   --pkgrel <rel>         Override pkgrel (default: packaging/archlinux/PKGBUILD)
@@ -160,12 +161,30 @@ SOURCE_EPOCH="$(git -C "$PILOTD_REPO_ROOT" show -s --format=%ct "$COMMIT_SHA")"
 BUILD_TIME="$(date -u -d "@$SOURCE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-mkdir -p "$OUT_DIR" "$STAGE_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
-STAGE_DIR="$(cd "$STAGE_DIR" && pwd)"
+if (( ! SOURCE_ONLY )); then
+  mkdir -p -- "$OUT_DIR"
+  OUT_DIR="$(realpath -- "$OUT_DIR")"
+  exec 9>>"$OUT_DIR/.build.lock"
+  if ! flock -n 9; then
+    echo "error: another packaging run holds $OUT_DIR/.build.lock" >&2
+    exit 1
+  fi
+fi
 
-rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR"
+temporary_dirs=()
+cleanup_tmp() {
+  local dir
+  for dir in "${temporary_dirs[@]}"; do
+    rm -rf -- "$dir"
+  done
+}
+trap cleanup_tmp EXIT
+
+# Build only from our own inputs, even when a caller reuses --stage-dir.
+stage_root="$(realpath -m -- "$PILOTD_BUILD_DIR/pacman")"
+mkdir -p -- "$stage_root"
+STAGE_DIR="$(mktemp -d "$stage_root/stage.XXXXXXXX")"
+temporary_dirs+=("$STAGE_DIR")
 
 TARBALL="pilotd-${PKGVER}.tar.gz"
 git -C "$PILOTD_REPO_ROOT" archive \
@@ -191,7 +210,7 @@ if grep -q "'pilotd-ebpf.o'" "$STAGE_DIR/PKGBUILD"; then
     src="$(mktemp -d "$TMPDIR/ebpf-source.XXXXXXXX")"
     trap 'rm -rf "$src"' EXIT
     tar xzf "$STAGE_DIR/$TARBALL" --strip-components=1 -C "$src"
-    export PILOTD_EBPF_TARGET_DIR="$PILOTD_BUILD_DIR/pacman/ebpf-target"
+    export PILOTD_EBPF_TARGET_DIR="$src/target"
     PILOTD_GIT_SHA="$COMMIT_SHA" PILOTD_GIT_DIRTY=false "$src/scripts/build-ebpf.sh"
     install -m0644 "$PILOTD_EBPF_TARGET_DIR/bpfel-unknown-none/ebpf-release/pilotd-ebpf" "$STAGE_DIR/pilotd-ebpf.o"
   )
@@ -227,9 +246,20 @@ PILOTD_BUILD_TIME=$BUILD_TIME
 SOURCE_DATE_EPOCH=$SOURCE_EPOCH
 EOF
 
-echo "[build-pacman] staged pilotd $PKGVER-$PKGREL ($COMMIT_SHA) at $STAGE_DIR"
+if [[ -n "$STAGE_DEST" ]]; then
+  mkdir -p -- "$STAGE_DEST"
+  (
+    flock 7
+    for file in "$STAGE_DIR"/*; do
+      install -m 0644 -T -- "$file" "$STAGE_DEST/${file##*/}"
+    done
+  ) 7<"$STAGE_DEST"
+elif (( SOURCE_ONLY )); then
+  temporary_dirs=()
+fi
+echo "[build-pacman] staged pilotd $PKGVER-$PKGREL ($COMMIT_SHA) at ${STAGE_DEST:-$STAGE_DIR}"
 
-if [[ "$SOURCE_ONLY" -eq 1 ]]; then
+if (( SOURCE_ONLY )); then
   exit 0
 fi
 
@@ -245,21 +275,8 @@ else
   exit 1
 fi
 
-exec 9>"$OUT_DIR/.build.lock"
-if ! flock -n 9; then
-  echo "error: another packaging run holds $OUT_DIR/.build.lock" >&2
-  exit 1
-fi
-
 PKG_TMP_OUT="$(mktemp -d "$TMPDIR/pilotd-pacman-out.XXXXXX")"
-PUBLISH_TMP=""
-cleanup_tmp() {
-  rm -rf "$PKG_TMP_OUT"
-  if [[ -n "$PUBLISH_TMP" ]]; then
-    rm -rf "$PUBLISH_TMP"
-  fi
-}
-trap cleanup_tmp EXIT
+temporary_dirs+=("$PKG_TMP_OUT")
 
 if [[ "$BUILD_MODE" == "native" ]]; then
   if [[ "$(id -u)" -eq 0 ]]; then
@@ -405,6 +422,7 @@ if [[ "$OUT_DIR" -ef "$DEFAULT_OUT_DIR" && -f "$PILOTD_RUNTIME_DIR/etc/agent-vms
 fi
 
 PUBLISH_TMP="$(mktemp -d "$OUT_DIR/.publish.XXXXXX")"
+temporary_dirs+=("$PUBLISH_TMP")
 install -m 0644 "$PKG_TMP_OUT/$HUB_PKG" "$PUBLISH_TMP/$HUB_PKG"
 install -m 0644 "$PKG_TMP_OUT/$AGENT_PKG" "$PUBLISH_TMP/$AGENT_PKG"
 

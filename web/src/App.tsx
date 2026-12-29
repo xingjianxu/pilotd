@@ -44,6 +44,10 @@ function hasTimeRange(section: DetailSubTab) {
   return section === "metrics" || monitors.some((monitor) => monitor.id === section);
 }
 
+function flowNode(subscription?: SubscribeMessage) {
+  return subscription?.requests.find(r => r.module_id === "conntrack" && r.include_details)?.node_id;
+}
+
 export default function App() {
   const { theme, toggleTheme } = useTheme();
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -61,7 +65,7 @@ export default function App() {
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
   const [knownNodes, setKnownNodes] = useState(() => new Map<string, boolean>());
-  const [flowsByNode, setFlowsByNode] = useState<Record<string, FlowSnapshotDto>>({});
+  const [liveFlow, setLiveFlow] = useState<FlowSnapshotDto | null>(null);
   const [topologyByNode, setTopologyByNode] = useState<Record<string, NodeTopologyDto>>({});
   const [leasesByNode, setLeasesByNode] = useState<Record<string, ActiveLeaseDto[]>>({});
 
@@ -74,8 +78,8 @@ export default function App() {
   overviewRef.current = overview;
   const wsStateRef = useRef(wsState);
   wsStateRef.current = wsState;
-  const flowsRef = useRef(flowsByNode);
-  flowsRef.current = flowsByNode;
+  const flowRef = useRef(liveFlow);
+  flowRef.current = liveFlow;
   const topologyRef = useRef(topologyByNode);
   topologyRef.current = topologyByNode;
   const leasesRef = useRef(leasesByNode);
@@ -123,17 +127,11 @@ export default function App() {
         [msg.node.node_id]: msg.node.active_leases ?? [],
       }));
     } else if (msg.type === "flow_snapshot") {
-      setFlowsByNode((prev) => ({
-        ...prev,
-        [msg.snapshot.node_id]: msg.snapshot,
-      }));
+      if (msg.snapshot.node_id === flowNode(wsRef.current?.getLastSubscription())) {
+        setLiveFlow(msg.snapshot);
+      }
     } else if (msg.type === "flow_cleared") {
-      setFlowsByNode((prev) => {
-        if (!(msg.node_id in prev)) return prev;
-        const next = { ...prev };
-        delete next[msg.node_id];
-        return next;
-      });
+      setLiveFlow(prev => prev?.node_id === msg.node_id ? null : prev);
     } else if (msg.type === "topology") {
       setTopologyByNode((prev) => ({
         ...prev,
@@ -315,7 +313,10 @@ export default function App() {
     }
 
     const client = new PilotdWsClient({
-      onState: setWsState,
+      onState: state => {
+        setWsState(state);
+        if (state !== "connected") setLiveFlow(null);
+      },
       onMessage: handleWsMessage,
     });
     wsRef.current = client;
@@ -338,7 +339,11 @@ export default function App() {
 
   useEffect(() => {
     if (!session || !wsRef.current) return;
-    wsRef.current.setSubscription(computeSubscription());
+    const subscription = computeSubscription();
+    wsRef.current.setSubscription(subscription);
+    // Other clients may still hold the lease. FlowPanel owns any frozen copy.
+    const node = flowNode(subscription);
+    setLiveFlow(prev => prev?.node_id === node ? prev : null);
   }, [session, computeSubscription]);
 
   useEffect(() => {
@@ -361,7 +366,10 @@ export default function App() {
       reconnectWs: () => wsRef.current?.reconnectNow(),
       getOverviewState: () => overviewRef.current,
       getWsState: () => wsStateRef.current,
-      getFlowState: () => flowsRef.current,
+      getFlowState: () => {
+        const flow = flowRef.current;
+        return flow ? { [flow.node_id]: flow } : {};
+      },
       getTopologyState: () => topologyRef.current,
       getLeasesState: () => leasesRef.current,
       getSubscription: () => wsRef.current?.getLastSubscription() ?? null,
@@ -441,7 +449,6 @@ export default function App() {
     setSession(null);
     setOverview(initialOverviewState());
     setKnownNodes(new Map());
-    setFlowsByNode({});
     setTopologyByNode({});
     setLeasesByNode({});
     navigate({ page: "overview" }, true);
@@ -518,7 +525,7 @@ export default function App() {
             key={detailNodeId}
             nodeId={detailNodeId}
             overview={overview}
-            liveFlow={flowsByNode[detailNodeId] ?? null}
+            liveFlow={liveFlow?.node_id === detailNodeId ? liveFlow : null}
             topology={topologyByNode[detailNodeId] ?? null}
             leases={leasesByNode[detailNodeId] ?? []}
             theme={theme}

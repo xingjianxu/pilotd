@@ -461,46 +461,56 @@ impl HubDb {
         &self,
         node_id: Option<&str>,
     ) -> Result<Vec<GapRecord>, StorageError> {
-        self.with_conn(|conn| {
-            let mut out = Vec::new();
-            if let Some(nid) = node_id {
-                let mut stmt = conn.prepare(
-                    "SELECT node_id, session_id, first_seq, last_seq, reason, recorded_at_ms
-                     FROM sequence_gaps WHERE node_id = ?1 ORDER BY id ASC",
-                )?;
-                let rows = stmt.query_map([nid], |r| {
-                    Ok(GapRecord {
-                        node_id: r.get(0)?,
-                        session_id: r.get(1)?,
-                        first_seq: r.get::<_, i64>(2)?.max(0) as u64,
-                        last_seq: r.get::<_, i64>(3)?.max(0) as u64,
-                        reason: r.get(4)?,
-                        recorded_at_ms: r.get(5)?,
-                    })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT node_id, session_id, first_seq, last_seq, reason, recorded_at_ms
-                     FROM sequence_gaps ORDER BY id ASC",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    Ok(GapRecord {
-                        node_id: r.get(0)?,
-                        session_id: r.get(1)?,
-                        first_seq: r.get::<_, i64>(2)?.max(0) as u64,
-                        last_seq: r.get::<_, i64>(3)?.max(0) as u64,
-                        reason: r.get(4)?,
-                        recorded_at_ms: r.get(5)?,
-                    })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-            Ok(out)
+        match node_id {
+            Some(id) => self.read_gaps("WHERE node_id = ?1 ORDER BY id", [id]),
+            None => self.read_gaps("ORDER BY id", []),
+        }
+    }
+
+    pub(crate) fn recent_sequence_gaps(
+        &self,
+        node_id: &str,
+        limit: u32,
+    ) -> Result<Vec<GapRecord>, StorageError> {
+        self.read_gaps(
+            "WHERE node_id = ?1 ORDER BY id DESC LIMIT ?2",
+            params![node_id, limit],
+        )
+    }
+
+    pub(crate) fn sequence_gaps_in_range(
+        &self,
+        node_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<GapRecord>, StorageError> {
+        self.read_gaps(
+            "WHERE node_id = ?1 AND recorded_at_ms BETWEEN ?2 AND ?3 ORDER BY id",
+            params![node_id, start_ms, end_ms],
+        )
+    }
+
+    fn read_gaps(
+        &self,
+        clause: &'static str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<GapRecord>, StorageError> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT node_id, session_id, first_seq, last_seq, reason, recorded_at_ms
+                 FROM sequence_gaps {clause}"
+            ))?;
+            let rows = stmt.query_map(args, |row| {
+                Ok(GapRecord {
+                    node_id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    first_seq: row.get::<_, i64>(2)?.max(0) as u64,
+                    last_seq: row.get::<_, i64>(3)?.max(0) as u64,
+                    reason: row.get(4)?,
+                    recorded_at_ms: row.get(5)?,
+                })
+            })?;
+            rows.collect()
         })
     }
 

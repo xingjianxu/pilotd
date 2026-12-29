@@ -2,6 +2,86 @@
 const assert = require("node:assert/strict");
 const { chromium } = require(process.env.PILOTD_PLAYWRIGHT_CORE);
 
+async function checkNetworkCharts(page) {
+  const nodeId = "dev-local";
+  const firstIface = 'test"lan';
+  const secondIface = "test-wan";
+  const now = Date.now() + 5000;
+  const main = page.getByRole("main");
+  const { node, storage } = await page.evaluate((id) => {
+    const state = window.__PILOTD_APP__.getOverviewState();
+    return { node: state.nodes.find((entry) => entry.node_id === id), storage: state.storage };
+  }, nodeId);
+  assert.ok(node);
+  assert.ok(storage);
+  const point = (ts_ms, value) => ({ ts_ms, value, quality: "ok", provisional: false });
+  const rate = { value: 1024, quality: "ok", collected_at_ms: now, provisional: false };
+  const nodeWithInterface = (iface) => ({
+    ...node, available_ifaces: [firstIface, secondIface],
+    primary_net_if: iface === null ? null : {
+      iface, operstate: "up", rx_bytes_per_sec: rate, tx_bytes_per_sec: rate,
+    },
+  });
+  const series = (primary_iface, sample) => ({
+    node_id: nodeId, primary_iface, cpu: [], softirq: [],
+    net_rx: sample ? [sample] : [], net_tx: sample ? [sample] : [],
+  });
+  let socket;
+  await page.routeWebSocket("**/api/v1/ws", (ws) => { socket = ws; });
+  await page.evaluate(() => window.__PILOTD_APP__.reconnectWs());
+  await page.waitForFunction(() => window.__PILOTD_APP__.getWsState() === "connected");
+  const snapshot = (points) => socket.send(JSON.stringify({
+    type: "snapshot", snapshot: {
+      server_time_ms: now, storage,
+      nodes: [nodeWithInterface(points.primary_iface)], series: [points],
+    },
+  }));
+  const delta = (points) => socket.send(JSON.stringify({
+    type: "delta", server_time_ms: now, storage,
+    node: nodeWithInterface(points.primary_iface), points,
+  }));
+  const overview = main.getByRole("region", { name: "主网卡吞吐" });
+  const readouts = (chart) => chart.locator(".chart-panel-series dd");
+  const first = point(now - 1000, 1024);
+  snapshot({ ...series(firstIface, first), cpu: [point(now, 42)], softirq: [point(now, 8)] });
+  await overview.getByText(`主网卡: ${firstIface}`, { exact: true }).waitFor();
+  const second = point(now, 2048);
+  delta(series(secondIface, second));
+  await overview.getByText(`主网卡: ${secondIface}`, { exact: true }).waitFor();
+  const afterSwitch = await page.evaluate(id => window.__PILOTD_APP__.getOverviewState().seriesByNode[id], nodeId);
+  assert.deepEqual(afterSwitch.net_rx, [second]);
+  assert.deepEqual(afterSwitch.net_tx, [second]);
+  assert.equal(afterSwitch.cpu.at(-1).value, 42);
+  assert.equal(afterSwitch.softirq.at(-1).value, 8);
+  snapshot(series(null));
+  await overview.getByText("主网卡: —", { exact: true }).waitFor();
+  assert.deepEqual(await readouts(overview).allTextContents(), ["—", "—"]);
+
+  // Only the first interface has history and only in its receive direction.
+  await page.route("**/api/v1/nodes/dev-local/series?**", route => route.abort());
+  const historySeries = (iface, direction, value) => ({
+    metric_id: `net_if.${direction}_bytes_rate`, labels_json: JSON.stringify({ iface }),
+    points: [{ bucket_start_ms: now - 30_000, sample_count: 1, effective_rate_per_sec: value }],
+  });
+  await page.route("**/api/v1/nodes/dev-local/history?**", route => route.fulfill({ json: {
+    source_tier: "test", granularity_ms: 30_000, gaps: [],
+    series: [
+      historySeries("old-iface", "rx", 8192),
+      historySeries("old-iface", "tx", 4096),
+      historySeries(firstIface, "rx", 1024),
+    ],
+  } }));
+  await main.getByRole("button", { name: nodeId, exact: true }).click();
+  await main.getByRole("button", { name: "历史查询", exact: true }).click();
+  await main.getByText("数据源 test", { exact: true }).waitFor();
+  const history = main.getByRole("region", { name: "接口吞吐" });
+  await history.getByText("1 KiB/s", { exact: true }).waitFor();
+  assert.deepEqual(await readouts(history).allTextContents(), ["—", "1 KiB/s"]);
+  await main.getByLabel("选择网络接口").selectOption(secondIface);
+  await history.getByText(secondIface, { exact: true }).waitFor();
+  assert.deepEqual(await readouts(history).allTextContents(), ["—", "—"]);
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PILOTD_CHROMIUM });
   try {
@@ -330,6 +410,7 @@ async function run() {
       await page.waitForURL(process.argv[2] + "/");
       assert.deepEqual(await demands(), ["sys", "net_if"]);
     }
+    await checkNetworkCharts(page);
     await page.goto(process.argv[2] + "/tokens");
     await checkPage("节点 Token");
     await button("登出").click();

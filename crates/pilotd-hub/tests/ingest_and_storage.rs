@@ -1067,3 +1067,29 @@ async fn live_frames_bypass_ack_and_history_and_stay_separate_from_aggregates() 
         Some(29.)
     );
 }
+
+#[test]
+fn realtime_at_capacity_evicts_only_when_a_new_point_needs_room() {
+    let store = RealtimeStore::new(2, 3);
+    let put = |metric: &str, ts, commit| {
+        let sample = MetricSample {
+            metric_id: metric.into(),
+            collected_at_ms: ts,
+            value: Some(Value::GaugeValue(ts as f64)),
+            ..Default::default()
+        };
+        store.stage_samples("node", &[sample], commit, 10);
+    };
+    put("other", 1, 0);
+    put("busy", 2, 0);
+    put("busy", 3, 0);
+    put("busy", 3, 1); // History must not displace a live point or evict another metric.
+    put("busy", 4, 0); // This series already evicts its own oldest point.
+    assert_eq!(store.total_points(), 3);
+    assert_eq!(store.series_points("node", "other", "{}").len(), 1);
+    put("late", 0, 0); // Older than the entire cache.
+    assert!(store.series_points("node", "late", "{}").is_empty());
+    put("new", 5, 0);
+    assert!(store.series_points("node", "other", "{}").is_empty());
+    assert_eq!(store.total_points(), 3);
+}

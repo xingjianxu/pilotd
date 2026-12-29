@@ -8,7 +8,7 @@ pub mod net_if;
 pub mod probe;
 pub mod sys;
 
-use std::time::Instant;
+use std::{future::Future, pin::Pin, time::Instant};
 
 use pilotd_proto::v1::{
     CoverageState, DataQuality, Label, MetricKind, MetricSample, MetricUnit, ModuleCapability,
@@ -195,11 +195,19 @@ impl CollectOutput {
     }
 }
 
+pub type AsyncCollection =
+    Pin<Box<dyn Future<Output = Result<CollectOutput, CollectorError>> + Send>>;
+
 pub trait Collector: Send + 'static {
     fn meta(&self) -> CollectorMeta;
     fn init(&mut self, ctx: &InitContext) -> ModuleCapability;
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError>;
     fn collect(&mut self, ctx: &CollectContext) -> Result<CollectOutput, CollectorError>;
+    /// Async collectors own the tick inputs and bound their I/O. Dropping
+    /// the future stops the tick on cancellation or a change to its targets.
+    fn collect_async(&mut self, _ctx: &CollectContext) -> Option<AsyncCollection> {
+        None
+    }
     fn shutdown(&mut self);
 }
 

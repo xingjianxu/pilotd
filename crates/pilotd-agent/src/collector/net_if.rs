@@ -109,6 +109,10 @@ impl Collector for NetIfCollector {
 
     fn reconfigure(&mut self, cfg: &EffectiveModuleConfig) -> Result<(), CollectorError> {
         self.topology_every_n = cfg.topology_every_n.max(1);
+        if !cfg.enabled {
+            self.baselines.clear();
+            self.pppoe_up_since.clear();
+        }
         Ok(())
     }
 

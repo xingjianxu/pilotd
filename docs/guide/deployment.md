@@ -9,7 +9,7 @@
 | 子包 | 安装内容 | 适用节点 |
 | :--- | :--- | :--- |
 | `pilotd-hub` | `/usr/bin/pilotd-hub`（内嵌 Web 前端）、`/etc/pilotd/hub.toml`、systemd 单元、`sysusers.d`、`tmpfiles.d`、`SECURITY.md` | 中心节点 / 主软路由 |
-| `pilotd-agent` | `/usr/bin/pilotd-agent`、`/etc/pilotd/agent.toml`、systemd 单元、`sysusers.d`、`tmpfiles.d`、eBPF 字节码和监测权限 drop-in | 所有被监控主机与软路由 |
+| `pilotd-agent` | Agent、可选 Shell 和软件包服务的二进制与 systemd 单元、`/etc/pilotd/agent.toml`、`sysusers.d`、`tmpfiles.d`、eBPF 字节码和监测权限 drop-in | 所有被监控主机与软路由 |
 
 两个子包各自拥有独立的 `sysusers.d` 与 `tmpfiles.d` 配置，可单独安装或同机共存，互不冲突。`/etc/pilotd/hub.toml` 与 `/etc/pilotd/agent.toml` 均列入 `backup`，升级时保留本地修改；卸载不会删除 `/var/lib/pilotd/` 中的持久化数据与凭据。
 
@@ -22,16 +22,17 @@
 ```
 
 脚本行为：
-- 宿主机具备 `makepkg` 时直接原生构建（构建依赖：`base-devel rust nodejs pnpm protobuf`）。
+- 宿主机具备 `makepkg` 时直接原生构建，需要 `base-devel`、`rust`、`nodejs`、`pnpm`、`protobuf` 以及当前 Arch 环境中与 pacman 匹配的 libalpm。
 - 宿主机缺少 `makepkg`（例如 NixOS 开发机）时自动回退至容器构建（优先 `podman`，其次 `docker`），缓存隔离在 `/data/pilotd/dev/cache/pacman` 与命名卷 `pilotd-arch-cargo`、`pilotd-arch-pnpm`。
-- 产物原子发布至 `/data/pilotd/dev/packages/archlinux/`，包含两个 `.pkg.tar.zst` 包、`SHA256SUMS` 与 `manifest.json`（含 `git_sha`），默认仅保留当前版本。
+- 产物写入 `/data/pilotd/dev/packages/archlinux/`，包含两个 `.pkg.tar.zst` 包、`SHA256SUMS` 与 `manifest.json`（含 `git_sha`），默认仅保留当前版本。
+- 使用标准输出目录且已配置 `runtime/etc/agent-vms.ssh-config` 时，完整打包会更新软路由和 LAN 开发来宾，即使未指定 `--publish`。独立试构建请使用 `--out-dir` 指向隔离目录。
 
 常用参数：
 
 | 参数 | 说明 |
 | :--- | :--- |
 | `--out-dir <dir>` | 覆盖输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`） |
-| `--stage-dir <dir>` | 指定源码归档与暂存 `PKGBUILD` 目录 |
+| `--stage-dir <dir>` | 将暂存文件写到指定目录，只替换同名文件。默认使用独立临时目录，`--source-only` 会保留它并输出路径 |
 | `--ref <git-ref>` | 指定要打包的 Git 提交（默认 `HEAD`） |
 | `--source-only` | 仅生成源码归档、eBPF 对象、真实 `sha256sums` 的 `PKGBUILD` 与 `build.env` |
 | `--container` / `--engine <podman\|docker>` / `--image <ref>` | 显式选择容器引擎与镜像 |

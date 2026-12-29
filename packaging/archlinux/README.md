@@ -48,7 +48,7 @@ sudo pacman -S --needed base-devel rust nodejs pnpm protobuf
 常用参数：
 
 - `--out-dir <dir>`：指定输出目录（默认 `$PILOTD_PKG_OUT_DIR` 或 `/data/pilotd/dev/packages/archlinux`）
-- `--stage-dir <dir>`：指定源码归档与暂存 `PKGBUILD` 目录（默认 `/data/pilotd/dev/tmp/<task>/build/pacman/stage`）
+- `--stage-dir <dir>` 指定保留暂存文件的目录。可重复使用，只替换本次生成的同名文件。默认在任务构建目录的 `pacman/` 下创建独立临时目录，`--source-only` 会保留该目录并输出路径。
 - `--pkgver <ver>` / `--pkgrel <rel>`：覆盖版本号或修订号，默认分别读取 `Cargo.toml` 的工作区版本和 `PKGBUILD` 的 `pkgrel`
 - `--ref <git-ref>`：指定打包所用的源码、配方和默认版本号对应的 Git 提交（默认 `HEAD`）
 - `--source-only`：仅在隔离暂存目录生成源码归档、eBPF 对象、真实 `sha256sums` 的 `PKGBUILD`、`build.env` 及配套文件

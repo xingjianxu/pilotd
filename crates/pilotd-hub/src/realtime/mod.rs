@@ -3,6 +3,7 @@ pub mod leases;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pilotd_proto::v1::metric_sample::Value;
 use pilotd_proto::v1::{
@@ -86,7 +87,15 @@ pub enum RealtimeEvent {
 const MAX_TOPOLOGY_CHUNKS: u32 = 256;
 const MAX_TOPOLOGY_BYTES_PER_NODE: usize = 4 * 1024 * 1024;
 
+struct StoredTopology {
+    session_id: Vec<u8>,
+    snapshot: TopologySnapshot,
+    bytes: usize,
+}
+
 struct PendingTopologyAssembly {
+    session_id: Vec<u8>,
+    last_update: Instant,
     snapshot_seq: u64,
     chunk_total: u32,
     chunks: BTreeMap<u32, TopologySnapshot>,
@@ -104,7 +113,7 @@ struct RealtimeInner {
     flow_bytes: usize,
     cpu_details: HashMap<String, VecDeque<(CpuDetailSnapshot, usize)>>,
     cpu_detail_bytes: usize,
-    topologies: HashMap<String, (TopologySnapshot, usize)>,
+    topologies: HashMap<String, StoredTopology>,
     topology_pending: HashMap<String, PendingTopologyAssembly>,
     topology_bytes: usize,
 }
@@ -200,19 +209,9 @@ impl RealtimeStore {
     }
 
     pub fn is_over_budget(&self) -> bool {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
-        let Ok(mut guard) = self.inner.lock() else {
-            return false;
-        };
-        if guard.estimated_bytes() <= guard.memory_budget_bytes {
-            return false;
-        }
-        guard.prune_expired(cutoff);
-        guard.estimated_bytes() > guard.memory_budget_bytes
+        self.inner
+            .lock()
+            .is_ok_and(|mut store| !store.fits_after_replacement(0, 0))
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RealtimeEvent> {
@@ -397,29 +396,13 @@ impl RealtimeStore {
     /// Replaces the latest in-memory flow snapshot for a node (never persisted to SQLite).
     pub fn update_flow_snapshot(&self, node_id: &str, snap: FlowSnapshot) -> bool {
         let snap_bytes = snap.encoded_len();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
-        let (stored, replaced) = {
+        let replaced = {
             let Ok(mut guard) = self.inner.lock() else {
                 return false;
             };
             let prev_bytes = guard.flows.get(node_id).map(|(_, b)| *b).unwrap_or(0);
-            let projected = guard
-                .estimated_bytes()
-                .saturating_sub(prev_bytes)
-                .saturating_add(snap_bytes);
-            if projected > guard.memory_budget_bytes {
-                guard.prune_expired(cutoff);
-                let projected_after = guard
-                    .estimated_bytes()
-                    .saturating_sub(prev_bytes)
-                    .saturating_add(snap_bytes);
-                if projected_after > guard.memory_budget_bytes {
-                    return false;
-                }
+            if !guard.fits_after_replacement(prev_bytes, snap_bytes) {
+                return false;
             }
             let was_replaced = guard
                 .flows
@@ -430,17 +413,15 @@ impl RealtimeStore {
                 .saturating_sub(prev_bytes)
                 .saturating_add(snap_bytes);
             self.record_peak(guard.estimated_bytes());
-            (true, was_replaced)
+            was_replaced
         };
         if replaced {
             self.record_flow_snapshot_replacement();
         }
-        if stored {
-            self.publish_event(RealtimeEvent::FlowUpdated {
-                node_id: node_id.to_string(),
-            });
-        }
-        stored
+        self.publish_event(RealtimeEvent::FlowUpdated {
+            node_id: node_id.to_string(),
+        });
+        true
     }
 
     pub fn latest_flow_snapshot(&self, node_id: &str) -> Option<FlowSnapshot> {
@@ -564,7 +545,16 @@ impl RealtimeStore {
         }
     }
 
-    pub fn ingest_topology_chunk(&self, node_id: &str, mut snap: TopologySnapshot) -> bool {
+    pub fn ingest_topology_chunk(&self, node_id: &str, snap: TopologySnapshot) -> bool {
+        self.ingest_topology_chunk_for_session(node_id, &[], snap)
+    }
+
+    pub(crate) fn ingest_topology_chunk_for_session(
+        &self,
+        node_id: &str,
+        session_id: &[u8],
+        mut snap: TopologySnapshot,
+    ) -> bool {
         if snap.chunk_total > MAX_TOPOLOGY_CHUNKS {
             return false;
         }
@@ -576,127 +566,103 @@ impl RealtimeStore {
             return false;
         }
 
-        let assembled = {
-            let Ok(mut guard) = self.inner.lock() else {
+        let Ok(mut store) = self.inner.lock() else {
+            return false;
+        };
+        // Snapshot numbers restart with an Agent process, but survive reconnects.
+        if store.topologies.get(node_id).is_some_and(|old| {
+            old.session_id == session_id && old.snapshot.snapshot_seq > snap.snapshot_seq
+        }) || store
+            .topology_pending
+            .get(node_id)
+            .is_some_and(|old| old.session_id == session_id && old.snapshot_seq > snap.snapshot_seq)
+        {
+            return false;
+        }
+
+        // Debit the old assembly once. Only a matching set of fragments can
+        // continue, and incomplete snapshots share the global memory budget.
+        let previous = store.topology_pending.remove(node_id);
+        if let Some(old) = &previous {
+            store.topology_bytes -= old.total_bytes;
+        }
+        let (snapshot, bytes) = if snap.chunk_total <= 1 {
+            snap.chunk_index = 0;
+            snap.chunk_total = 1;
+            let bytes = snap.encoded_len();
+            (snap, bytes)
+        } else {
+            let mut pending = previous
+                .filter(|old| {
+                    old.session_id == session_id
+                        && old.snapshot_seq == snap.snapshot_seq
+                        && old.chunk_total == snap.chunk_total
+                })
+                .unwrap_or_else(|| PendingTopologyAssembly {
+                    session_id: session_id.to_vec(),
+                    last_update: Instant::now(),
+                    snapshot_seq: snap.snapshot_seq,
+                    chunk_total: snap.chunk_total,
+                    chunks: BTreeMap::new(),
+                    total_bytes: 0,
+                });
+            if let Some(replaced) = pending.chunks.insert(snap.chunk_index, snap) {
+                pending.total_bytes -= replaced.encoded_len();
+            }
+            pending.total_bytes += chunk_bytes;
+            if pending.total_bytes > MAX_TOPOLOGY_BYTES_PER_NODE {
                 return false;
-            };
-            let complete = if snap.chunk_total <= 1 {
-                snap.chunk_index = 0;
-                snap.chunk_total = 1;
-                Some((snap, chunk_bytes))
-            } else {
-                let replace_pending = match guard.topology_pending.get(node_id) {
-                    Some(existing) => {
-                        if snap.snapshot_seq < existing.snapshot_seq {
-                            return false;
-                        }
-                        snap.snapshot_seq != existing.snapshot_seq
-                            || snap.chunk_total != existing.chunk_total
-                    }
-                    None => true,
-                };
-                if replace_pending {
-                    if let Some(old) = guard.topology_pending.remove(node_id) {
-                        guard.topology_bytes = guard.topology_bytes.saturating_sub(old.total_bytes);
-                    }
-                    guard.topology_pending.insert(
-                        node_id.to_string(),
-                        PendingTopologyAssembly {
-                            snapshot_seq: snap.snapshot_seq,
-                            chunk_total: snap.chunk_total,
-                            chunks: BTreeMap::new(),
-                            total_bytes: 0,
-                        },
-                    );
-                }
-                let (prev_chunk_bytes, next_pending_bytes, is_complete) = {
-                    let Some(pending) = guard.topology_pending.get_mut(node_id) else {
+            }
+            if pending.chunks.len() < pending.chunk_total as usize {
+                if !store.fits_after_replacement(0, pending.total_bytes) {
+                    // Under pressure a large previous snapshot must not prevent
+                    // its own replacement forever. Only evict it if that helps.
+                    let Some(old) = store.topologies.get(node_id) else {
                         return false;
                     };
-                    let prev_chunk_bytes = pending
-                        .chunks
-                        .get(&snap.chunk_index)
-                        .map(|c| c.encoded_len())
-                        .unwrap_or(0);
-                    let next_pending_bytes = pending
-                        .total_bytes
-                        .saturating_sub(prev_chunk_bytes)
-                        .saturating_add(chunk_bytes);
-                    if next_pending_bytes > MAX_TOPOLOGY_BYTES_PER_NODE {
+                    let bytes = old.bytes;
+                    if !store.fits_after_replacement(bytes, pending.total_bytes) {
                         return false;
                     }
-                    pending.chunks.insert(snap.chunk_index, snap);
-                    pending.total_bytes = next_pending_bytes;
-                    let is_complete = pending.chunks.len() == pending.chunk_total as usize;
-                    (prev_chunk_bytes, next_pending_bytes, is_complete)
-                };
-                let _ = next_pending_bytes;
-                guard.topology_bytes = guard
-                    .topology_bytes
-                    .saturating_sub(prev_chunk_bytes)
-                    .saturating_add(chunk_bytes);
-
-                if is_complete {
-                    if let Some(done) = guard.topology_pending.remove(node_id) {
-                        guard.topology_bytes =
-                            guard.topology_bytes.saturating_sub(done.total_bytes);
-                        Some(merge_topology_chunks(done.chunks))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
+                    store.topologies.remove(node_id);
+                    store.topology_bytes -= bytes;
                 }
-            };
-
-            if let Some((merged, merged_bytes)) = complete {
-                let prev_bytes = guard.topologies.get(node_id).map(|(_, b)| *b).unwrap_or(0);
-                let projected = guard
-                    .estimated_bytes()
-                    .saturating_sub(prev_bytes)
-                    .saturating_add(merged_bytes);
-                if projected > guard.memory_budget_bytes {
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(0);
-                    guard.prune_expired(now_ms.saturating_sub(REALTIME_RETENTION_MS));
-                    let projected_after = guard
-                        .estimated_bytes()
-                        .saturating_sub(prev_bytes)
-                        .saturating_add(merged_bytes);
-                    if projected_after > guard.memory_budget_bytes {
-                        return false;
-                    }
-                }
-                guard
-                    .topologies
-                    .insert(node_id.to_string(), (merged, merged_bytes));
-                guard.topology_bytes = guard
-                    .topology_bytes
-                    .saturating_sub(prev_bytes)
-                    .saturating_add(merged_bytes);
-                self.record_peak(guard.estimated_bytes());
-                true
-            } else {
-                self.record_peak(guard.estimated_bytes());
-                false
+                pending.last_update = Instant::now();
+                store.topology_bytes += pending.total_bytes;
+                store.topology_pending.insert(node_id.to_owned(), pending);
+                self.record_peak(store.estimated_bytes());
+                return false;
             }
+            merge_topology_chunks(pending.chunks)
         };
 
-        if assembled {
-            self.publish_event(RealtimeEvent::TopologyUpdated {
-                node_id: node_id.to_string(),
-            });
+        let prev_bytes = store.topologies.get(node_id).map_or(0, |old| old.bytes);
+        if !store.fits_after_replacement(prev_bytes, bytes) {
+            return false;
         }
-        assembled
+        store.topologies.insert(
+            node_id.to_owned(),
+            StoredTopology {
+                session_id: session_id.to_vec(),
+                snapshot,
+                bytes,
+            },
+        );
+        store.topology_bytes = store.topology_bytes - prev_bytes + bytes;
+        self.record_peak(store.estimated_bytes());
+        drop(store);
+        self.publish_event(RealtimeEvent::TopologyUpdated {
+            node_id: node_id.to_owned(),
+        });
+        true
     }
 
     pub fn latest_topology(&self, node_id: &str) -> Option<TopologySnapshot> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|g| g.topologies.get(node_id).map(|(s, _)| s.clone()))
+        self.inner.lock().ok().and_then(|g| {
+            g.topologies
+                .get(node_id)
+                .map(|stored| stored.snapshot.clone())
+        })
     }
 }
 
@@ -750,6 +716,27 @@ impl RealtimeInner {
             .saturating_add(self.topology_bytes)
     }
 
+    fn fits_after_replacement(&mut self, old: usize, new: usize) -> bool {
+        let fits = |store: &Self| {
+            store
+                .estimated_bytes()
+                .saturating_sub(old)
+                .saturating_add(new)
+                <= store.memory_budget_bytes
+        };
+        if fits(self) {
+            return true;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let cutoff = now_ms.saturating_sub(REALTIME_RETENTION_MS);
+        self.prune_expired(cutoff);
+        self.prune_cpu_details(cutoff);
+        fits(self)
+    }
+
     fn prune_cpu_details(&mut self, cutoff_ms: i64) {
         let mut freed = 0;
         self.cpu_details.retain(|_, ring| {
@@ -780,15 +767,22 @@ impl RealtimeInner {
         }
         self.total_points = self.total_points.saturating_sub(removed);
         self.series.retain(|_, r| !r.is_empty());
+
+        // Incomplete snapshots can outlive their sender. Use the Hub's clock
+        // so a disconnected node cannot pin the budget with a future timestamp.
+        let retention = Duration::from_millis(REALTIME_RETENTION_MS as u64);
+        self.topology_pending.retain(|_, pending| {
+            if pending.last_update.elapsed() < retention {
+                return true;
+            }
+            self.topology_bytes -= pending.total_bytes;
+            false
+        });
     }
+
     fn insert_point(&mut self, key: SeriesKey, pt: RealtimePoint, cutoff_ms: i64) -> bool {
         let max_per_series = self.max_points_per_series;
         let max_total = self.max_total_points;
-
-        // Evict global oldest if at global cap.
-        if self.total_points >= max_total {
-            self.evict_one_oldest();
-        }
 
         let ring = self.series.entry(key.clone()).or_default();
 
@@ -841,6 +835,10 @@ impl RealtimeInner {
             ring.pop_front();
             self.total_points = self.total_points.saturating_sub(1);
         }
+        // Replacements and local ring eviction do not require a global eviction.
+        if self.total_points > max_total {
+            self.evict_one_oldest();
+        }
         true
     }
 
@@ -848,9 +846,9 @@ impl RealtimeInner {
         let oldest_key = self
             .series
             .iter()
-            .filter_map(|(k, r)| r.front().map(|p| (k.clone(), p.collected_at_ms)))
+            .filter_map(|(k, r)| r.front().map(|p| (k, p.collected_at_ms)))
             .min_by_key(|(_, ts)| *ts)
-            .map(|(k, _)| k);
+            .map(|(k, _)| k.clone());
         if let Some(k) = oldest_key {
             if let Some(ring) = self.series.get_mut(&k) {
                 if ring.pop_front().is_some() {
@@ -911,4 +909,30 @@ fn sample_to_point(sample: &MetricSample, commit_id: u64, provisional: bool) -> 
         provisional,
         commit_id,
     }
+}
+
+#[test]
+fn idle_topology_fragments_release_memory_under_pressure() {
+    let store = RealtimeStore::with_budget(10, 20, 1024);
+    let snapshot = TopologySnapshot {
+        collected_at_ms: i64::MAX,
+        chunk_total: 2,
+        degraded_reason: "x".repeat(700),
+        ..Default::default()
+    };
+    assert!(!store.ingest_topology_chunk("offline", snapshot.clone()));
+    let mut inner = store.inner.lock().unwrap();
+    inner
+        .topology_pending
+        .get_mut("offline")
+        .unwrap()
+        .last_update -= Duration::from_millis(REALTIME_RETENTION_MS as u64);
+    drop(inner);
+    let complete = TopologySnapshot {
+        chunk_total: 1,
+        ..snapshot
+    };
+    let bytes = complete.encoded_len();
+    assert!(store.ingest_topology_chunk("active", complete));
+    assert_eq!(store.estimated_memory_bytes(), bytes);
 }

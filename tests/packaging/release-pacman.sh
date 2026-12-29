@@ -112,6 +112,15 @@ for arg in --source-only --no-check; do
 done
 if HEAD_SHA=old "$build" --publish >"$work/output" 2>&1; then exit 1; fi
 grep -q 'requires the GitHub default branch tip' "$work/output"
+
+# A concurrent run must stop before staging or invoking the eBPF toolchain.
+(
+  flock -n 6
+  if "$build" --stage-dir "$work/stage dir" >"$work/output" 2>&1; then exit 1; fi
+  grep -q 'another packaging run' "$work/output"
+  test ! -e "$work/stage dir"
+) 6>"$PILOTD_PKG_OUT_DIR/.build.lock"
+
 export PILOTD_PKG_OUT_DIR="$PWD"
 expect_failure --latest --tag custom
 test ! -s "$GH_LOG"

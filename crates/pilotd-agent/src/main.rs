@@ -6,6 +6,9 @@ use pilotd_agent::version::BuildInfo;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--firewall-worker"] {
+        return pilotd_agent::firewall::worker_main();
+    }
     let mut config_path: Option<PathBuf> = None;
     let mut check_config = false;
     let mut syntax_only = false;

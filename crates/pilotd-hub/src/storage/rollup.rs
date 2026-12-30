@@ -38,6 +38,7 @@ pub struct RetentionReport {
     pub deleted_lan_client_hourly: usize,
     pub deleted_domain_hourly: usize,
     pub deleted_lan_peers: usize,
+    pub deleted_dae_events: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +313,7 @@ pub fn run_retention_cleanup_with_policy(
             [limit],
         )?;
         let deleted_lan_peers = super::peers::cleanup(&tx, now_ms, limit)?;
+        let deleted_dae_events = super::dae::cleanup(&tx, now_ms, limit)?;
         let deleted_lan_client_hourly =
             crate::storage::lan_client_hourly::cleanup_lan_client_hourly_tx(&tx, now_ms, limit)?;
         let deleted_domain_hourly =
@@ -335,6 +337,7 @@ pub fn run_retention_cleanup_with_policy(
             deleted_lan_client_hourly,
             deleted_domain_hourly,
             deleted_lan_peers,
+            deleted_dae_events,
         })
     })
 }

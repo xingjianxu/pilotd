@@ -21,8 +21,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::collector::{
-    Collector, ConntrackCollector, DomainAttrCollector, EbpfNetCollector, LanClientsCollector,
-    NetIfCollector, ProbeCollector, SysCollector,
+    Collector, ConntrackCollector, DaeCollector, DomainAttrCollector, EbpfNetCollector,
+    LanClientsCollector, NetIfCollector, ProbeCollector, SysCollector,
 };
 use crate::config::{AgentConfig, EffectiveConfigSnapshot};
 use crate::scheduler::{CollectorScheduler, SchedulerConfig};
@@ -249,7 +249,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         new_shared_domain_obs_queue(),
     )
     .with_feed(feed);
-    vec![
+    let mut collectors: Vec<Box<dyn Collector>> = vec![
         Box::new(SysCollector::new(interval).with_systemd_exclusions(cfg.systemd.exclude.clone())),
         Box::new(NetIfCollector::new(interval)),
         Box::new(ConntrackCollector::new(interval, ct_source)),
@@ -261,7 +261,11 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         Box::new(ebpf_collector),
         Box::new(lan_clients_collector),
         Box::new(domain_attr_collector),
-    ]
+    ];
+    if cfg.dae.enabled {
+        collectors.push(Box::new(DaeCollector::new(cfg.dae.clone())));
+    }
+    collectors
 }
 
 fn write_status(

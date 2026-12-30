@@ -270,3 +270,5 @@ pub mod shell {
         (2..=1000).contains(&cols) && (1..=500).contains(&rows)
     }
 }
+
+pub mod dae_history;

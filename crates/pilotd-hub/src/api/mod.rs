@@ -1,4 +1,5 @@
 pub mod assets;
+mod dae_history;
 mod diagnostics;
 pub mod dto;
 mod monitor;
@@ -197,6 +198,10 @@ pub fn build_router(state: WebState) -> Router {
         )
         .route("/api/v1/nodes/{node_id}/metrics", get(get_node_metrics))
         .route("/api/v1/nodes/{node_id}/history", get(get_node_history))
+        .route(
+            "/api/v1/nodes/{node_id}/dae/selections",
+            get(dae_history::selections),
+        )
         .route("/api/v1/nodes/{node_id}/topology", get(get_node_topology))
         .route("/api/v1/nodes/{node_id}/probes", get(get_node_probes))
         .route("/api/v1/nodes/{node_id}/conntrack", get(get_node_conntrack))
@@ -737,6 +742,17 @@ async fn get_node_history(
             "metric_ids must contain 1..=16 entries",
         );
     }
+    if metric_ids.iter().any(|id| id.starts_with("dae."))
+        && query
+            .labels_json
+            .as_ref()
+            .is_none_or(|labels| labels.len() > 1_024)
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "dae history requires exact labels_json",
+        );
+    }
     if query.end_ms <= query.start_ms {
         return json_error(StatusCode::BAD_REQUEST, "end_ms must be > start_ms");
     }
@@ -821,7 +837,9 @@ async fn get_node_history(
         for ((labels_json, bucket_start_ms), d) in grouped {
             let cov = d.covered_duration_ms as i64;
             let sc = d.sample_count as i64;
-            let weighted_mean = if cov > 0 && sc > 0 {
+            let weighted_mean = if mid == pilotd_proto::dae_history::NODE_LATENCY && sc > 0 {
+                Some(d.weighted_sum / (sc as f64))
+            } else if cov > 0 && sc > 0 {
                 Some(d.weighted_sum / (cov as f64))
             } else {
                 None

@@ -1,4 +1,5 @@
 pub mod conntrack;
+mod dae;
 mod disk_io;
 pub mod domain_attr;
 pub mod ebpf_net;
@@ -19,6 +20,7 @@ use thiserror::Error;
 use crate::source::SystemSources;
 
 pub use conntrack::ConntrackCollector;
+pub use dae::DaeCollector;
 pub use domain_attr::DomainAttrCollector;
 pub use ebpf_net::EbpfNetCollector;
 pub use lan_clients::LanClientsCollector;

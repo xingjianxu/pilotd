@@ -275,7 +275,13 @@ pub(crate) fn aggregate_sample_since(
                 d.covered_duration_ms = ov;
                 d.min_val = Some(*v);
                 d.max_val = Some(*v);
-                d.weighted_sum = (*v) * (ov as f64);
+                // dae latency represents sampled health-check results. Keep
+                // the sum of observations without inventing wall-clock coverage.
+                d.weighted_sum = if sample.metric_id == pilotd_proto::dae_history::NODE_LATENCY {
+                    *v
+                } else {
+                    (*v) * (ov as f64)
+                };
                 d.quality_flags = q_flag;
                 record(bucket_start_ms, d);
             }

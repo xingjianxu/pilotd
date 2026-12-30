@@ -13,6 +13,13 @@ pub mod hardware_limits {
     pub const MAX_NICS: usize = 256;
 }
 
+pub mod firewall_limits {
+    pub const MAX_REQUEST_BYTES: usize = 32 * 1024;
+    pub const MAX_RESPONSE_BYTES: usize = 768 * 1024;
+    pub const MAX_REQUEST_FRAME: usize = MAX_REQUEST_BYTES + 128;
+    pub const MAX_RESPONSE_FRAME: usize = MAX_RESPONSE_BYTES + 128;
+}
+
 pub mod ports_limits {
     pub const MAX_ENDPOINTS: usize = 2000;
     pub const MAX_OWNERS: usize = 4096;

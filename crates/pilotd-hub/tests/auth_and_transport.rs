@@ -419,6 +419,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                 supports_system_logs: true,
                 supports_users: true,
                 supports_dae: true,
+                supports_firewall: true,
                 supports_disk: true,
                 supports_hardware_assets: true,
                 supports_ports: true,
@@ -439,6 +440,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_dhcp
                     && a.supports_users
                     && a.supports_dae
+                    && a.supports_firewall
                     && a.supports_hardware_assets
                     && a.supports_ports
                     && a.supports_packages
@@ -612,6 +614,8 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
         serde_json::from_str::<Value>(&body).unwrap()["installed"],
         123
     );
+
+    assert_firewall_queries(port, &client_a, &client_b, &conn_id_a, cookie, authorized).await;
 
     let assets = "/api/v1/nodes/node-a/hardware-assets";
     let (status, ..) = http_h1_request(port, "GET", assets, vec![], None).await;
@@ -1213,6 +1217,143 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     let _ = handles.shutdown_tx.send(true);
     let _ = server_task.await;
     let _ = fs::remove_dir_all(&dir);
+}
+
+async fn assert_firewall_queries(
+    port: u16,
+    client: &AgentGrpcClient,
+    other: &AgentGrpcClient,
+    conn_id: &str,
+    cookie: impl Fn() -> Vec<(&'static str, String)>,
+    authorized: impl Fn() -> Vec<(&'static str, String)>,
+) {
+    use pilotd_proto::v1::FirewallResponse;
+    let path = "/api/v1/nodes/node-a/firewall";
+    let apply = || Some(serde_json::json!({"action": "apply", "ticket": "fixture"}));
+    for (method, path, headers, body, expected) in [
+        ("GET", path, vec![], None, StatusCode::UNAUTHORIZED),
+        (
+            "GET",
+            "/api/v1/nodes/node-b/firewall",
+            cookie(),
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        ("POST", path, cookie(), apply(), StatusCode::FORBIDDEN),
+        (
+            "POST",
+            path,
+            authorized(),
+            Some(serde_json::json!({"action":"snapshot"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "POST",
+            path,
+            authorized(),
+            Some(serde_json::json!({
+                "action":"preview",
+                "plan":"x".repeat(pilotd_proto::firewall_limits::MAX_REQUEST_BYTES)
+            })),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (status, headers, _) = http_h1_request(port, method, path, headers, body).await;
+        assert_eq!(status, expected);
+        assert_eq!(headers["cache-control"], "no-store");
+    }
+
+    let (_cross_tx, cross_rx) = mpsc::channel(1);
+    assert_eq!(
+        other
+            .open_firewall_stream(conn_id, cross_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (tx, rx) = mpsc::channel(2);
+    let mut requests = client.open_firewall_stream(conn_id, rx).await.unwrap();
+    let (_duplicate_tx, duplicate_rx) = mpsc::channel(1);
+    assert_eq!(
+        client
+            .open_firewall_stream(conn_id, duplicate_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::AlreadyExists
+    );
+
+    let respond = async {
+        let mut actor = None;
+        for (action, error, reply_json) in [
+            ("snapshot", "", br#"{"rules":[]}"#.as_slice()),
+            ("apply", "expired", b""),
+            ("snapshot", "", b"[]"),
+        ] {
+            let request = tokio::time::timeout(Duration::from_secs(3), requests.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let query = serde_json::from_slice::<Value>(&request.query_json).unwrap();
+            assert_eq!(query["action"], action);
+            if action == "apply" {
+                let (status, _, body) = http_h1_request(port, "GET", path, cookie(), None).await;
+                assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap()["error"],
+                    "busy"
+                );
+                tx.send(FirewallResponse {
+                    request_id: request.request_id - 1,
+                    reply_json: br#"{"stale":true}"#.to_vec(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            }
+            if let Some(actor) = &actor {
+                assert_eq!(&request.actor, actor);
+            } else {
+                assert_eq!(request.actor.len(), 43);
+                actor = Some(request.actor);
+            }
+            tx.send(FirewallResponse {
+                request_id: request.request_id,
+                error: error.into(),
+                reply_json: reply_json.to_vec(),
+            })
+            .await
+            .unwrap();
+        }
+    };
+    let read_and_write = async {
+        let (status, headers, body) = http_h1_request(port, "GET", path, cookie(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            serde_json::json!({"rules":[]})
+        );
+
+        let (status, headers, body) =
+            http_h1_request(port, "POST", path, authorized(), apply()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "expired"
+        );
+
+        let (status, _, body) = http_h1_request(port, "GET", path, cookie(), None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "invalid_response"
+        );
+    };
+    tokio::join!(respond, read_and_write);
 }
 
 async fn assert_dae_queries(

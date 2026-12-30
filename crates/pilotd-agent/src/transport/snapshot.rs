@@ -4,10 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pilotd_proto::dae::MAX_BYTES;
+use pilotd_proto::firewall_limits::{MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES};
 use pilotd_proto::v1::{
-    DaeResponse, DhcpResponse, DiskResponse, HardwareAssetsResponse, PortsResponse, UsersResponse,
+    DaeResponse, DhcpResponse, DiskResponse, FirewallRequest, FirewallResponse,
+    HardwareAssetsResponse, PortsResponse, UsersResponse,
 };
 use tokio::sync::{mpsc, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use super::AgentGrpcClient;
 use crate::config::{DaeConfig, PolicyConfig};
@@ -139,6 +142,21 @@ impl SnapshotWorker {
         .await;
     }
 
+    pub(super) async fn run_firewall(
+        self,
+        client: AgentGrpcClient,
+        conn_id: String,
+        firewall: crate::firewall::Firewall,
+    ) {
+        self.serve(
+            |rx| client.open_firewall_stream(&conn_id, rx),
+            |request| request.request_id,
+            move |_, request, _| firewall_response(&firewall, request),
+            firewall_error,
+        )
+        .await;
+    }
+
     pub(super) async fn run_dae(self, client: AgentGrpcClient, conn_id: String, config: DaeConfig) {
         self.serve(
             |rx| client.open_dae_stream(&conn_id, rx),
@@ -191,6 +209,8 @@ impl SnapshotWorker {
             let (tx, rx) = mpsc::channel(1);
             match open(rx).await {
                 Ok(mut requests) => {
+                    let lifetime = CancellationToken::new();
+                    let _cancel = lifetime.clone().drop_guard();
                     while let Ok(Some(request)) = requests.message().await {
                         let id = request_id(&request);
                         if id == 0 {
@@ -199,18 +219,35 @@ impl SnapshotWorker {
                         let response = if let Ok(permit) = self.slot.clone().try_acquire_owned() {
                             let policy = self.policy.clone();
                             let read = read.clone();
-                            let job = tokio::task::spawn_blocking(move || {
+                            let lifetime = lifetime.clone();
+                            let mut job = tokio::task::spawn_blocking(move || {
                                 let _permit = permit;
+                                if lifetime.is_cancelled() {
+                                    return failure(id, "unavailable");
+                                }
                                 let now = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
                                     .unwrap_or_default()
                                     .as_secs() as i64;
                                 read(&policy, request, now)
                             });
-                            match tokio::time::timeout(Duration::from_secs(8), job).await {
+                            let outcome = tokio::select! {
+                                biased;
+                                _ = tx.closed() => {
+                                    job.abort();
+                                    break;
+                                }
+                                result = tokio::time::timeout(Duration::from_secs(8), &mut job) => result,
+                            };
+                            match outcome {
                                 Ok(Ok(response)) => response,
                                 Ok(Err(_)) => failure(id, "failed"),
-                                Err(_) => failure(id, "timeout"),
+                                Err(_) => {
+                                    // Cancellation discards a queued job. A running job
+                                    // retains its slot and can still finish on this node.
+                                    job.abort();
+                                    failure(id, "timeout")
+                                }
                             }
                         } else {
                             failure(id, "busy")
@@ -225,6 +262,38 @@ impl SnapshotWorker {
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+    }
+}
+
+fn firewall_response(
+    firewall: &crate::firewall::Firewall,
+    request: FirewallRequest,
+) -> FirewallResponse {
+    if request.actor.len() != 43
+        || !request
+            .actor
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        || request.query_json.len() > MAX_REQUEST_BYTES
+    {
+        return firewall_error(request.request_id, "invalid_request");
+    }
+    match firewall.handle(&request.actor, &request.query_json) {
+        Ok(reply_json) if reply_json.len() <= MAX_RESPONSE_BYTES => FirewallResponse {
+            request_id: request.request_id,
+            error: String::new(),
+            reply_json,
+        },
+        Ok(_) => firewall_error(request.request_id, "too_large"),
+        Err(error) => firewall_error(request.request_id, error),
+    }
+}
+
+fn firewall_error(request_id: u64, error: &str) -> FirewallResponse {
+    FirewallResponse {
+        request_id,
+        error: error.into(),
+        reply_json: Vec::new(),
     }
 }
 

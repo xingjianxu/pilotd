@@ -308,6 +308,20 @@ struct MockHub {
 
 #[tonic::async_trait]
 impl PilotdService for MockHub {
+    type FirewallStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::FirewallRequest, Status>>
+                + Send,
+        >,
+    >;
+
+    async fn firewall_stream(
+        &self,
+        _request: Request<tonic::Streaming<pilotd_proto::v1::FirewallResponse>>,
+    ) -> Result<Response<Self::FirewallStreamStream>, Status> {
+        panic!("agent must not open firewall stream without negotiation");
+    }
+
     type DaeStreamStream = Pin<
         Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::DaeRequest, Status>> + Send>,
     >;
@@ -480,6 +494,7 @@ impl PilotdService for MockHub {
                                 supports_system_logs: false,
                                 supports_users: false,
                                 supports_dae: false,
+                                supports_firewall: false,
                                 supports_disk: false,
                                 supports_hardware_assets: false,
                                 supports_ports: false,

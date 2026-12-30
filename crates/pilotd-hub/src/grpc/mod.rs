@@ -8,10 +8,11 @@ use pilotd_proto::v1::pilotd_service_server::{PilotdService, PilotdServiceServer
 use pilotd_proto::v1::{
     AgentControl, ConfigAckStatus, ConfigPush, ControlPong, CpuDetailSnapshot, CpuDetailStreamAck,
     DaeRequest, DaeResponse, DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, ErrorCode,
-    ErrorNotice, FlowSnapshot, FlowStreamAck, HardwareAssetsRequest, HardwareAssetsResponse,
-    HelloAck, HubControl, MetricAck, ModuleConfig, PackagesRequest, PackagesResponse, PortsRequest,
-    PortsResponse, ProcessRequest, ProcessResponse, ShellFrame, SshFrame, SystemdRequest,
-    SystemdResponse, TelemetryFrame, UsersRequest, UsersResponse,
+    ErrorNotice, FirewallRequest, FirewallResponse, FlowSnapshot, FlowStreamAck,
+    HardwareAssetsRequest, HardwareAssetsResponse, HelloAck, HubControl, MetricAck, ModuleConfig,
+    PackagesRequest, PackagesResponse, PortsRequest, PortsResponse, ProcessRequest,
+    ProcessResponse, ShellFrame, SshFrame, SystemdRequest, SystemdResponse, TelemetryFrame,
+    UsersRequest, UsersResponse,
 };
 use pilotd_proto::validate::{
     validate_flow_snapshot, validate_hello_req, validate_stream_binding, ProtocolError,
@@ -299,6 +300,7 @@ impl PilotdService for PilotdGrpcService {
 
     type UsersStreamStream = SnapshotStream<UsersRequest>;
     type DaeStreamStream = SnapshotStream<DaeRequest>;
+    type FirewallStreamStream = SnapshotStream<FirewallRequest>;
     type HardwareAssetsStreamStream = SnapshotStream<HardwareAssetsRequest>;
     type PackagesStreamStream = SnapshotStream<PackagesRequest>;
     type PortsStreamStream = SnapshotStream<PortsRequest>;
@@ -481,6 +483,7 @@ impl PilotdService for PilotdGrpcService {
                                     && hello.supports_system_logs,
                                 supports_users: hello.supports_users,
                                 supports_dae: hello.supports_dae,
+                                supports_firewall: hello.supports_firewall,
                                 supports_disk: hello.supports_disk,
                                 supports_hardware_assets: hello.supports_hardware_assets,
                                 supports_ports: hello.supports_ports,
@@ -894,6 +897,17 @@ impl PilotdService for PilotdGrpcService {
             request,
             &self.nodes.packages,
             NodeRegistry::supports_packages_on,
+        )
+    }
+
+    async fn firewall_stream(
+        &self,
+        request: Request<Streaming<FirewallResponse>>,
+    ) -> Result<Response<Self::FirewallStreamStream>, Status> {
+        self.open_snapshot(
+            request,
+            &self.nodes.firewall,
+            NodeRegistry::supports_firewall_on,
         )
     }
 

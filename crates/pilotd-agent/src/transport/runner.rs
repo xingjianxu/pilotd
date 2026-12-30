@@ -276,6 +276,8 @@ async fn run_transport_loop(
         super::process::ProcessWorker::new(cfg.clone(), status.clone(), scheduler.clone());
     let dhcp = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let dae = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let firewall_worker = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
+    let firewall = crate::firewall::Firewall::new(&cfg);
     let users = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let hardware = super::snapshot::SnapshotWorker::new(cfg.policy.clone());
     let scanner = Arc::new(crate::source::hardware::Scanner::new(
@@ -386,6 +388,7 @@ async fn run_transport_loop(
             supports_system_logs: true,
             supports_users: true,
             supports_dae: true,
+            supports_firewall: true,
             supports_disk: true,
             supports_hardware_assets: true,
             supports_ports: true,
@@ -536,6 +539,13 @@ async fn run_transport_loop(
         let dhcp_task = hello_ack
             .supports_dhcp
             .then(|| tokio::spawn(dhcp.clone().run_dhcp(client.clone(), conn_id.clone())));
+        let firewall_task = hello_ack.supports_firewall.then(|| {
+            tokio::spawn(firewall_worker.clone().run_firewall(
+                client.clone(),
+                conn_id.clone(),
+                firewall.clone(),
+            ))
+        });
         let dae_task = hello_ack.supports_dae.then(|| {
             tokio::spawn(
                 dae.clone()
@@ -983,6 +993,7 @@ async fn run_transport_loop(
             disk_task,
             users_task,
             dae_task,
+            firewall_task,
             process_task,
             terminal_task,
             shell_task,

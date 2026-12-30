@@ -6,9 +6,12 @@ use std::time::Duration;
 use pilotd_proto::dhcp_limits::{
     MAX_CLIENT_ID_BYTES, MAX_DATE_SECS, MAX_HOSTNAME_BYTES, MAX_LEASES, MAX_RESPONSE_BYTES,
 };
+use pilotd_proto::firewall_limits::{
+    MAX_RESPONSE_BYTES as MAX_FIREWALL_RESPONSE_BYTES, MAX_RESPONSE_FRAME,
+};
 use pilotd_proto::v1::{
-    DaeRequest, DaeResponse, DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, PortsRequest,
-    PortsResponse, ProcessRequest, ProcessResponse,
+    DaeRequest, DaeResponse, DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, FirewallRequest,
+    FirewallResponse, PortsRequest, PortsResponse, ProcessRequest, ProcessResponse,
 };
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, OnceCell, Semaphore};
@@ -754,6 +757,51 @@ impl Snapshot for DiskResponse {
             return Err(QueryError::Failed);
         }
         Ok(self)
+    }
+}
+
+impl Snapshot for FirewallResponse {
+    type Request = FirewallRequest;
+
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
+    }
+
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.reply_json.len() > MAX_FIREWALL_RESPONSE_BYTES
+            || self.encoded_len() > MAX_RESPONSE_FRAME
+        {
+            return Err(QueryError::TooLarge);
+        }
+        if !self.error.is_empty() && !self.reply_json.is_empty() {
+            return Err(QueryError::InvalidResponse);
+        }
+        match self.error.as_str() {
+            "unsupported" => Err(QueryError::Unsupported),
+            "unavailable" => Err(QueryError::Unavailable),
+            "disabled" => Err(QueryError::Disabled),
+            "too_large" => Err(QueryError::TooLarge),
+            "invalid_response" => Err(QueryError::InvalidResponse),
+            "invalid_request" | "stale" | "expired" | "conflict" => Ok(self),
+            _ => {
+                check_error(&self.error)?;
+                Ok(self)
+            }
+        }
+    }
+}
+
+impl SnapshotPeer<FirewallResponse> {
+    pub(crate) async fn firewall(
+        &self,
+        request: FirewallRequest,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<FirewallResponse, QueryError> {
+        self.send(request, false, authorize).await
     }
 }
 

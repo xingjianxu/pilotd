@@ -12,8 +12,8 @@ use tonic::Status;
 use crate::snapshot::{QueryError, SnapshotBroker, SnapshotPeer};
 use crate::systemd::{SystemdBroker, SystemdError, SystemdPeer};
 use pilotd_proto::v1::{
-    DaeResponse, DhcpResponse, DiskResponse, HardwareAssetsResponse, PackagesResponse,
-    PortsResponse, ProcessResponse, UsersResponse,
+    DaeResponse, DhcpResponse, DiskResponse, FirewallResponse, HardwareAssetsResponse,
+    PackagesResponse, PortsResponse, ProcessResponse, UsersResponse,
 };
 
 #[derive(Debug, Clone)]
@@ -46,6 +46,7 @@ pub struct NodeRecord {
     supports_dhcp: bool,
     supports_users: bool,
     supports_dae: bool,
+    supports_firewall: bool,
     supports_disk: bool,
     supports_hardware_assets: bool,
     supports_ports: bool,
@@ -68,6 +69,7 @@ pub struct NodeRegistry {
     pub(crate) dhcp: SnapshotBroker<DhcpResponse>,
     pub(crate) users: SnapshotBroker<UsersResponse>,
     pub(crate) dae: SnapshotBroker<DaeResponse>,
+    pub(crate) firewall: SnapshotBroker<FirewallResponse>,
     pub(crate) hardware_assets: SnapshotBroker<HardwareAssetsResponse>,
     pub(crate) ports: SnapshotBroker<PortsResponse>,
     pub(crate) packages: SnapshotBroker<PackagesResponse>,
@@ -118,6 +120,7 @@ impl NodeRegistry {
                 node.supports_dhcp = false;
                 node.supports_users = false;
                 node.supports_dae = false;
+                node.supports_firewall = false;
                 node.supports_disk = false;
                 node.supports_hardware_assets = false;
                 node.supports_ports = false;
@@ -161,6 +164,7 @@ impl NodeRegistry {
                     supports_dhcp: hello.supports_dhcp,
                     supports_users: hello.supports_users,
                     supports_dae: hello.supports_dae,
+                    supports_firewall: hello.supports_firewall,
                     supports_disk: hello.supports_disk,
                     supports_hardware_assets: hello.supports_hardware_assets,
                     supports_ports: hello.supports_ports,
@@ -197,6 +201,7 @@ impl NodeRegistry {
             entry.supports_dhcp = hello.supports_dhcp;
             entry.supports_users = hello.supports_users;
             entry.supports_dae = hello.supports_dae;
+            entry.supports_firewall = hello.supports_firewall;
             entry.supports_disk = hello.supports_disk;
             entry.supports_hardware_assets = hello.supports_hardware_assets;
             entry.supports_ports = hello.supports_ports;
@@ -367,6 +372,27 @@ impl NodeRegistry {
             return Err(QueryError::Unsupported);
         }
         Ok((conn_id.to_owned(), self.packages.peer(conn_id)?))
+    }
+
+    pub(crate) fn supports_firewall_on(&self, node_id: &str, conn_id: &str) -> bool {
+        self.nodes
+            .lock()
+            .expect("node registry mutex poisoned")
+            .get(node_id)
+            .is_some_and(|node| node.supports_firewall && node.conn_id.as_deref() == Some(conn_id))
+    }
+
+    pub(crate) fn firewall_peer(
+        &self,
+        node_id: &str,
+    ) -> Result<(String, SnapshotPeer<FirewallResponse>), QueryError> {
+        let nodes = self.nodes.lock().expect("node registry mutex poisoned");
+        let node = nodes.get(node_id).ok_or(QueryError::NotFound)?;
+        let conn_id = node.conn_id.as_deref().ok_or(QueryError::Offline)?;
+        if !node.supports_firewall {
+            return Err(QueryError::Unsupported);
+        }
+        Ok((conn_id.to_owned(), self.firewall.peer(conn_id)?))
     }
 
     pub(crate) fn supports_dae_on(&self, node_id: &str, conn_id: &str) -> bool {

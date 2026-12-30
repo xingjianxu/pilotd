@@ -357,6 +357,7 @@ fn stable_set(set: &mut Value) {
             // Dynamic and expiring membership is visible in the snapshot, but
             // changes as packets arrive or timers expire.
             set.remove("elem");
+            set.remove("count");
         } else if let Some(elements) = set.get_mut("elem").and_then(Value::as_array_mut) {
             elements.retain(|value| {
                 let element = value.as_array().and_then(|v| v.first()).unwrap_or(value);
@@ -370,6 +371,7 @@ fn stable_set(set: &mut Value) {
             elements.sort_by_cached_key(Value::to_string);
             if elements.is_empty() {
                 set.remove("elem");
+                set.remove("count");
             }
         }
     }
@@ -440,6 +442,7 @@ mod tests {
         let original = snapshot(baseline.clone()).unwrap()["fingerprint"].clone();
         let mut next = baseline;
         next["nftables"][0]["set"]["elem"] = json!([1, 2, 3]);
+        next["nftables"][0]["set"]["count"] = json!(3);
         next["nftables"][1]["set"]["elem"] = json!([2, 1]);
         next["nftables"][2]["counter"]["packets"] = json!(10);
         next["nftables"][3]["rule"]["expr"][0]["quota"]["used"] = json!(12);

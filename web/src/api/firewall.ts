@@ -16,10 +16,11 @@ export type NftChain = NftTable & {
   prio?: number;
   policy?: string;
 };
+export type NftSetType = string | string[] | { typeof: unknown };
 export type NftSet = NftTable & {
   table: string;
-  type?: string | string[];
-  map?: string;
+  type?: NftSetType;
+  map?: NftSetType;
   flags?: string[];
   elem?: unknown[];
   kind: string;

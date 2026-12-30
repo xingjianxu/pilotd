@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, Card, Input, Tag } from "@bixlab/mtone";
-import type { NftObject, NftRule, Ruleset as RulesetData, Verdict } from "../../api/firewall";
+import type { NftObject, NftRule, NftSetType, Ruleset as RulesetData, Verdict } from "../../api/firewall";
 import type { DetailColumn } from "../../components/DetailTable";
 import { column, PagedDetailTable } from "../../components/PagedDetailTable";
 import { formatChartTime } from "../../components/charts/chartDisplay";
@@ -124,7 +124,7 @@ export function RuleBrowser({ snapshot, changes, onTrend }: {
 
 type ObjectRow = {
   family: string; name: string; table?: string; hook?: string; prio?: number; policy?: string;
-  type?: string | string[]; map?: string; elem?: unknown[]; kind?: string; elements_omitted?: number;
+  type?: NftSetType; map?: NftSetType; elem?: unknown[]; kind?: string; elements_omitted?: number;
 };
 
 function ObjectTable({ kind, rows, empty }: { kind: Exclude<Kind, "rules" | "objects">; rows: ObjectRow[]; empty: string }) {
@@ -140,7 +140,7 @@ function ObjectTable({ kind, rows, empty }: { kind: Exclude<Kind, "rules" | "obj
   if (kind === "sets") columns.push(
     column("kind", "对象", 78),
     column("type", "类型", 190, row => [row.type, row.map].filter(Boolean).map(value =>
-      Array.isArray(value) ? value.join(" . ") : value).join(" → ") || "—", "summary"),
+      Array.isArray(value) ? value.join(" . ") : typeof value === "object" ? JSON.stringify(value) : value).join(" → ") || "—", "summary"),
     column("elem", "元素", 125, row => <>
       {row.elem?.length ? <details className="firewall-expression">
         <summary>{row.elem.length} 项</summary><pre>{row.elem.map(elem => JSON.stringify(elem)).join("\n")}</pre>

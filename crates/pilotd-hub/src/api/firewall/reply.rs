@@ -106,15 +106,19 @@ fn chain(row: &Value) -> bool {
         && optional(row, "policy", verdict)
 }
 
+fn set_type(value: &Value) -> bool {
+    value.is_string()
+        || rows(value, Value::is_string)
+        || value
+            .as_object()
+            .is_some_and(|v| v.len() == 1 && v.contains_key("typeof"))
+}
+
 fn set(row: &Value) -> bool {
     table(row)
         && row["table"].is_string()
-        && optional(row, "type", |value| {
-            value.is_string() || rows(value, Value::is_string)
-        })
-        && optional(row, "map", |value| {
-            value.is_string() || rows(value, Value::is_string)
-        })
+        && optional(row, "type", set_type)
+        && optional(row, "map", set_type)
         && row["kind"].is_string()
         && optional(row, "elements_omitted", Value::is_u64)
         && optional(row, "elem", Value::is_array)
@@ -189,6 +193,7 @@ fn active_management(value: &Value) -> bool {
         && value.get("ticket").is_none()
         && config(&value["config"])
         && value["backup_available"].is_boolean()
+        && optional(value, "missing", Value::is_boolean)
         && rows(&value["audit"], |row| {
             matches!(
                 row["action"].as_str(),

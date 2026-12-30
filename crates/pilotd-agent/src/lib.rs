@@ -1,5 +1,6 @@
 pub mod collector;
 pub mod config;
+pub mod firewall;
 pub mod scheduler;
 pub mod source;
 pub mod systemd;

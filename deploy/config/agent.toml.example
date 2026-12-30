@@ -52,6 +52,15 @@ allow_dhcp_query = true
 # A local health probe only. Replace with approved network targets, or [] to disable.
 probe_targets = ["icmp://127.0.0.1"]
 
+# Local dae native API. Both monitoring and sensitive snapshots are opt-in.
+# Set token_file to an absolute path readable only by the administrator and Agent.
+[dae]
+enabled = false
+address = "127.0.0.1:9527"
+# token_file = "/etc/pilotd/dae.token"
+# Includes connections, DNS and routing/datapath diagnostics.
+allow_details = false
+
 [ebpf]
 # Arch supplies /usr/lib/pilotd/pilotd-ebpf.o. Explicit interfaces take precedence.
 auto_detect = true

@@ -162,7 +162,7 @@ export function DaeGroups({ snapshot, previous, onGroup }: {
     column<GroupRow>("down_bps", "接收速率", 110, (row) => bytes(row.down_bps, true)),
   ];
   return <>
-    <p className="muted dae-note">可用数仅统计本次有明确探测结果的成员。组选择表示 dae 当前的拨号策略或指定节点。已建立连接可继续使用此前的节点。</p>
+    <p className="muted dae-note">可用数和延迟来自全局节点探测，仅统计有明确结果的成员。同一节点在不同组的探测配置和实际健康状态可能不同。已建立连接可继续使用此前的节点。</p>
     <DaeTable rows={rows} columns={columns} rowKey={(row) => row.id}
       empty="本次采集未取得出站组。" />
   </>;
@@ -245,7 +245,7 @@ export function DaeNodes({ overview, group, onGroup }: {
         <option value="6">IPv6</option>
       </select>
     </div>
-    <p className="muted dae-note">探测结果来自 dae。UDP 数据健康状态可能沿用同一节点的 DNS 探测。</p>
+    <p className="muted dae-note">此处展示 dae 合并后的全局节点探测结果。UDP 数据健康状态可能沿用同一节点的 DNS 探测。</p>
     <DaeTable rows={rows} columns={healthColumns}
       rowKey={(row) => JSON.stringify([row.id, row.check, row.ip_version])}
       empty="本次采集范围内没有符合条件的代理节点记录。" />

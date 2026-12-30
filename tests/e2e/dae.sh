@@ -189,6 +189,8 @@ wait_for "$tcp_history" 'any(.series[].points[]; .weighted_mean == 37.5)' 45
 wait_for "$udp_history" 'any(.series[].points[]; .ratio_den > 0 and .ratio_num == 0)'
 wait_for "$outbound_history" 'any(.series[]; .metric_id == "dae.outbound.upload_bytes_rate" and
   any(.points[]; .effective_rate_per_sec > 0 and .effective_rate_per_sec < 1200))'
+wait_for "$node/monitors/dae/catalog?$range" '(.series | map(.metric_id) | unique) ==
+  ["dae.node.availability", "dae.node.latency_ms", "dae.outbound.download_bytes_rate", "dae.outbound.upload_bytes_rate"]'
 wait_for "$selections" '(.events | length) == 0'
 set_mode switch
 switch_event='(.events | length) == 1 and any(.events[]; .protocol == "tcp"

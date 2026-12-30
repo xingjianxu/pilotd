@@ -48,11 +48,10 @@ function isOutboundLabels(value: unknown): value is OutboundLabels {
 
 function valueOf(metric: string, point: HistoryPointDto): number | null {
   if (!point.sample_count) return null;
-  // A failed probe sets NO_DATA even when this bucket also has successful probes.
+  // Quality flags are ORed across the bucket. Keep the valid observations and covered time.
   if (metric === LATENCY) return point.weighted_mean;
-  if (point.quality_flags & (1 | 8 | 16 | 32)) return null;
   if (metric === AVAILABILITY) return point.loss_ppm === null ? null : point.loss_ppm / 10_000;
-  return point.effective_rate_per_sec;
+  return point.covered_duration_ms > 0 ? point.effective_rate_per_sec : null;
 }
 
 function historyLine(data: HistoryQueryResponseDto | undefined, id: string): MonitorSeries | undefined {
@@ -75,7 +74,7 @@ function noteFor(data: HistoryQueryResponseDto | undefined): string {
     data.pending_recompute && "部分样本待重算",
     data.gaps.length > 0 && `采样缺口 ${data.gaps.length} 段`,
     data.series.some((row) => row.metric_id.endsWith("_rate")
-      && row.points.some((point) => point.coverage_ratio < 1 || point.quality_flags & 2))
+      && row.points.some((point) => point.coverage_ratio < 1 || point.quality_flags & (2 | 8 | 16 | 32)))
       && "部分时段覆盖不完整",
   ].filter(Boolean).join(" · ");
 }
@@ -198,7 +197,7 @@ export function DaeHistory({ nodeId, theme, hidden, names }: {
       {selectedHealth && !health && <p className="muted" role="status">正在读取节点历史…</p>}
       {health?.error && <Alert tone="error" title={health.error} />}
       {health?.data && <>
-        <span className="muted">{noteFor(health.data)}。可用率按有效探测次数计算。</span>
+        <span className="muted">{noteFor(health.data)}。可用率按全局节点的有效探测次数计算。</span>
         <div className="charts-grid">
           <MonitorChart title="探测延迟" unit="ms" theme={theme} syncKey="dae-health" live={false}
             lines={[{ name: "平均延迟", series: historyLine(health.data, LATENCY) }]} />

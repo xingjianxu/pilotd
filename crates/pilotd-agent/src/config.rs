@@ -300,6 +300,10 @@ pub struct PolicyConfig {
     pub allow_hardware_query: bool,
     pub allow_hardware_identifiers: bool,
     pub allow_ports_query: bool,
+    pub allow_firewall: bool,
+    pub allow_firewall_management: bool,
+    pub allow_firewall_logs: bool,
+    pub firewall_log_prefixes: Vec<String>,
     pub allow_ebpf_tc: bool,
     pub allow_ebpf_cgroup: bool,
     pub allow_conntrack_details: bool,
@@ -322,6 +326,10 @@ impl Default for PolicyConfig {
             allow_hardware_query: true,
             allow_hardware_identifiers: false,
             allow_ports_query: true,
+            allow_firewall: true,
+            allow_firewall_management: false,
+            allow_firewall_logs: false,
+            firewall_log_prefixes: vec!["pilotd-drop".into(), "pilotd-reject".into()],
             allow_ebpf_tc: true,
             allow_ebpf_cgroup: true,
             allow_conntrack_details: true,
@@ -737,6 +745,17 @@ impl AgentConfig {
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        if self.policy.firewall_log_prefixes.len() > 16
+            || self
+                .policy
+                .firewall_log_prefixes
+                .iter()
+                .any(|p| p.trim().is_empty() || p.len() > 127 || p.chars().any(char::is_control))
+        {
+            return Err(ConfigError::Invalid(
+                "policy.firewall_log_prefixes accepts up to 16 nonempty prefixes, each up to 127 bytes without control characters".into(),
+            ));
+        }
         if self.dae.enabled
             && self.limits.min_interval_ms > u64::from(pilotd_proto::dae_history::MAX_INTERVAL_MS)
         {
@@ -1014,6 +1033,12 @@ uds_path = "/run/pilotd/hub.sock"
                     && policy.allow_ports_query
                     && policy.allow_users_query
             );
+            assert!(policy.allow_firewall);
+            assert!(!policy.allow_firewall_management && !policy.allow_firewall_logs);
+            assert_eq!(
+                policy.firewall_log_prefixes,
+                ["pilotd-drop", "pilotd-reject"]
+            );
             assert!(policy.allow_dhcp_query && policy.allow_dhcp_leases);
             assert!(policy.allow_ebpf_tc && policy.allow_ebpf_cgroup);
             assert!(policy.allow_conntrack_details && policy.allow_domain_tracking);
@@ -1033,6 +1058,23 @@ uds_path = "/run/pilotd/hub.sock"
             assert!(!process.allow_actions);
             assert!(cfg.systemd.system_logs_enabled && cfg.systemd.can_log("test.service"));
         }
+    }
+
+    #[test]
+    fn firewall_prefixes_must_be_explicit_and_bounded() {
+        let mut cfg: AgentConfig = toml::from_str(UDS_HUB).unwrap();
+        for invalid in [
+            vec![String::new()],
+            vec!["  ".into()],
+            vec!["nft\n".into()],
+            vec!["x".repeat(128)],
+            vec!["prefix".into(); 17],
+        ] {
+            cfg.policy.firewall_log_prefixes = invalid;
+            assert!(cfg.validate(true).is_err());
+        }
+        cfg.policy.firewall_log_prefixes = vec!["[UFW BLOCK] ".into()];
+        cfg.validate(true).unwrap();
     }
 
     #[test]

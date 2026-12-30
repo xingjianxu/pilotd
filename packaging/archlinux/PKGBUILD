@@ -2,7 +2,7 @@
 pkgbase=pilotd
 pkgname=('pilotd-hub' 'pilotd-agent')
 pkgver=0.1.0
-pkgrel=29
+pkgrel=30
 pkgdesc='Lightweight distributed system and network monitoring for Arch Linux routers and hosts'
 arch=('x86_64' 'aarch64')
 url='https://github.com/xingjianxu/pilotd'
@@ -112,6 +112,7 @@ package_pilotd-agent() {
   depends=('glibc' 'libgcc' 'polkit' 'systemd-libs' 'kmod' 'pacman' 'libalpm.so' 'arch-install-scripts' 'curl' 'systemd')
   options=('!strip' '!debug' '!lto')  # Preserve the relocatable BPF ELF.
   optdepends=('pilotd-hub: receive metrics on the same host via Unix domain socket'
+              'nftables: read and manage nftables through libnftables'
               'zellij: persistent sessions for the optional Shell page')
   backup=('etc/pilotd/agent.toml')
   install='pilotd-agent.install'

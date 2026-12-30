@@ -1,4 +1,5 @@
 //! Request-scoped firewall access over the authenticated Agent connection.
+mod reply;
 use super::{
     json_error, require_session, require_session_and_csrf, snapshot::request_error, WebState,
 };
@@ -15,7 +16,7 @@ use serde::Deserialize;
 
 use crate::snapshot::QueryError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Operation {
     Preview,
@@ -120,11 +121,9 @@ pub(super) async fn handle(
             }
             _ => return request_error(QueryError::Failed),
         }
-        match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(
-            &reply.reply_json,
-        ) {
-            Ok(body) => Json(body).into_response(),
-            Err(_) => request_error(QueryError::InvalidResponse),
+        match reply::parse(&reply.reply_json, action) {
+            Some(body) => Json(body).into_response(),
+            None => request_error(QueryError::InvalidResponse),
         }
     }
     .await;

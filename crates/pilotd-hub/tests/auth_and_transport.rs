@@ -1284,12 +1284,30 @@ async fn assert_firewall_queries(
         Code::AlreadyExists
     );
 
+    let verdict = json!({"packets":"0", "bytes":"0", "rules":0, "counted_rules":0});
+    let snapshot = json!({
+        "collected_at_secs":1_700_000_000,
+        "ruleset":{
+            "collected_at_ms":1_700_000_000_000u64,
+            "fingerprint":"0123456789abcdef", "truncated": false, "omitted_items": 0,
+            "tables": [], "chains": [], "sets": [], "rules": [], "objects": [],
+            "verdicts":{
+                "accept":verdict, "drop":verdict, "reject":verdict, "unknown_rules":0
+            }
+        },
+        "logs":{
+            "truncated":false, "error":"disabled", "since_secs":1_699_999_900,
+            "total":0, "sources":[], "ports":[]
+        },
+        "management":null
+    });
+    let snapshot_json = serde_json::to_vec(&snapshot).unwrap();
     let respond = async {
         let mut actor = None;
         for (action, error, reply_json) in [
-            ("snapshot", "", br#"{"rules":[]}"#.as_slice()),
+            ("snapshot", "", snapshot_json.as_slice()),
             ("apply", "expired", b""),
-            ("snapshot", "", b"[]"),
+            ("snapshot", "", br#"{"rules":[]}"#),
         ] {
             let request = tokio::time::timeout(Duration::from_secs(3), requests.message())
                 .await
@@ -1332,10 +1350,7 @@ async fn assert_firewall_queries(
         let (status, headers, body) = http_h1_request(port, "GET", path, cookie(), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["cache-control"], "no-store");
-        assert_eq!(
-            serde_json::from_str::<Value>(&body).unwrap(),
-            serde_json::json!({"rules":[]})
-        );
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), snapshot);
 
         let (status, headers, body) =
             http_h1_request(port, "POST", path, authorized(), apply()).await;

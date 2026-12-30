@@ -125,6 +125,10 @@ const RemoteTerminal = lazy(() => import("./RemoteTerminal").catch(() => ({
   default: () => <p role="alert">终端加载失败，请保存草稿后刷新页面重试。</p>,
 })));
 
+const FirewallPage = lazy(() => import("./firewall/FirewallPage").catch(() => ({
+  default: () => <p role="alert">防火墙页面加载失败，请刷新重试。</p>,
+})));
+
 const DaePage = lazy(() => import("./dae/DaePage").catch(() => ({
   default: () => <p role="alert">dae 页面加载失败，请刷新重试。</p>,
 })));
@@ -169,6 +173,7 @@ type Props = {
   onDomainsHistoryModeChange: (history: boolean) => void;
   onSubTabChange: (tab: DetailSubTab) => void;
   onFlowPausedChange: (paused: boolean) => void;
+  onFirewallNatNode: (nodeId: string | null) => void;
 };
 
 function buildHistoryPair(
@@ -244,7 +249,12 @@ export function NodeDetailPage({
   onDomainsHistoryModeChange,
   onSubTabChange,
   onFlowPausedChange,
+  onFirewallNatNode,
 }: Props) {
+  const onNatFlow = useCallback((active: boolean) => {
+    onFirewallNatNode(active ? nodeId : null);
+  }, [nodeId, onFirewallNatNode]);
+
   const [daeFilter, setDaeFilter] = useState<DaeConnectionFilter>();
   useEffect(() => {
     if (subTab !== "dae") setDaeFilter(undefined);
@@ -923,7 +933,7 @@ export function NodeDetailPage({
   const showTopology = subTab === "topology" || subTab === "wireguard";
   const showNames = !pageHidden && node?.online && (subTab === "flows" || showTopology
     || (subTab === "clients" && !effectiveLanDays));
-  const realtimeOnly = subTab === "ports" || subTab === "processes" || subTab === "flows" || subTab === "agent";
+  const realtimeOnly = subTab === "firewall" || subTab === "ports" || subTab === "processes" || subTab === "flows" || subTab === "agent";
   const issues = node?.modules.filter(m => ["degraded", "error", "permission_denied"].includes(m.state)) ?? [];
   const domains = domainsHistoryMode ? domainsHistory : domainsLive;
   const sharedChart = {
@@ -1361,6 +1371,14 @@ export function NodeDetailPage({
           : !domains ? <span className="muted" role="status">正在读取域名流量…</span>
           : <DomainsPanel data={domains} onDaeConnections={!domainsHistoryMode && node?.online
             && wsState === "connected" ? (domain) => openDaeConnections({ domain }) : undefined} />
+        ) : subTab === "firewall" ? (
+          <Suspense fallback={<span className="muted" role="status">正在加载防火墙页面…</span>}>
+            <FirewallPage key={nodeId} nodeId={nodeId} csrfToken={csrfToken} theme={theme}
+              online={node?.online === true} connected={wsState === "connected"} hidden={pageHidden}
+              flow={liveFlow} lease={effectiveLeases.find(lease => lease.module_id === "conntrack")}
+              onNatFlow={onNatFlow} onFlows={() => onSubTabChange("flows")}
+              onService={() => openService("nftables.service")} />
+          </Suspense>
         ) : subTab === "dae" ? (
           <Suspense fallback={<span className="muted" role="status">正在加载 dae 页面…</span>}>
             <DaePage key={nodeId} nodeId={nodeId} theme={theme} online={node?.online === true}

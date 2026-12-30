@@ -4,7 +4,7 @@ import type { DaeConnection, DaeConnectionFilter, DaeConnections as Connections,
   DaeDns as Dns, DaeRule } from "../../api/dae";
 import { bytes, latency, normalizeDomain, normalizeIp, stateLabel, timeLabel } from "./display";
 import { Facts } from "./DaeOverview";
-import { column, DaeTable } from "./DaeTable";
+import { column, PagedDetailTable as DaeTable } from "../../components/PagedDetailTable";
 
 export function DaeConnections({ data, initialFilter, nodeNames }: {
   data: Connections;

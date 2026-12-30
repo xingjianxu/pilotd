@@ -14,7 +14,9 @@ use pilotd_hub::config::{AuthConfig, HubConfig, RuntimeConfig, ServerConfig, Sto
 use pilotd_hub::start_server;
 use pilotd_proto::v1::agent_control::Body as AgentCtrlBody;
 use pilotd_proto::v1::hub_control::Body as HubCtrlBody;
-use pilotd_proto::v1::{AgentControl, FlowSnapshot, HelloReq, TelemetryFrame};
+use pilotd_proto::v1::{
+    AgentControl, DaeRequest, DaeResponse, FlowSnapshot, HelloReq, TelemetryFrame,
+};
 use pilotd_proto::PROTOCOL_VERSION;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -23,7 +25,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tonic::transport::{Channel, Endpoint, Uri};
-use tonic::Code;
+use tonic::{Code, Streaming};
 use tower::service_fn;
 
 async fn http_h1_request(
@@ -416,6 +418,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                 supports_shell: false,
                 supports_system_logs: true,
                 supports_users: true,
+                supports_dae: true,
                 supports_disk: true,
                 supports_hardware_assets: true,
                 supports_ports: true,
@@ -435,6 +438,7 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
                     && a.supports_system_logs
                     && a.supports_dhcp
                     && a.supports_users
+                    && a.supports_dae
                     && a.supports_hardware_assets
                     && a.supports_ports
                     && a.supports_packages
@@ -773,6 +777,28 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
         assert_eq!(headers["cache-control"], "no-store");
     }
 
+    let (_wrong_dae_tx, wrong_dae_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_b
+            .open_dae_stream(&conn_id_a, wrong_dae_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Unauthenticated
+    );
+    let (dae_tx, dae_rx) = mpsc::channel(1);
+    let mut dae_in = client_a.open_dae_stream(&conn_id_a, dae_rx).await.unwrap();
+    let (_duplicate_tx, duplicate_rx) = mpsc::channel(1);
+    assert_eq!(
+        client_a
+            .open_dae_stream(&conn_id_a, duplicate_rx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::AlreadyExists
+    );
+    assert_dae_queries(port, &cookie_pair, &mut dae_in, &dae_tx).await;
+
     // Legacy peers keep other streams, but cannot open or answer disk queries.
     let disks = "/api/v1/nodes/node-a/disks";
     let (status, ..) =
@@ -1044,6 +1070,10 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     assert_eq!(st_rev, StatusCode::OK);
     let rev_json: Value = serde_json::from_str(&rev_body).unwrap();
     assert!(rev_json["closed_streams"].as_u64().unwrap() >= 4);
+    let dae_end = tokio::time::timeout(Duration::from_secs(2), dae_in.message())
+        .await
+        .unwrap();
+    assert!(!matches!(dae_end, Ok(Some(_))));
     let disk_end = tokio::time::timeout(Duration::from_secs(2), disk_in.message())
         .await
         .unwrap();
@@ -1183,6 +1213,154 @@ async fn single_port_http_auth_sessions_ws_and_token_lifecycle() {
     let _ = handles.shutdown_tx.send(true);
     let _ = server_task.await;
     let _ = fs::remove_dir_all(&dir);
+}
+
+async fn assert_dae_queries(
+    port: u16,
+    cookie_pair: &str,
+    stream: &mut Streaming<DaeRequest>,
+    replies: &mpsc::Sender<DaeResponse>,
+) {
+    use pilotd_proto::dae::{Overview, Runtime, Snapshot, MAX_BYTES};
+
+    let path = "/api/v1/nodes/node-a/dae/overview";
+    let cookie = || vec![(COOKIE.as_str(), cookie_pair.to_string())];
+    for (url, headers, expected) in [
+        (path, Vec::new(), StatusCode::UNAUTHORIZED),
+        (
+            "/api/v1/nodes/node-a/dae/runtime",
+            cookie(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/api/v1/nodes/node-b/dae/overview",
+            cookie(),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+    ] {
+        let (status, headers, _) = http_h1_request(port, "GET", url, headers, None).await;
+        assert_eq!(status, expected);
+        assert_eq!(headers["cache-control"], "no-store");
+    }
+    let (status, ..) = http_h1_request(port, "POST", path, cookie(), None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let snapshot = Snapshot {
+        view: "overview".into(),
+        collected_at_ms: 1_798_171_200_123,
+        overview: Some(Overview {
+            runtime: Some(Runtime::default()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let snapshot_json = serde_json::to_vec(&snapshot).unwrap();
+    for (error, body, status, code) in [
+        ("disabled", Vec::new(), StatusCode::FORBIDDEN, "disabled"),
+        ("denied", Vec::new(), StatusCode::FORBIDDEN, "denied"),
+        (
+            "timeout",
+            Vec::new(),
+            StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+        ),
+        (
+            "unavailable",
+            Vec::new(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+        ),
+        ("busy", Vec::new(), StatusCode::TOO_MANY_REQUESTS, "busy"),
+        (
+            "",
+            vec![b' '; MAX_BYTES + 1],
+            StatusCode::BAD_GATEWAY,
+            "too_large",
+        ),
+        (
+            "unavailable",
+            snapshot_json.clone(),
+            StatusCode::BAD_GATEWAY,
+            "invalid_response",
+        ),
+        (
+            "",
+            br#"{"view":"connections"}"#.to_vec(),
+            StatusCode::BAD_GATEWAY,
+            "invalid_response",
+        ),
+    ] {
+        let respond = async {
+            let req = tokio::time::timeout(Duration::from_secs(3), stream.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(req.view, "overview");
+            replies
+                .send(DaeResponse {
+                    request_id: req.request_id,
+                    error: error.into(),
+                    snapshot_json: body,
+                })
+                .await
+                .unwrap();
+        };
+        let retrieve = http_h1_request(port, "GET", path, cookie(), None);
+        let ((actual_status, headers, payload), ()) = tokio::join!(retrieve, respond);
+        assert_eq!(actual_status, status);
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap()["error"],
+            code
+        );
+    }
+
+    // Delay the reply until two concurrent readers have entered the same view.
+    let retrieve = http_h1_request(port, "GET", path, cookie(), None);
+    let concurrent = async {
+        let req = tokio::time::timeout(Duration::from_secs(3), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.view, "overview");
+
+        let second = http_h1_request(port, "GET", path, cookie(), None);
+        tokio::pin!(second);
+        tokio::select! {
+            response = &mut second => panic!("concurrent reader did not wait for the shared result: {}", response.0),
+            duplicate = stream.message() => panic!("unexpected second dae query: {duplicate:?}"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => (),
+        }
+        replies
+            .send(DaeResponse {
+                request_id: req.request_id + 1,
+                error: "denied".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        replies
+            .send(DaeResponse {
+                request_id: req.request_id,
+                snapshot_json,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), second)
+            .await
+            .unwrap()
+    };
+    let (first, second) = tokio::join!(retrieve, concurrent);
+    for (status, headers, body) in [first, second] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(headers["cache-control"], "no-store");
+        let result = serde_json::from_str::<Value>(&body).unwrap();
+        assert_eq!(result["view"], "overview");
+        assert_eq!(result["overview"]["groups"], json!([]));
+    }
 }
 
 #[tokio::test]

@@ -2,6 +2,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_SUPPORTED_PROTOCOL_VERSION: u32 = 1;
 
+pub mod dae;
+
 pub mod hardware_limits {
     pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
     pub const MAX_TEXT: usize = 256;
@@ -268,3 +270,5 @@ pub mod shell {
         (2..=1000).contains(&cols) && (1..=500).contains(&rows)
     }
 }
+
+pub mod dae_history;

@@ -369,6 +369,7 @@ fn sample_tables(
     }
     objects.push(dictionary);
     for (table, index) in [
+        ("dae_selection_events", "dae_selection_events_retention"),
         ("lan_peer_keys", "sqlite_autoindex_lan_peer_keys_1"),
         ("lan_peer_buckets", "lan_peer_history"),
         ("lan_peer_coverage", "lan_peer_scope"),
@@ -488,7 +489,11 @@ mod tests {
         assert_eq!(files.oldest_rollup_age_ms, Some(60_000));
 
         let tables = sample_tables(&path, now, HistoryRetention::DEFAULT).unwrap();
-        assert_eq!(tables.objects.len(), 7);
+        assert_eq!(tables.objects.len(), 8);
+        assert!(tables
+            .objects
+            .iter()
+            .any(|row| row.name == "dae_selection_events"));
         assert!(tables
             .objects
             .iter()

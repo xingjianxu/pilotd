@@ -52,7 +52,10 @@ function editableModules(node: NodeConfigDetailDto): ModuleConfigDto[] {
       byId.set(m.module_id, { ...m });
     }
   }
-  return KNOWN_MODULES.map((id) => {
+  // Keep a previous override editable after local access has been withdrawn.
+  const hasDae = byId.has("dae") || node.capabilities.some((m) => m.module_id === "dae");
+  const moduleIds = hasDae ? [...KNOWN_MODULES, "dae"] : KNOWN_MODULES;
+  return moduleIds.map((id) => {
     const existing = byId.get(id);
     if (existing) return existing;
     return {
@@ -161,6 +164,7 @@ function ConfigModuleRow({
 }) {
   const id = useId();
   const { base, values, changed, previous, dirty } = row;
+  const historyOnly = base.module_id === "dae";
   const renderSwitch = (field: "enabled" | "details_allowed", label: string) => (
     <div className={`admin-config-switch admin-config-${field}`}>
       <span className="admin-cell-label">{label}</span>
@@ -182,6 +186,13 @@ function ConfigModuleRow({
       </div>
       {renderSwitch("enabled", "期望启用")}
       {NUMBER_SETTINGS.map((setting) => {
+        if (historyOnly && setting.key !== "interval_ms") {
+          return (
+            <div key={setting.key} className="admin-config-number muted">
+              <span className="admin-cell-label">{setting.label}</span>不适用
+            </div>
+          );
+        }
         const inputId = `${id}-${setting.key}`;
         const error = dirty ? fieldError(setting, values[setting.key]) : null;
         return (
@@ -203,10 +214,19 @@ function ConfigModuleRow({
           </div>
         );
       })}
-      {renderSwitch("details_allowed", "允许明细")}
+      {historyOnly ? (
+        <div className="admin-config-switch admin-config-details_allowed muted">
+          <span className="admin-cell-label">允许明细</span>本机授权
+        </div>
+      ) : renderSwitch("details_allowed", "允许明细")}
       <div className="admin-config-effective">
         <span className="admin-cell-label">当前实际生效值</span>
-        {effective ? (
+        {historyOnly ? (
+          <span className="muted tabular">
+            {effective ? (effective.enabled ? `历史采集 ${effective.interval_ms} ms` : "历史采集已关闭") : "暂无节点回执"}
+            <br />实时查询由本机单独授权
+          </span>
+        ) : effective ? (
           <span className="muted tabular">
             {`${effective.enabled ? "启用" : "禁用"} · 常规 ${effective.interval_ms} ms · 实时 ${effective.realtime_interval_ms ? effective.realtime_interval_ms + " ms" : "未上报"} · N=${effective.topology_every_n}${effective.details_allowed ? " · 明细" : ""}`}
           </span>

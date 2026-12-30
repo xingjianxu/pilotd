@@ -13,11 +13,11 @@ use hyper_util::rt::TokioIo;
 use pilotd_proto::dhcp_limits::MAX_RESPONSE_BYTES;
 use pilotd_proto::v1::pilotd_service_client::PilotdServiceClient;
 use pilotd_proto::v1::{
-    AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DhcpRequest, DhcpResponse, DiskRequest,
-    DiskResponse, FlowSnapshot, FlowStreamAck, HardwareAssetsRequest, HardwareAssetsResponse,
-    HubControl, MetricAck, PackagesRequest, PackagesResponse, PortsRequest, PortsResponse,
-    ProcessRequest, ProcessResponse, SystemdRequest, SystemdResponse, TelemetryFrame, UsersRequest,
-    UsersResponse,
+    AgentControl, CpuDetailSnapshot, CpuDetailStreamAck, DaeRequest, DaeResponse, DhcpRequest,
+    DhcpResponse, DiskRequest, DiskResponse, FlowSnapshot, FlowStreamAck, HardwareAssetsRequest,
+    HardwareAssetsResponse, HubControl, MetricAck, PackagesRequest, PackagesResponse, PortsRequest,
+    PortsResponse, ProcessRequest, ProcessResponse, SystemdRequest, SystemdResponse,
+    TelemetryFrame, UsersRequest, UsersResponse,
 };
 use pilotd_proto::{META_AUTHORIZATION, META_CONN_ID, META_NODE_ID};
 use thiserror::Error;
@@ -249,6 +249,22 @@ impl AgentGrpcClient {
             .max_decoding_message_size(8192)
             .max_encoding_message_size(pilotd_packages::LIMIT + 1024)
             .packages_stream(req)
+            .await?
+            .into_inner())
+    }
+
+    pub async fn open_dae_stream(
+        &self,
+        conn_id: &str,
+        rx: mpsc::Receiver<DaeResponse>,
+    ) -> Result<Streaming<DaeRequest>, Status> {
+        let req = self.attach_metadata(Request::new(ReceiverStream::new(rx)), Some(conn_id))?;
+        Ok(self
+            .inner
+            .clone()
+            .max_decoding_message_size(256)
+            .max_encoding_message_size(pilotd_proto::dae::MAX_BYTES + 1024)
+            .dae_stream(req)
             .await?
             .into_inner())
     }

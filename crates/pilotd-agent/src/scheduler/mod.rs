@@ -21,8 +21,8 @@ use crate::collector::{
     CollectContext, CollectOutput, Collector, CollectorMeta, EffectiveModuleConfig, InitContext,
 };
 use crate::config::{
-    validate_module_policy, EffectiveConfigSnapshot, LimitsConfig, ModuleSnapshotConfig,
-    PolicyConfig,
+    validate_module_policy as validate_base_module_policy, EffectiveConfigSnapshot, LimitsConfig,
+    ModuleSnapshotConfig, PolicyConfig,
 };
 use crate::source::SystemSources;
 
@@ -310,9 +310,13 @@ impl SchedulerHandle {
                     reason: "module_id must be non-empty".into(),
                 };
             }
-            if let Err(reason) =
-                validate_module_policy(mid, m.enabled, m.details_allowed, &self.policy)
-            {
+            if let Err(reason) = validate_module_policy(
+                mid,
+                m.enabled,
+                m.details_allowed,
+                &self.policy,
+                self.metas.contains_key("dae"),
+            ) {
                 return ConfigAck {
                     version: push.version,
                     status: ConfigAckStatus::RejectedPolicy as i32,
@@ -352,10 +356,11 @@ impl SchedulerHandle {
                 .get(mid)
                 .map(|meta| meta.min_interval_ms)
                 .unwrap_or(1_000);
-            let clamped = clamp_interval_ms(m.interval_ms, meta_min, self.limits.min_interval_ms);
+            let clamped =
+                regular_interval_ms(mid, m.interval_ms, meta_min, self.limits.min_interval_ms);
             if clamped != m.interval_ms {
                 clamped_reasons.push(format!(
-                    "{mid}.interval_ms clamped from {} to {clamped} (local floor)",
+                    "{mid}.interval_ms clamped from {} to {clamped} (local limits)",
                     m.interval_ms
                 ));
             }
@@ -490,6 +495,12 @@ impl SchedulerHandle {
         let module_id = lease.module_id.trim();
         if lease_id.is_empty() || module_id.is_empty() {
             return reject("lease_id and module_id must be non-empty".into());
+        }
+
+        if module_id == "dae" {
+            return reject(
+                "dae supports regular monitoring and separate read-only snapshots".into(),
+            );
         }
 
         let max_ttl_ms = self
@@ -777,6 +788,26 @@ impl SchedulerHandle {
     }
 }
 
+// A dae collector exists only when the local [dae] section authorizes it.
+fn validate_module_policy(
+    module: &str,
+    enabled: bool,
+    details: bool,
+    policy: &PolicyConfig,
+    has_dae: bool,
+) -> Result<(), String> {
+    if module != "dae" {
+        return validate_base_module_policy(module, enabled, details, policy);
+    }
+    if enabled && !has_dae {
+        return Err("dae monitoring is disabled by local policy".into());
+    }
+    if details {
+        return Err("dae details use a separate local policy".into());
+    }
+    Ok(())
+}
+
 pub struct CollectorScheduler {
     handle: SchedulerHandle,
     workers: Vec<JoinHandle<()>>,
@@ -788,6 +819,15 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn regular_interval_ms(module: &str, requested: u32, meta_min: u32, local_min: u64) -> u32 {
+    let requested = if module == "dae" {
+        requested.min(pilotd_proto::dae_history::MAX_INTERVAL_MS)
+    } else {
+        requested
+    };
+    clamp_interval_ms(requested, meta_min, local_min)
 }
 
 fn clamp_interval_ms(requested_ms: u32, meta_min_ms: u32, limit_min_ms: u64) -> u32 {
@@ -847,7 +887,7 @@ impl CollectorScheduler {
             // 2. Use the saved module settings or local startup defaults, then apply local policy.
             let default_enabled = (cfg.enable_all_by_default
                 && (meta.module_id != "probe" || !cfg.policy.probe_targets.is_empty()))
-                || matches!(meta.module_id, "sys" | "net_if")
+                || matches!(meta.module_id, "sys" | "net_if" | "dae")
                 || (meta.module_id == "conntrack" && cfg.policy.allow_conntrack_details);
             let default_details =
                 meta.module_id == "conntrack" && cfg.policy.allow_conntrack_details;
@@ -880,7 +920,7 @@ impl CollectorScheduler {
                     ));
 
             if let Err(reason) =
-                validate_module_policy(&module_id, req_enabled, req_details, &cfg.policy)
+                validate_module_policy(&module_id, req_enabled, req_details, &cfg.policy, true)
             {
                 req_enabled = false;
                 req_details = false;
@@ -902,7 +942,8 @@ impl CollectorScheduler {
                 req_probe_targets = valid;
             }
 
-            let clamped_interval = clamp_interval_ms(
+            let clamped_interval = regular_interval_ms(
+                &module_id,
                 req_interval,
                 meta.min_interval_ms,
                 cfg.limits.min_interval_ms,
@@ -1021,7 +1062,7 @@ impl CollectorScheduler {
                 let mut enabled = m.enabled;
                 let mut details_allowed = m.details_allowed;
                 if let Err(reason) =
-                    validate_module_policy(module_id, enabled, details_allowed, &cfg.policy)
+                    validate_module_policy(module_id, enabled, details_allowed, &cfg.policy, false)
                 {
                     enabled = false;
                     details_allowed = false;

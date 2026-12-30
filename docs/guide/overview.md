@@ -45,6 +45,7 @@
 | `net_if` | Netlink 与 sysfs（可选 WireGuard、路由、邻居、PPPoE/VLAN） | 默认允许 | 基础速率无需特权；WireGuard 增强项按需 `CAP_NET_ADMIN` |
 | `conntrack` | sysctl `nf_conntrack_count`/`max`、ctnetlink 每 CPU 统计、按需快照 | 明细需 `allow_conntrack_details` | 不依赖 `nf_conntrack_acct`；未授权时仅回报容量与异常统计 |
 | `lan_clients` | eBPF TC、邻居表及可选 DHCP 租约 | 依赖 `allow_ebpf_tc` | 未授权时报 `unauthorized`；无 Conntrack 字节估算回退 |
+| `dae` | 本机回环原生 API | 需启用 `[dae].enabled`，明细另需 `allow_details` | [代理节点和出站观测](./dae)，无须额外内核权限。按需快照独立于历史采集，不申请实时租约。 |
 | `probe` | 异步 Socket（ICMP / TCP / DNS） | 需非空 `probe_targets` 白名单 | TCP/DNS 无需特权；原始 ICMP 需 `CAP_NET_RAW` |
 | `ebpf_net` | 纯 Rust Aya TC（LAN/WAN）与 `cgroup_skb` | `allow_ebpf_tc` / `allow_ebpf_cgroup` | 挂载失败、撤权或无 `CAP_BPF`/`CAP_PERFMON` 时独立降级 |
 | `domain_attr` | DNS 应答与 TLS ClientHello SNI（来自可用观测点） | `allow_domain_tracking` | 证据不足归 `unknown`，长尾归 `other`；撤权即刻清空缓存 |

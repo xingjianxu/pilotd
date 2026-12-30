@@ -97,6 +97,7 @@ async fn config_rest_push_ack_clamping_policy_reject_and_reconnect_replay() {
     let agent_cfg = AgentConfig {
         systemd: Default::default(),
         process: Default::default(),
+        dae: Default::default(),
         packages: Default::default(),
         node: NodeConfig {
             node_id: "node-cfg".into(),

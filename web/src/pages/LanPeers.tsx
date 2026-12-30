@@ -240,12 +240,13 @@ function PeerTrend({ result, theme, peer, days }: {
     emptyLabel="所选区间暂无采样" timeMode={days ? "range" : "latest"} />;
 }
 
-export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, onTitle, children, ...source }: Source & {
+export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, onTitle, onDaeConnections, children, ...source }: Source & {
   selection: LanDeviceRoute["selection"];
   initialRow?: Row;
   theme: "light" | "dark";
   rangeControl: ReactNode;
   onTitle: (label: string) => void;
+  onDaeConnections?: (sourceIps: string[]) => void;
   children: ReactNode;
 }) {
   const { days } = source;
@@ -288,6 +289,9 @@ export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, on
     [volume + "发送量", totals ? formatBytes(totals.upload) : "—", ""],
     [volume + "接收量", totals ? formatBytes(totals.download) : "—", ""],
   ];
+  const sourceIps = Array.from(new Set([...(totals?.ips ?? []), totals?.ip ?? ""].filter(Boolean)));
+  const inspectConnections = !days && result?.data && !result.data.offline && sourceIps.length > 0
+    ? onDaeConnections : undefined;
   const chart = peer && <PeerTrend result={trend} theme={theme} peer={peer} days={days} />;
   const visiblePeer = data?.rows.some(row => row.peer === peer);
   const togglePeer = (row: Row) => setPeer(current => current === row.peer ? "" : row.peer);
@@ -295,7 +299,12 @@ export function LanDeviceDetail({ selection, initialRow, theme, rangeControl, on
   const paths = summary?.interfaces ?? [];
 
   return <PageLayout className="lan-device-layout" title={<span ref={titleElement} tabIndex={-1}>{title}</span>}
-    icon={<Monitor size={24} aria-hidden="true" />} actions={rangeControl}
+    icon={<Monitor size={24} aria-hidden="true" />} actions={<div className="topbar-group">
+      {rangeControl}
+      {inspectConnections && <Button size="small" onClick={() => inspectConnections(sourceIps)}>
+        查看 dae 代理连接
+      </Button>}
+    </div>}
     description={<dl className="lan-device-facts tabular">
       <div><dt>IP</dt><dd>{device?.ips.length ? device.ips.join("、") : address || "—"}</dd></div>
       <div><dt>MAC</dt><dd>{selection.mac === "unknown" ? "未知" : selection.mac}</dd></div>

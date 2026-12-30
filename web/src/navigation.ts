@@ -1,6 +1,6 @@
 import {
   Cpu, ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
-  Globe, HardDrive, KeyRound, ListTree, MemoryStick,
+  GitFork, Globe, HardDrive, KeyRound, ListTree, MemoryStick,
   MonitorCog, Network, Package, Plug, ScrollText, ServerCog,
   SlidersHorizontal, SquareTerminal, Terminal, Thermometer, Users, Waypoints,
 } from "lucide-react";
@@ -25,6 +25,7 @@ export const groups = [
     { id: "flows", title: "实时连接明细", icon: Waypoints },
     { id: "clients", title: "内网设备", icon: ChartPie },
     { id: "domains", title: "域名流量", icon: Globe },
+    { id: "dae", title: "dae 透明代理", icon: GitFork },
     { title: "网络与拓扑", icon: Network, children: [
       { id: "topology", title: "拓扑概览" },
       { id: "wireguard", title: "WireGuard" },

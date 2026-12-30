@@ -1,3 +1,4 @@
+pub(crate) mod dae;
 pub mod domain_hourly;
 pub mod lan_client_hourly;
 mod migration;
@@ -210,6 +211,11 @@ impl HubDb {
             "0009_lan_peers",
             include_str!("../../migrations/0009_lan_peers.sql"),
         )?;
+        apply_migration(
+            &conn,
+            "0010_dae_selections",
+            include_str!("../../migrations/0010_dae_selections.sql"),
+        )?;
         conn.execute_batch(&format!(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous={sync_mode};
@@ -336,13 +342,14 @@ impl HubDb {
             &empty_domains,
             domain_hourly::DEFAULT_MAX_DOMAINS_PER_NODE_HOUR,
             &[],
+            &[],
             gaps,
             sessions,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn commit_ingest_batch_with_all_hourly(
+    pub(crate) fn commit_ingest_batch_with_all_hourly(
         &self,
         buckets: &BTreeMap<BucketKey, BucketDelta>,
         lan_client_deltas: &BTreeMap<
@@ -353,6 +360,7 @@ impl HubDb {
         domain_deltas: &BTreeMap<domain_hourly::DomainHourlyKey, domain_hourly::DomainHourlyDelta>,
         domain_max_dims_per_node_hour: usize,
         windows: &[peers::Window],
+        dae_selections: &[dae::SelectionEvent],
         gaps: &[GapRecord],
         sessions: &[SessionCommitUpdate],
     ) -> Result<(), StorageError> {
@@ -362,7 +370,11 @@ impl HubDb {
             let mark_ts = sessions.first().map(|s| s.now_ms).unwrap_or(0);
             let mut current_series = None;
             let mut last_scheduled = None;
+            let mut dae_budget = dae::SeriesBudget::default();
             for (key, delta) in buckets {
+                if !dae_budget.admit(&tx, key)? {
+                    continue;
+                }
                 let identity = (key.node_id.as_str(), key.metric_id.as_str(), key.labels_json.as_str());
                 let series_id = match current_series {
                     Some((previous, series_id)) if previous == identity => series_id,
@@ -393,6 +405,7 @@ impl HubDb {
             )?;
 
             peers::write(&tx, windows)?;
+            dae::write(&tx, dae_selections)?;
             for gap in gaps {
                 tx.execute(
                     "INSERT OR IGNORE INTO sequence_gaps

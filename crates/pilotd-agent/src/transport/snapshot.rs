@@ -3,14 +3,15 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use pilotd_proto::dae::MAX_BYTES;
 use pilotd_proto::v1::{
-    DhcpResponse, DiskResponse, HardwareAssetsResponse, PortsResponse, UsersResponse,
+    DaeResponse, DhcpResponse, DiskResponse, HardwareAssetsResponse, PortsResponse, UsersResponse,
 };
 use tokio::sync::{mpsc, Semaphore};
 
 use super::AgentGrpcClient;
-use crate::config::PolicyConfig;
-use crate::source::{dhcp, disk, users};
+use crate::config::{DaeConfig, PolicyConfig};
+use crate::source::{dae, dhcp, disk, users};
 
 #[derive(Clone)]
 pub(super) struct SnapshotWorker {
@@ -138,6 +139,23 @@ impl SnapshotWorker {
         .await;
     }
 
+    pub(super) async fn run_dae(self, client: AgentGrpcClient, conn_id: String, config: DaeConfig) {
+        self.serve(
+            |rx| client.open_dae_stream(&conn_id, rx),
+            |request| request.request_id,
+            move |_, request, _| match dae_snapshot(&config, &request.view) {
+                Ok(snapshot_json) => DaeResponse {
+                    request_id: request.request_id,
+                    snapshot_json,
+                    ..Default::default()
+                },
+                Err(error) => dae_error(request.request_id, error),
+            },
+            dae_error,
+        )
+        .await;
+    }
+
     pub(super) async fn run_users(
         self,
         client: AgentGrpcClient,
@@ -207,6 +225,26 @@ impl SnapshotWorker {
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+    }
+}
+
+fn dae_snapshot(config: &DaeConfig, view: &str) -> Result<Vec<u8>, &'static str> {
+    let snapshot = dae::read(config, view)?;
+    if !snapshot.validate(view) {
+        return Err("invalid_response");
+    }
+    let bytes = serde_json::to_vec(&snapshot).map_err(|_| "invalid_response")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("too_large");
+    }
+    Ok(bytes)
+}
+
+fn dae_error(request_id: u64, error: &str) -> DaeResponse {
+    DaeResponse {
+        request_id,
+        error: error.into(),
+        snapshot_json: Vec::new(),
     }
 }
 

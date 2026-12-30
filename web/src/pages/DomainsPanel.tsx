@@ -1,4 +1,4 @@
-import { Alert, Tag } from "@bixlab/mtone";
+import { Alert, Button, Tag } from "@bixlab/mtone";
 import { DetailTable, type DetailColumn } from "../components/DetailTable";
 import type {
   DomainHourlyBucketDto, DomainLiveRankDto, DomainObsCoverageDto, DomainRankDto,
@@ -200,7 +200,10 @@ const domainHourlyColumns: DetailColumn<DomainHourlyBucketDto>[] = [
   },
 ];
 
-export function DomainsPanel({ data }: { data: NodeDomainsResponseDto | NodeDomainsHistoryResponseDto }) {
+export function DomainsPanel({ data, onDaeConnections }: {
+  data: NodeDomainsResponseDto | NodeDomainsHistoryResponseDto;
+  onDaeConnections?: (domain: string) => void;
+}) {
   const live = "module_state" in data ? data : null;
   const history = "hourly" in data ? data : null;
   if (live && !live.domains.length && !live.coverage_by_obs.length
@@ -210,6 +213,13 @@ export function DomainsPanel({ data }: { data: NodeDomainsResponseDto | NodeDoma
       {live.reason && <details className="node-diagnostics"><summary>采集诊断</summary>{live.reason}</details>}
     </div>;
   }
+
+  const columns = onDaeConnections && live ? [...domainColumns, {
+    key: "dae", title: "代理连接", width: 118, dataIndex: "domain" as const, compact: "summary" as const,
+    render: (_value: unknown, row: DomainRow) => row.domain && !["other", "unknown"].includes(row.domain)
+      ? <Button size="small" variant="ghost" aria-label={`查看 ${row.domain} 的 dae 代理连接`}
+          onClick={() => onDaeConnections(row.domain)}>查看 dae</Button> : null,
+  }] : domainColumns;
 
   return <div className="page-stack">
     <div className="module-badges tabular">
@@ -243,7 +253,7 @@ export function DomainsPanel({ data }: { data: NodeDomainsResponseDto | NodeDoma
       <h3 className="section-title">域名流量排行（估算）</h3>
       <DetailTable<DomainRow> rowKey={r => JSON.stringify([r.scope, r.observation_point, r.direction, r.source,
         r.domain, r.evidence, r.metering_coverage])}
-        columns={domainColumns} dataSource={data.domains} width={980} />
+        columns={columns} dataSource={data.domains} width={columns === domainColumns ? 980 : 1098} />
     </>}
     {history && history.hourly.length > 0 && <>
       <h3 className="section-title">每小时流量与归属覆盖率</h3>

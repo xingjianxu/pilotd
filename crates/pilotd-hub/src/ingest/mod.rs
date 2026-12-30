@@ -380,6 +380,7 @@ impl IngestService {
             let now = (self.cfg.clock)();
             batch.samples.retain(|s| {
                 s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                    && !s.metric_id.starts_with("dae.")
                     && !s.labels.iter().any(|label| {
                         label.key == "cpu"
                             && pilotd_proto::is_per_core_cpu_metric(&s.metric_id, &label.value)
@@ -537,6 +538,7 @@ impl IngestService {
                             .iter()
                             .filter(|s| {
                                 s.collected_at_ms <= now.saturating_add(self.cfg.max_future_skew_ms)
+                                    && !s.metric_id.starts_with("dae.")
                             })
                             .cloned()
                             .collect();
@@ -719,6 +721,7 @@ impl IngestService {
             report.deleted_lan_client_hourly,
             report.deleted_domain_hourly,
             report.deleted_lan_peers,
+            report.deleted_dae_events,
         ]
         .into_iter()
         .map(|count| count as u64)
@@ -883,6 +886,7 @@ impl IngestService {
         let future_limit = now.saturating_add(self.cfg.max_future_skew_ms);
 
         let mut buckets: BTreeMap<BucketKey, BucketDelta> = BTreeMap::new();
+        let mut dae_selections = Vec::new();
         let mut lan_client_deltas: BTreeMap<LanClientHourlyKey, LanClientHourlyDelta> =
             BTreeMap::new();
         let mut domain_deltas: BTreeMap<DomainHourlyKey, DomainHourlyDelta> = BTreeMap::new();
@@ -952,6 +956,20 @@ impl IngestService {
                             total_anomaly += 1;
                             continue;
                         }
+                        if s.metric_id == pilotd_proto::dae_history::SELECTION_CHANGE {
+                            if let Some(event) = crate::storage::dae::parse_event(s) {
+                                dae_selections.push((item.session.node_id.clone(), event));
+                            } else {
+                                upd.dropped_anomaly_delta += 1;
+                                total_anomaly += 1;
+                            }
+                            continue;
+                        }
+                        if s.metric_id.starts_with("dae.") && !crate::storage::dae::valid_trend(s) {
+                            upd.dropped_anomaly_delta += 1;
+                            total_anomaly += 1;
+                            continue;
+                        }
                         aggregate_lan_client_sample(
                             &mut lan_client_deltas,
                             &item.session.node_id,
@@ -1010,6 +1028,7 @@ impl IngestService {
                 &domain_deltas,
                 domain_max_dims,
                 &windows,
+                &dae_selections,
                 &gaps,
                 &updates_vec,
             )

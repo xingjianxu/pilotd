@@ -156,6 +156,7 @@ async fn monitoring_stream_binding_ack_and_cpu_detail_lifecycle() {
         "legacy agents do not negotiate service access"
     );
     assert!(!ack.supports_users);
+    assert!(!ack.supports_dae);
     assert!(!ack.supports_disk);
     assert!(!ack.supports_hardware_assets);
     assert!(!ack.supports_ports);

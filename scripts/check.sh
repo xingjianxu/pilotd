@@ -168,7 +168,8 @@ if [[ -e "$PILOTD_REPO_ROOT/docs/.vitepress/cache" ]]; then
   echo "error: docs cache leaked into $PILOTD_REPO_ROOT/docs/.vitepress/cache" >&2
   exit 1
 fi
-if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' ! -name 'validate.rs' | grep -q .; then
+if find "$PILOTD_REPO_ROOT/crates/pilotd-proto/src" -name '*.rs' ! -name 'lib.rs' ! -name 'validate.rs' \
+    ! -name 'dae.rs' ! -name 'dae_history.rs' | grep -q .; then
   echo "error: generated protobuf bindings found in crates/pilotd-proto/src/" >&2
   exit 1
 fi

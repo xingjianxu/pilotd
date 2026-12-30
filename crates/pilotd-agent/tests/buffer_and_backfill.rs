@@ -308,6 +308,17 @@ struct MockHub {
 
 #[tonic::async_trait]
 impl PilotdService for MockHub {
+    type DaeStreamStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::DaeRequest, Status>> + Send>,
+    >;
+
+    async fn dae_stream(
+        &self,
+        _: Request<Streaming<pilotd_proto::v1::DaeResponse>>,
+    ) -> Result<Response<Self::DaeStreamStream>, Status> {
+        panic!("agent must not open dae stream without negotiation");
+    }
+
     type ProcessStreamStream = Pin<
         Box<
             dyn tokio_stream::Stream<Item = Result<pilotd_proto::v1::ProcessRequest, Status>>
@@ -468,6 +479,7 @@ impl PilotdService for MockHub {
                                 supports_dhcp: false,
                                 supports_system_logs: false,
                                 supports_users: false,
+                                supports_dae: false,
                                 supports_disk: false,
                                 supports_hardware_assets: false,
                                 supports_ports: false,
@@ -588,6 +600,7 @@ async fn transport_runner_reconnects_same_session_on_inflight_eviction() {
         systemd: Default::default(),
         process: Default::default(),
         packages: Default::default(),
+        dae: Default::default(),
         node: NodeConfig {
             node_id: "n-evict".into(),
             state_dir: dir.join("state"),

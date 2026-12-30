@@ -1,4 +1,5 @@
 pub mod conntrack;
+pub(crate) mod dae;
 pub mod dbus;
 pub mod dhcp;
 pub(crate) mod diagnostics;

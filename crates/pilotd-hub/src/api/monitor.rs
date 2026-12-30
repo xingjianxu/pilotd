@@ -43,15 +43,27 @@ pub(super) async fn catalog(
     if let Err(resp) = require_session(&state, &headers) {
         return resp;
     }
-    let metrics: &[&str] = match monitor.as_str() {
-        "disk-io" => &["sys.disk_io.in_flight"],
-        "hardware" => &[
-            "sys.temp.millicelsius",
-            "sys.hwmon.fan_rpm",
-            "sys.hwmon.alarm",
-            "sys.hwmon.temp_limit_millicelsius",
-            "sys.hwmon.fan_limit_rpm",
-        ],
+    let (metrics, limit): (&[&str], usize) = match monitor.as_str() {
+        "dae" => (
+            &[
+                pilotd_proto::dae_history::NODE_AVAILABILITY,
+                pilotd_proto::dae_history::NODE_LATENCY,
+                pilotd_proto::dae_history::OUTBOUND_UPLOAD,
+                pilotd_proto::dae_history::OUTBOUND_DOWNLOAD,
+            ],
+            crate::storage::dae::MAX_SERIES_PER_NODE,
+        ),
+        "disk-io" => (&["sys.disk_io.in_flight"], MAX_SERIES),
+        "hardware" => (
+            &[
+                "sys.temp.millicelsius",
+                "sys.hwmon.fan_rpm",
+                "sys.hwmon.alarm",
+                "sys.hwmon.temp_limit_millicelsius",
+                "sys.hwmon.fan_limit_rpm",
+            ],
+            MAX_SERIES,
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if range.start_ms >= range.end_ms
@@ -67,16 +79,23 @@ pub(super) async fn catalog(
                  OR EXISTS (SELECT 1 FROM metrics_5m WHERE series_id = s.series_id AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4)
                  OR EXISTS (SELECT 1 FROM metrics_1h WHERE series_id = s.series_id AND bucket_start_ms >= ?3 AND bucket_start_ms < ?4))
              ORDER BY s.series_id DESC LIMIT ?5")?;
-        let rows = stmt.query_map(rusqlite::params![node, serde_json::json!(metrics).to_string(), range.start_ms, range.end_ms, MAX_SERIES + 1], |row| {
+        let rows = stmt.query_map(rusqlite::params![node, serde_json::json!(metrics).to_string(), range.start_ms, range.end_ms, limit + 1], |row| {
             Ok(MonitorSeriesDto { metric_id: row.get(0)?, labels_json: row.get(1)?, values: Vec::new() })
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
+        let series = rows.collect::<Result<Vec<_>, _>>()?;
+        // The persistent dictionary can be full even for a short history window.
+        let full = monitor == "dae" && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM metric_series WHERE node_id = ?1
+             AND metric_id >= 'dae.' AND metric_id < 'dae/' LIMIT 1 OFFSET ?2)",
+            rusqlite::params![node, limit - 1], |row| row.get::<_, bool>(0),
+        )?;
+        Ok::<_, rusqlite::Error>((series, full))
     });
-    let Ok(mut series) = result else {
+    let Ok((mut series, full)) = result else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let truncated = series.len() > MAX_SERIES;
-    series.truncate(MAX_SERIES);
+    let truncated = full || series.len() > limit;
+    series.truncate(limit);
     Json(MonitorWindowDto {
         timestamps_ms: vec![],
         intervals_ms: vec![],

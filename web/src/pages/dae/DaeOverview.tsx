@@ -14,6 +14,7 @@ function observedRates(now: DaeSnapshot, previous: DaeSnapshot | undefined): Out
   const elapsed = (now.collected_at_ms - (previous?.collected_at_ms ?? 0)) / 1000;
   const comparable = elapsed > 0 && elapsed <= 12
     && Boolean(current.counter_since) && current.counter_since === earlier?.counter_since
+    && current.runtime?.generation_id === earlier?.runtime?.generation_id
     && Boolean(current.runtime?.instance_id) && current.runtime?.instance_id === earlier?.runtime?.instance_id;
   const key = (row: DaeOutbound) => JSON.stringify([row.kind, row.name]);
   const before = new Map((comparable ? earlier?.outbounds ?? [] : []).map((row) => [key(row), row]));
@@ -110,10 +111,31 @@ export function DaeGroups({ snapshot, previous, onGroup }: {
 }) {
   const overview = snapshot.overview;
   if (!overview) return null;
-  const nodeById = new Map(overview.nodes.map((node) => [node.id, node]));
+  const nodes = overview.nodes;
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const rates = new Map(observedRates(snapshot, previous).filter((row) => row.kind === "group")
     .map((row) => [row.name, row.down_bps]));
   const rows: GroupRow[] = overview.groups.map((group) => ({ ...group, down_bps: rates.get(group.name) ?? null }));
+  function memberHealth(group: DaeGroup) {
+    const counts = new Map<string, { healthy: number; observed: number }>();
+    for (const node of nodes) {
+      if (!node.group_ids.includes(group.id)) continue;
+      for (const health of node.health) {
+        if (health.state !== "healthy" && health.state !== "unavailable") continue;
+        const key = checkLabel(health.transport, health.purpose) + " IPv" + health.ip_version;
+        const count = counts.get(key) ?? { healthy: 0, observed: 0 };
+        if (health.state === "healthy") count.healthy++;
+        count.observed++;
+        counts.set(key, count);
+      }
+    }
+    return <div className="cell-stack">
+      <span>{group.member_count} 个成员</span>
+      {Array.from(counts, ([key, count]) => <span key={key}>
+        {key} 可用 {count.healthy}/{count.observed}
+      </span>)}
+    </div>;
+  }
   function selected(group: DaeGroup, transport: "tcp" | "udp") {
     const id = transport === "tcp" ? group.tcp_member_id : group.udp_member_id;
     if (!id) return group.policy === "random" ? "随连接变化" : "未知";
@@ -134,13 +156,13 @@ export function DaeGroups({ snapshot, previous, onGroup }: {
       <Button size="small" variant="ghost" aria-label={`查看 ${row.name} 的代理节点`}
         onClick={() => onGroup(row.id)}>{row.name}</Button>, "label"),
     column<GroupRow>("policy", "选路策略", 145, (row) => Object.hasOwn(policyLabels, row.policy) ? policyLabels[row.policy] : row.policy || "未知", "badge"),
-    column<GroupRow>("member_count", "组成员", 80, undefined, "summary"),
+    column<GroupRow>("member_count", "组成员与可用数", 191, memberHealth, "summary"),
     column<GroupRow>("tcp_member_id", "当前 TCP 节点", 234, (row) => selected(row, "tcp"), "summary"),
     column<GroupRow>("udp_member_id", "当前 UDP 节点", 234, (row) => selected(row, "udp"), "summary"),
     column<GroupRow>("down_bps", "接收速率", 110, (row) => bytes(row.down_bps, true)),
   ];
   return <>
-    <p className="muted dae-note">组选择表示 dae 当前的拨号策略或指定节点。已建立连接可继续使用此前的节点。</p>
+    <p className="muted dae-note">可用数仅统计本次有明确探测结果的成员。组选择表示 dae 当前的拨号策略或指定节点。已建立连接可继续使用此前的节点。</p>
     <DaeTable rows={rows} columns={columns} rowKey={(row) => row.id}
       empty="本次采集未取得出站组。" />
   </>;

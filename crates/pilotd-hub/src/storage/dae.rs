@@ -13,7 +13,7 @@ use crate::ingest::aggregate::BucketKey;
 pub(crate) const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const MAX_EVENTS: usize = 500;
 const MAX_STORED_EVENTS_PER_NODE: i64 = 20_000;
-const MAX_SERIES_PER_NODE: usize = 1_024;
+pub(crate) const MAX_SERIES_PER_NODE: usize = 1_024;
 
 pub(crate) type SelectionEvent = (String, SelectionChange);
 
@@ -95,10 +95,9 @@ pub(crate) fn valid_trend(sample: &MetricSample) -> bool {
                 && sample.kind == MetricKind::Rate as i32
                 && match (&sample.value, quality) {
                     (Some(Value::RateValue(r)), Some(DataQuality::Ok)) => {
-                        sample
-                            .covered_duration_ms
-                            .is_some_and(|ms| (1..=3_600_000).contains(&ms))
-                            && r.delta <= i64::MAX as u64
+                        sample.covered_duration_ms.is_some_and(|ms| {
+                            (1..=pilotd_proto::dae_history::MAX_COVERAGE_MS).contains(&ms)
+                        }) && r.delta <= i64::MAX as u64
                             && r.value_per_sec.is_finite()
                             && r.value_per_sec >= 0.0
                             && r.peak_per_sec == r.value_per_sec

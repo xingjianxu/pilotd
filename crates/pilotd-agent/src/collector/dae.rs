@@ -87,7 +87,9 @@ impl DaeCollector {
                 })
                 .collect()
         });
-        let groups = (available("groups") && !snapshot.truncated).then(|| {
+        // Each event compares two explicit selections for the same group.
+        // Pagination of other resources does not invalidate those observations.
+        let groups = available("groups").then(|| {
             overview
                 .groups
                 .iter()
@@ -120,21 +122,19 @@ impl DaeCollector {
         let mut samples = Vec::new();
         if let Some(prev) = &self.previous {
             let elapsed_ms = current.continuous_interval_ms(prev, ctx.expected_interval_ms);
-            let matching_counters =
-                current.counter_since.is_some() && current.counter_since == prev.counter_since;
-            let counter_rollback = current.counters_rolled_back(prev);
-
             if let Some(elapsed_ms) = elapsed_ms {
                 current.append_health(prev, &mut samples);
-                if matching_counters && !counter_rollback {
-                    current.append_rates(prev, elapsed_ms, &mut samples);
-                    if current.outbounds.is_some() && prev.outbounds.is_some() {
-                        current.append_selections(prev, &mut samples);
-                    }
-                } else if counter_rollback
-                    || (current.counter_since.is_some() && prev.counter_since.is_some())
-                {
+                let epochs = current
+                    .counter_since
+                    .as_ref()
+                    .zip(prev.counter_since.as_ref());
+                if current.counters_rolled_back(prev) || epochs.is_some_and(|(a, b)| a != b) {
                     current.append_rate_boundary(DataQuality::CounterReset, &mut samples);
+                } else {
+                    current.append_selections(prev, &mut samples);
+                    if epochs.is_some() {
+                        current.append_rates(prev, elapsed_ms, &mut samples);
+                    }
                 }
             } else {
                 current.append_rate_boundary(DataQuality::Gap, &mut samples);
@@ -218,6 +218,7 @@ impl Poll {
         let allowance = (expected_ms / 2).max(CLOCK_TOLERANCE_MS);
         (elapsed_ms > 0
             && wall_ms > 0
+            && elapsed_ms <= pilotd_proto::dae_history::MAX_COVERAGE_MS
             && elapsed_ms <= expected_ms.saturating_add(allowance)
             && elapsed_ms.abs_diff(wall_ms) <= CLOCK_TOLERANCE_MS)
             .then_some(elapsed_ms)
@@ -569,6 +570,30 @@ mod tests {
         assert!(samples
             .iter()
             .all(|s| { matches!(s.value, Some(Value::RateValue(RateValue { delta: 0, .. }))) }));
+    }
+
+    #[test]
+    fn observed_group_changes_survive_node_pagination_and_unavailable_counters() {
+        let mut collector = DaeCollector::new(DaeConfig::default());
+        let start = Instant::now();
+        for (second, member) in [(0, "n_one"), (10, "n_two")] {
+            let mut snapshot = overview(member, 1000, "2026-01-01T00:00:00Z");
+            snapshot.truncated = true;
+            snapshot.errors.push(SectionError {
+                section: "outbounds".into(),
+                code: "unsupported".into(),
+            });
+            let data = snapshot.overview.as_mut().unwrap();
+            data.counter_since = None;
+            data.nodes.clear();
+            let output = collector.observe(&at(start, second), &snapshot);
+            if second == 0 {
+                assert!(output.samples.is_empty());
+            } else {
+                assert_eq!(output.samples.len(), 1);
+                assert_eq!(output.samples[0].metric_id, SELECTION_CHANGE);
+            }
+        }
     }
 
     #[test]

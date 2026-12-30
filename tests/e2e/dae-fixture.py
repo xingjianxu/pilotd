@@ -277,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                 status = {"denied": 401, "missing": 404, "unavailable": 503}[mode]
                 self.send_body(status, json.dumps({"message": PRIVATE, "token": TOKEN}).encode())
                 return
+        if mode == "slow_outbounds" and route == "runtime/outbounds":
+            time.sleep(2)
         if mode == "partial" and route in {"nodes", "dns/log", "rules"}:
             self.send_body(404, b'{"error":{"code":"capability_not_supported"}}')
             return

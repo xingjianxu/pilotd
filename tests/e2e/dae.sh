@@ -208,6 +208,9 @@ set_mode empty
 wait_for "$view/overview" '.view == "overview" and .errors == [] and
   .overview.nodes == [] and .overview.groups == [] and .overview.outbounds == []'
 
+set_mode slow_outbounds
+wait_for "$view/overview" 'any(.errors[]; .code == "timeout")
+  and .overview.outbounds == [] and (.overview.groups | length) > 0 and (.overview.nodes | length) > 0'
 set_mode partial
 wait_for "$view/overview" 'any(.errors[]; .code == "unsupported")
   and .overview.nodes == [] and (.overview.groups | length) > 0'

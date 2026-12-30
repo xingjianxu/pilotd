@@ -146,7 +146,7 @@ struct NativeHealth {
 pub(super) fn read(client: &Client, snapshot: &mut Snapshot) -> Result<(), &'static str> {
     let runtime: NativeRuntime = client.get("/api/v1/runtime")?;
     let (runtime, counter_since) = runtime.project()?;
-    let version = match client.get::<Version>("/api/v1/version") {
+    let version = match client.overview_section::<Version>("/api/v1/version") {
         Ok(response) if response.api.major != 1 || response.engine.name != "dae" => {
             return Err("unsupported")
         }
@@ -154,12 +154,11 @@ pub(super) fn read(client: &Client, snapshot: &mut Snapshot) -> Result<(), &'sta
     };
     let mut overview = Overview {
         version,
-        runtime: Some(runtime),
         counter_since,
         ..Overview::default()
     };
     let outbounds = client
-        .get::<NativeOutbounds>("/api/v1/runtime/outbounds")
+        .overview_section::<NativeOutbounds>("/api/v1/runtime/outbounds")
         .and_then(NativeOutbounds::project);
     if let Some((outbounds, since, truncated)) = section(snapshot, "outbounds", outbounds) {
         overview.outbounds = outbounds;
@@ -167,7 +166,7 @@ pub(super) fn read(client: &Client, snapshot: &mut Snapshot) -> Result<(), &'sta
         snapshot.truncated |= truncated;
     }
     let groups = client
-        .get::<Vec<NativeGroup>>("/api/v1/groups")
+        .overview_section::<Vec<NativeGroup>>("/api/v1/groups")
         .and_then(|mut groups| {
             let truncated = truncate(&mut groups, MAX_GROUPS);
             let groups = groups
@@ -181,13 +180,24 @@ pub(super) fn read(client: &Client, snapshot: &mut Snapshot) -> Result<(), &'sta
         snapshot.truncated |= truncated;
     }
     let nodes = client
-        .get::<NodePage>("/api/v1/nodes?limit=256")
+        .overview_section::<NodePage>("/api/v1/nodes?limit=256")
         .and_then(NodePage::project);
     if let Some((nodes, truncated)) = section(snapshot, "nodes", nodes) {
         overview.nodes = nodes;
         snapshot.truncated |= truncated;
     }
 
+    // The native API serves each resource separately. Never publish a
+    // composite view or infer a switch across a concurrent reload/restart.
+    let latest: NativeRuntime = client.get("/api/v1/runtime")?;
+    let (latest, _) = latest.project()?;
+    if latest.instance_id != runtime.instance_id
+        || latest.generation_id != runtime.generation_id
+        || latest.state != runtime.state
+    {
+        return Err("unavailable");
+    }
+    overview.runtime = Some(runtime);
     snapshot.overview = Some(overview);
     Ok(())
 }
@@ -290,14 +300,25 @@ impl NodePage {
                 truncated |= truncate(&mut node.health, 12);
                 let mut health = Vec::with_capacity(node.health.len());
                 for sample in node.health {
-                    if !matches!(sample.transport.as_str(), "tcp" | "udp") {
+                    let ip_version = match sample.ip_version.as_str() {
+                        "4" | "ipv4" => "4",
+                        "6" | "ipv6" => "6",
+                        _ => {
+                            truncated = true;
+                            continue;
+                        }
+                    };
+                    if !matches!(
+                        (sample.transport.as_str(), sample.purpose.as_str()),
+                        ("tcp", "data") | ("udp", "dns" | "data")
+                    ) {
                         truncated = true;
                         continue;
                     }
                     health.push(Health {
                         transport: id(sample.transport)?,
                         purpose: id(sample.purpose)?,
-                        ip_version: id(sample.ip_version)?,
+                        ip_version: ip_version.into(),
                         state: id(sample.state)?,
                         observed_at: id(sample.observed_at)?,
                         latency_ms: sample.latency_ms.filter(|value| *value >= 0.0),

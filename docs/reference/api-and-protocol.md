@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的软件包和系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程和 DHCP 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的软件包和系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程、DHCP 和 dae 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {

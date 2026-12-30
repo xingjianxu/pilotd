@@ -737,6 +737,13 @@ impl AgentConfig {
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        if self.dae.enabled
+            && self.limits.min_interval_ms > u64::from(pilotd_proto::dae_history::MAX_INTERVAL_MS)
+        {
+            return Err(ConfigError::Invalid(
+                "limits.min_interval_ms exceeds the maximum dae interval of one hour".into(),
+            ));
+        }
         if !self.dae.has_local_address() {
             return Err(ConfigError::Invalid(
                 "dae.address must be a numeric loopback address with a nonzero port".into(),
@@ -1094,6 +1101,13 @@ mod dae_config_tests {
         let defaults: AgentConfig = toml::from_str(HUB).unwrap();
         assert!(!defaults.dae.enabled);
         assert!(!defaults.dae.allow_details);
+        let mut cfg = defaults;
+        cfg.limits.min_interval_ms = 3_600_001;
+        assert!(cfg.validate(true).is_ok());
+        cfg.dae.enabled = true;
+        assert!(cfg.validate(true).is_err());
+        cfg.limits.min_interval_ms = 3_600_000;
+        assert!(cfg.validate(true).is_ok());
         for address in ["127.0.0.1:9527", "[::1]:9527"] {
             let cfg: AgentConfig = toml::from_str(&format!(
                 "{HUB}\n[dae]\nenabled = true\naddress = '{address}'"

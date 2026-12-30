@@ -1363,9 +1363,9 @@ export function NodeDetailPage({
             && wsState === "connected" ? (domain) => openDaeConnections({ domain }) : undefined} />
         ) : subTab === "dae" ? (
           <Suspense fallback={<span className="muted" role="status">正在加载 dae 页面…</span>}>
-            <DaePage nodeId={nodeId} theme={theme} online={node?.online === true}
+            <DaePage key={nodeId} nodeId={nodeId} theme={theme} online={node?.online === true}
               connected={wsState === "connected"} hidden={pageHidden} initialFilter={daeFilter}
-              onService={() => openService("dae.service")} />
+              onService={() => openService("dae.service", true)} />
           </Suspense>
         ) : subTab === "terminal" || subTab === "shell" ? (
           <Suspense fallback={<span className="muted">加载终端…</span>}>

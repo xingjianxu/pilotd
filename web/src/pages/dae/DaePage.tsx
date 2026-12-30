@@ -90,8 +90,6 @@ function DaeLiveView({
         setFrame((current) => ({ snapshot, previous: current?.snapshot }));
         setError("");
         if (snapshot.overview) onOverview(snapshot.overview);
-        const errors = snapshot.errors;
-        if (errors.length && errors.every(({ code }) => !retryDae(new ApiError(502, code)))) retry = false;
       } catch (cause) {
         if (signal.aborted || document.hidden) return;
         setFrame(undefined);

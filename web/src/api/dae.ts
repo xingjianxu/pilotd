@@ -16,7 +16,7 @@ export function daeErrorLabel(error: unknown): string {
     if (error.status === 401) return "会话已失效，请重新登录。";
     switch (error.message) {
       case "disabled": return "Agent 本机尚未启用 dae 监测。";
-      case "denied": return "Agent 本机未授权此 dae 明细。";
+      case "denied": return "读取被拒绝，请核对本机明细授权、API 密钥和文件权限。";
       case "permission_denied":
       case "api_denied":
       case "authentication_failed": return "dae API 拒绝读取，请检查 Agent 本机的 API 授权。";

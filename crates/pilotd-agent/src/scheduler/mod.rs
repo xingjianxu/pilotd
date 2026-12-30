@@ -356,10 +356,11 @@ impl SchedulerHandle {
                 .get(mid)
                 .map(|meta| meta.min_interval_ms)
                 .unwrap_or(1_000);
-            let clamped = clamp_interval_ms(m.interval_ms, meta_min, self.limits.min_interval_ms);
+            let clamped =
+                regular_interval_ms(mid, m.interval_ms, meta_min, self.limits.min_interval_ms);
             if clamped != m.interval_ms {
                 clamped_reasons.push(format!(
-                    "{mid}.interval_ms clamped from {} to {clamped} (local floor)",
+                    "{mid}.interval_ms clamped from {} to {clamped} (local limits)",
                     m.interval_ms
                 ));
             }
@@ -820,6 +821,15 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn regular_interval_ms(module: &str, requested: u32, meta_min: u32, local_min: u64) -> u32 {
+    let requested = if module == "dae" {
+        requested.min(pilotd_proto::dae_history::MAX_INTERVAL_MS)
+    } else {
+        requested
+    };
+    clamp_interval_ms(requested, meta_min, local_min)
+}
+
 fn clamp_interval_ms(requested_ms: u32, meta_min_ms: u32, limit_min_ms: u64) -> u32 {
     let floor = (meta_min_ms as u64).max(limit_min_ms).min(u32::MAX as u64) as u32;
     requested_ms.max(floor).max(1)
@@ -932,7 +942,8 @@ impl CollectorScheduler {
                 req_probe_targets = valid;
             }
 
-            let clamped_interval = clamp_interval_ms(
+            let clamped_interval = regular_interval_ms(
+                &module_id,
                 req_interval,
                 meta.min_interval_ms,
                 cfg.limits.min_interval_ms,

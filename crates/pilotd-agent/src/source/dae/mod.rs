@@ -141,12 +141,30 @@ impl Client {
     }
 
     pub(super) fn get<T: DeserializeOwned>(&self, path: &'static str) -> Result<T, &'static str> {
-        if Instant::now() >= self.deadline {
+        self.get_until(path, self.deadline)
+    }
+
+    pub(super) fn overview_section<T: DeserializeOwned>(
+        &self,
+        path: &'static str,
+    ) -> Result<T, &'static str> {
+        // One slow optional resource must leave time to verify the same runtime generation.
+        let deadline = (Instant::now() + Duration::from_millis(450))
+            .min(self.deadline - Duration::from_millis(300));
+        self.get_until(path, deadline)
+    }
+
+    fn get_until<T: DeserializeOwned>(
+        &self,
+        path: &'static str,
+        deadline: Instant,
+    ) -> Result<T, &'static str> {
+        if Instant::now() >= deadline {
             return Err("timeout");
         }
         let body = self
             .runtime
-            .block_on(async { timeout_at(self.deadline, self.get_body(path)).await })
+            .block_on(async { timeout_at(deadline, self.get_body(path)).await })
             .map_err(|_| "timeout")??;
         serde_json::from_slice(&body).map_err(|_| "invalid_response")
     }
@@ -388,9 +406,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn optional_resources_degrade_and_recent_overview_is_shared() {
-        let (config, worker) = fixture(vec![
+    fn overview_replies(generation: &'static str) -> Vec<Reply> {
+        vec![
             Reply {
                 path: "/api/v1/runtime",
                 status: "200 OK",
@@ -438,7 +455,28 @@ mod tests {
                     }]
                 }]}"#,
             },
-        ]);
+            Reply {
+                path: "/api/v1/runtime",
+                status: "200 OK",
+                body: generation,
+            },
+        ]
+    }
+
+    #[test]
+    fn concurrent_reload_does_not_mix_generations() {
+        let (config, worker) = fixture(overview_replies(
+            r#"{"instance_id":"daemon-1","lifecycle":{"state":"running"},"generation":{"active_id":"gen-2"}}"#,
+        ));
+        assert_eq!(read(&config, "overview").unwrap_err(), "unavailable");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn optional_resources_degrade_and_recent_overview_is_shared() {
+        let (config, worker) = fixture(overview_replies(
+            r#"{"instance_id":"daemon-1","lifecycle":{"state":"running"},"generation":{"active_id":"gen-1"}}"#,
+        ));
         let snapshot = read(&config, "overview").unwrap();
         let shared = read(&config, "overview").unwrap();
         worker.join().unwrap();
@@ -451,6 +489,7 @@ mod tests {
         let overview = snapshot.overview.unwrap();
         assert_eq!(overview.runtime.unwrap().upload_bytes, Some(u64::MAX));
         assert_eq!(overview.groups[0].tcp_member_id.as_deref(), Some("n_a"));
+        assert_eq!(overview.nodes[0].health[0].ip_version, "4");
         assert_eq!(overview.nodes[0].health[0].latency_ms, Some(22.5));
     }
 

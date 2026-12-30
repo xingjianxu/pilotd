@@ -82,6 +82,7 @@ async function run() {
     assert.equal(new URL(page.url()).pathname, daePage);
     await view("出站组").click();
     await page.getByText(outbound, { exact: true }).first().waitFor();
+    await page.getByText(/IPv4 可用 2\/2/).first().waitFor();
     await view("代理节点").click();
     await page.getByText(firstRelay, { exact: true }).first().waitFor();
     const family = page.getByLabel("筛选探测地址族");

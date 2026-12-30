@@ -6,6 +6,9 @@ pub const OUTBOUND_UPLOAD: &str = "dae.outbound.upload_bytes_rate";
 pub const OUTBOUND_DOWNLOAD: &str = "dae.outbound.download_bytes_rate";
 pub const SELECTION_CHANGE: &str = "dae.selection.change";
 pub const MAX_SELECTION_BYTES: usize = 8 * 1024;
+pub const MAX_INTERVAL_MS: u32 = 3_600_000;
+// Allow up to half a period of scheduler jitter, matching Poll::continuous_interval_ms.
+pub const MAX_COVERAGE_MS: u64 = MAX_INTERVAL_MS as u64 * 3 / 2;
 pub const MAX_HISTORY_NODES: usize = 32;
 pub const MAX_HISTORY_OUTBOUNDS: usize = 32;
 pub const MAX_HISTORY_GROUPS: usize = 32;

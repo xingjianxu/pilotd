@@ -47,9 +47,12 @@ function isOutboundLabels(value: unknown): value is OutboundLabels {
 }
 
 function valueOf(metric: string, point: HistoryPointDto): number | null {
-  if (!point.sample_count || point.quality_flags & (1 | 16 | 32)) return null;
+  if (!point.sample_count) return null;
+  // A failed probe sets NO_DATA even when this bucket also has successful probes.
+  if (metric === LATENCY) return point.weighted_mean;
+  if (point.quality_flags & (1 | 8 | 16 | 32)) return null;
   if (metric === AVAILABILITY) return point.loss_ppm === null ? null : point.loss_ppm / 10_000;
-  return metric.endsWith("_rate") ? point.effective_rate_per_sec : point.weighted_mean;
+  return point.effective_rate_per_sec;
 }
 
 function historyLine(data: HistoryQueryResponseDto | undefined, id: string): MonitorSeries | undefined {
@@ -71,7 +74,8 @@ function noteFor(data: HistoryQueryResponseDto | undefined): string {
     `每 ${data.granularity_ms / 1000} 秒汇总`,
     data.pending_recompute && "部分样本待重算",
     data.gaps.length > 0 && `采样缺口 ${data.gaps.length} 段`,
-    data.series.some((row) => row.points.some((point) => point.coverage_ratio < 1 || point.quality_flags & 2))
+    data.series.some((row) => row.metric_id.endsWith("_rate")
+      && row.points.some((point) => point.coverage_ratio < 1 || point.quality_flags & 2))
       && "部分时段覆盖不完整",
   ].filter(Boolean).join(" · ");
 }
@@ -177,7 +181,7 @@ export function DaeHistory({ nodeId, theme, hidden, names }: {
     </div>
     {catalog?.error && <Alert tone="error" title={`无法读取历史序列 · ${catalog.error}`} />}
     {!catalog && <p className="muted" role="status">正在读取历史序列…</p>}
-    {catalog?.data?.truncated && <Alert tone="warning" title="部分历史序列超出目录上限。" />}
+    {catalog?.data?.truncated && <Alert tone="warning" title="此主机的 dae 历史序列已达上限，新增序列可能没有记录。" />}
 
     <section className="page-stack" aria-label="代理节点历史">
       <div className="topbar-group">

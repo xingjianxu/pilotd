@@ -316,9 +316,10 @@ impl Overview {
 
 impl Health {
     fn valid(&self) -> bool {
-        matches!(self.transport.as_str(), "tcp" | "udp")
-            && safe(&self.purpose)
-            && safe(&self.ip_version)
+        matches!(
+            (self.transport.as_str(), self.purpose.as_str()),
+            ("tcp", "data") | ("udp", "dns" | "data")
+        ) && matches!(self.ip_version.as_str(), "4" | "6")
             && safe(&self.state)
             && safe(&self.observed_at)
             && [self.latency_ms, self.moving_avg_ms, self.avg10_ms]

@@ -489,7 +489,11 @@ mod tests {
         assert_eq!(files.oldest_rollup_age_ms, Some(60_000));
 
         let tables = sample_tables(&path, now, HistoryRetention::DEFAULT).unwrap();
-        assert_eq!(tables.objects.len(), 7);
+        assert_eq!(tables.objects.len(), 8);
+        assert!(tables
+            .objects
+            .iter()
+            .any(|row| row.name == "dae_selection_events"));
         assert!(tables
             .objects
             .iter()

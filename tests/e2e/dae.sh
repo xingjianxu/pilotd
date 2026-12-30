@@ -172,19 +172,22 @@ wait_for "$view/diagnostics" "$diagnostics_valid"
 assert_safe_response
 
 range="start_ms=$(date -d '2 minutes ago' +%s000)&end_ms=$(date -d '5 minutes' +%s000)"
-history="$node/history?$range&metric_ids=dae.node.latency_ms,dae.node.availability,dae.outbound.upload_bytes_rate,dae.outbound.download_bytes_rate"
+encode_labels() {
+  jq -rn --arg labels "$1" '$labels | @uri'
+}
+tcp_labels="$(encode_labels '{"ip_version":"4","node_id":"n_edcba9876543","protocol":"tcp","purpose":"data"}')"
+udp_labels="$(encode_labels '{"ip_version":"6","node_id":"n_abcdef123456","protocol":"udp","purpose":"dns"}')"
+outbound_labels="$(encode_labels '{"kind":"group","outbound":"Test auto outbound"}')"
+history="$node/history?$range"
+tcp_history="$history&metric_ids=dae.node.latency_ms&labels_json=$tcp_labels"
+udp_history="$history&metric_ids=dae.node.availability&labels_json=$udp_labels"
+outbound_history="$history&metric_ids=dae.outbound.upload_bytes_rate,dae.outbound.download_bytes_rate&labels_json=$outbound_labels"
 selections="$view/selections?$range"
 # Wait for committed results before altering the daemon's observable state.
-wait_for "$history" '
-  any(.series[]; .metric_id == "dae.node.latency_ms" and
-    (.labels_json | fromjson | .node_id == "n_edcba9876543") and any(.points[]; .weighted_mean == 37.5))
-  and any(.series[]; .metric_id == "dae.node.availability" and
-    (.labels_json | fromjson | (.transport // .protocol) == "udp") and
-    any(.points[]; .ratio_den > 0 and .ratio_num == 0))
-  and any(.series[]; .metric_id == "dae.outbound.upload_bytes_rate" and
-    (.labels_json | fromjson | .outbound == "Test auto outbound") and
-    any(.points[]; .effective_rate_per_sec > 0 and .effective_rate_per_sec < 1200))
-' 45
+wait_for "$tcp_history" 'any(.series[].points[]; .weighted_mean == 37.5)' 45
+wait_for "$udp_history" 'any(.series[].points[]; .ratio_den > 0 and .ratio_num == 0)'
+wait_for "$outbound_history" 'any(.series[]; .metric_id == "dae.outbound.upload_bytes_rate" and
+  any(.points[]; .effective_rate_per_sec > 0 and .effective_rate_per_sec < 1200))'
 wait_for "$selections" '(.events | length) == 0'
 set_mode switch
 switch_event='(.events | length) == 1 and any(.events[]; .protocol == "tcp"
@@ -194,13 +197,12 @@ wait_for "$selections" "$switch_event"
 # The active TCP connection still belongs to its original dialer.
 wait_for "$view/connections" "$connection_valid"
 set_mode rollback
-wait_for "$history" 'any(.series[]; .metric_id == "dae.node.latency_ms" and any(.points[]; .max_val == 71))'
+wait_for "$tcp_history" 'any(.series[].points[]; .max_val == 71)'
 wait_for "$selections" "$switch_event"
 set_mode restart
-wait_for "$history" 'any(.series[]; .metric_id == "dae.node.latency_ms" and any(.points[]; .max_val == 79))'
+wait_for "$tcp_history" 'any(.series[].points[]; .max_val == 79)'
 wait_for "$selections" "$switch_event"
-wait_for "$history" 'all(.series[]; if (.metric_id | startswith("dae.outbound.")) then
-  all(.points[]; .delta_sum < 200000) else true end)'
+wait_for "$outbound_history" 'all(.series[].points[]; .delta_sum < 200000)'
 set_mode empty
 wait_for "$view/overview" '.view == "overview" and .errors == [] and
   .overview.nodes == [] and .overview.groups == [] and .overview.outbounds == []'
@@ -210,6 +212,7 @@ wait_for "$view/overview" 'any(.errors[]; .code == "unsupported")
   and .overview.nodes == [] and (.overview.groups | length) > 0'
 wait_for "$view/dns" 'any(.errors[]; .code == "unsupported") and (.dns.entries | length) > 0'
 wait_for "$view/diagnostics" 'any(.errors[]; .code == "unsupported") and .diagnostics.datapath.occupancy == 12'
+diagnostics_ready_at=$((SECONDS + 16))
 for spec in denied:denied missing:unsupported future:unsupported unavailable:unavailable \
             redirect:invalid_response invalid:invalid_response oversize:too_large slow:timeout; do
   set_mode "${spec%:*}"
@@ -219,6 +222,10 @@ done
 set_mode initial
 wait_for "$view/overview" "$overview_valid"
 if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" && -n "${PILOTD_CHROMIUM:-}" ]]; then
+  # Browser diagnostics use a read-on-open policy and have a 15 s floor.
+  if (( SECONDS < diagnostics_ready_at )); then
+    sleep "$((diagnostics_ready_at - SECONDS))"
+  fi
   node tests/e2e/dae-browser.cjs "$origin"
 fi
 

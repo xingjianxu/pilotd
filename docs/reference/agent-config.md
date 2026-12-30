@@ -61,6 +61,10 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | :--- | :--- | :--- | :--- |
 | `allow_ebpf_tc` | bool | `true` | 允许 eBPF TC 流量计量与 `lan_clients` 归属 |
 | `allow_ebpf_cgroup` | bool | `true` | 允许 `cgroup_skb` 本机服务流量计量 |
+| `allow_firewall` | bool | `true` | 允许查看[防火墙](../guide/firewall)规则集和计数，关闭同时拒绝管理操作 |
+| `allow_firewall_logs` | bool | `false` | 允许汇总内核拦截日志，另需 `systemd.system_logs_enabled` |
+| `firewall_log_prefixes` | 字符串数组 | `["pilotd-drop", "pilotd-reject"]` | 最多 16 个明确标识拦截的前缀，每个最多 127 字节，无控制字符，空列表关闭排行 |
+| `allow_firewall_management` | bool | `false` | 允许所有登录者试应用和确认专用表 `inet pilotd` 的变更。需要查询权限和持久可写的状态目录 |
 | `allow_conntrack_details` | bool | `true` | 允许在有订阅期间读取 Conntrack 连接明细与 NAT 映射 |
 | `allow_domain_tracking` | bool | `true` | 允许 DNS/TLS SNI 域名归属估算 |
 | `allow_users_query` | bool | `true` | 在可信管理网络中按需查看[用户与登录](../guide/web-console.md#用户与登录)，修改后重启 Agent。读取 journal 还受系统日志开关、白名单和排除规则限制 |

@@ -48,6 +48,10 @@
 
 具备 eBPF 工具链时运行 `PILOTD_TEST_PACMAN_STAGE=1 ./scripts/test-e2e.sh`，并发生成两份打包源文件，核对内容一致且复用目录中的无关文件仍保留。此场景不更新共享安装包或来宾。
 
+## 防火墙回归测试
+
+调试构建后，在允许创建用户、挂载、PID 和网络命名空间的 Linux 上运行 `PILOTD_TEST_FIREWALL=1 bash tests/e2e/firewall.sh`。需要 nftables、iproute2、util-linux、Python 3 和双栈网络支持。脚本在私有网络测试规则计数、转发、授权、冲突、恢复及 Hub 停止期间的超时回滚。将 `PILOTD_TEST_PRE_FIREWALL_AGENT` 指向旧版 Agent 可验证兼容性。用 `PILOTD_TEST_JOURNAL_REMOTE` 指定 `systemd-journal-remote` 来导入隔离的内核日志样本。设置 `PILOTD_PLAYWRIGHT_CORE` 与 `PILOTD_CHROMIUM` 可联测浏览器操作。
+
 ## 监听端口回归测试
 
 调试构建后，在允许创建用户、PID 和网络命名空间的 Linux 上运行 `PILOTD_TEST_PORTS=1 ./scripts/test-e2e.sh`。需要 iproute2、util-linux、Python 3、curl 和 jq。将 `PILOTD_TEST_PRE_PORTS_AGENT` 指向不支持端口查询的旧版 Agent 可检查兼容性。配置 `PILOTD_PLAYWRIGHT_CORE` 和 `PILOTD_CHROMIUM` 后同时核验桌面和移动页面、实时变化与管理跳转。

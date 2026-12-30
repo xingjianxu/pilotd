@@ -445,6 +445,37 @@ def test_management(stack, root, binary, api, other, network, agent, seeded, hub
     api.expect_rejected("confirm", ticket=pending["ticket"])
     network.send(MANAGED_DNAT, want_echo=True)
 
+    # On revocation an unconfirmed trial must be rolled back before any new
+    # write is accepted, even when neither reads nor management are allowed.
+    preview = api.write("preview", config=without_allow)
+    pending = api.write("apply", ticket=preview["ticket"])
+    stop(agent, hard=True)
+    api.wait_error("offline")
+    agent = start_agent(stack, root, binary, read=False)
+    api.wait_error("denied")
+    api.expect_rejected("confirm", ticket=pending["ticket"])
+    eventually("revocation rollback", lambda: any(
+        item.get("set", {}).get("name") == "allow4"
+        for item in nft_json("list", "table", "inet", "pilotd")
+    ))
+    network.send(MANAGED_DNAT, want_echo=True)
+    stop(agent)
+    api.wait_error("offline")
+
+    # Simulate boot with a fresh ruleset and the last boot's on-disk state.
+    state_path = root / "agent" / "firewall" / "state.json"
+    state = json.loads(state_path.read_text())
+    state["network"]["boot"] = "00000000-0000-0000-0000-000000000000"
+    state_path.write_text(json.dumps(state))
+    nft("delete", "table", "inet", "pilotd")
+    agent = start_agent(stack, root, binary, management=True, logs=seeded)
+    api.wait_snapshot("simulated boot recovery", lambda s: (
+        (m := s.get("management")) and not m.get("error") and m["config"] == confirmed
+        and m["audit"][-1]["action"] == "recovered"
+    ))
+    network.send(MANAGED_DNAT, want_echo=True)
+    print("PASS revocation rollback and simulated boot recovery")
+
     # After an external reset an explicit preview must be required. Cancelling
     # the re-creation restores absence, while keeping the saved configuration.
     nft("delete", "table", "inet", "pilotd")

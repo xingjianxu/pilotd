@@ -84,6 +84,13 @@ async function run() {
     await page.getByText(outbound, { exact: true }).first().waitFor();
     await view("代理节点").click();
     await page.getByText(firstRelay, { exact: true }).first().waitFor();
+    const family = page.getByLabel("筛选探测地址族");
+    for (const [shown, excluded] of [["4", "6"], ["6", "4"]]) {
+      await family.selectOption(shown);
+      await page.getByRole("cell", { name: `IPv${shown}`, exact: true }).first().waitFor();
+      assert.equal(await page.getByRole("cell", { name: `IPv${excluded}`, exact: true }).count(), 0);
+    }
+    await family.selectOption("");
 
     await view("历史").click();
     await page.getByRole("region", { name: "选路切换记录" }).getByText(outbound, { exact: true }).waitFor();

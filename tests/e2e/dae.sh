@@ -124,9 +124,10 @@ overview_valid='.view == "overview" and .collected_at_ms > 0 and (.errors | leng
   and any(.overview.outbounds[]; .name == "Test auto outbound" and .upload_bytes > 0)
   and any(.overview.groups[]; .tcp_member_id == "n_edcba9876543" and .udp_member_id == "n_abcdef123456")
   and any(.overview.nodes[]; .id == "n_edcba9876543" and any(.health[];
-    .transport == "tcp" and .purpose == "data" and .latency_ms == 37.5))
+    .transport == "tcp" and .purpose == "data" and .ip_version == "4" and .latency_ms == 37.5))
   and any(.overview.nodes[]; .id == "n_abcdef123456" and any(.health[];
-    .transport == "udp" and .purpose == "dns" and .state == "unavailable" and .latency_ms == null))'
+    .transport == "udp" and .purpose == "dns" and .ip_version == "6"
+    and .state == "unavailable" and .latency_ms == null))'
 start_agent
 wait_for "$view/overview" "$overview_valid"
 assert_safe_response

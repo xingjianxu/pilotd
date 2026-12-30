@@ -5,7 +5,7 @@ import { fetchNodeHistory, requestJson } from "../../api/client";
 import { formatChartTime } from "../../components/charts/chartDisplay";
 import type { HistoryPointDto, HistoryQueryResponseDto, MonitorWindowDto } from "../../generated";
 import { MonitorChart, type MonitorSeries } from "../SystemMonitor";
-import { column, DaeTable } from "./DaeTable";
+import { column, PagedDetailTable as DaeTable } from "../../components/PagedDetailTable";
 
 const LATENCY = "dae.node.latency_ms";
 const AVAILABILITY = "dae.node.availability";

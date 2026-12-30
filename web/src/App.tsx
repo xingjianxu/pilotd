@@ -60,6 +60,7 @@ export default function App() {
   const [domainsHistoryMode, setDomainsHistoryMode] = useState(false);
   const [trendNode, setTrendNode] = useState<string | null>(null);
   const [flowPaused, setFlowPaused] = useState(false);
+  const [firewallNatNode, setFirewallNatNode] = useState<string | null>(null);
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   const [wsState, setWsState] = useState<WsConnectionState>("closed");
   const [overview, setOverview] = useState<OverviewState>(() => initialOverviewState());
@@ -238,7 +239,8 @@ export default function App() {
       if (subscriptionTab === "metrics" && canProbe) {
         requests.push({ node_id: detailNodeId, module_id: "probe", interval_ms: 1000, include_details: false });
       }
-      if (subscriptionTab === "flows" && !flowPaused) {
+      if ((subscriptionTab === "flows" && !flowPaused) ||
+          (subscriptionTab === "firewall" && firewallNatNode === detailNodeId)) {
         requests.push({
           node_id: detailNodeId,
           module_id: "conntrack",
@@ -312,6 +314,7 @@ export default function App() {
     domainAttrEnabled,
     domainsHistoryMode,
     flowPaused,
+    firewallNatNode,
     pageHidden,
   ]);
 
@@ -565,6 +568,7 @@ export default function App() {
             onDomainsHistoryModeChange={setDomainsHistoryMode}
             onSubTabChange={handleSectionChange}
             onFlowPausedChange={setFlowPaused}
+            onFirewallNatNode={setFirewallNatNode}
           />
         ) : activeTab === "tokens" ? (
           <TokensPage csrfToken={session.csrf_token} />

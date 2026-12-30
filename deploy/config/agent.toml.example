@@ -37,6 +37,14 @@ allow_hardware_identifiers = false
 # Live TCP listeners and unconnected UDP bindings in this network namespace.
 # Process attribution also requires process.allow_list and process.allow_fd_summary.
 allow_ports_query = true
+# On-demand nftables snapshots in this network namespace. Requires libnftables and CAP_NET_ADMIN.
+allow_firewall = true
+# Only enable on a trusted management network. All signed-in users can change the managed table.
+allow_firewall_management = false
+# Kernel journal rankings require systemd.system_logs_enabled too.
+# Match the exact log prefix before IN=, counting only known drop/reject rules.
+allow_firewall_logs = false
+firewall_log_prefixes = ["pilotd-drop", "pilotd-reject"]
 # Local accounts, login sources and session history. Restrict the Hub to trusted networks.
 allow_users_query = true
 allow_ebpf_tc = true

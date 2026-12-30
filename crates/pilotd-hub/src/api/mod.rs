@@ -2,6 +2,7 @@ pub mod assets;
 mod dae_history;
 mod diagnostics;
 pub mod dto;
+mod firewall;
 mod monitor;
 mod names;
 pub mod overview;
@@ -175,6 +176,10 @@ fn now_ms() -> i64 {
 pub fn build_router(state: WebState) -> Router {
     Router::new()
         .nest("/api/v1/nodes/{node_id}/packages", packages::routes())
+        .route(
+            "/api/v1/nodes/{node_id}/firewall",
+            get(firewall::handle).post(firewall::handle),
+        )
         .route("/healthz", get(healthz))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/session", get(get_session))

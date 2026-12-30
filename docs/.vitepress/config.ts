@@ -131,6 +131,7 @@ export default defineConfig({
             { text: 'Shell 与 Zellij', link: '/guide/shell' },
             { text: '远程终端', link: '/guide/remote-terminal' },
             { text: '进程操作', link: '/guide/process-actions' },
+            { text: 'nftables 防火墙', link: '/guide/firewall' },
             { text: 'dae 透明代理监测', link: '/guide/dae' },
             { text: '软路由观测与 eBPF', link: '/guide/ebpf-and-routing' },
             { text: '安全模型与暴露边界', link: '/SECURITY' },

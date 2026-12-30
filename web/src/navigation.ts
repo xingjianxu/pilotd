@@ -1,7 +1,7 @@
 import {
   Cpu, ChartNoAxesCombined, ChartPie, Database, EthernetPort, Gauge,
   GitFork, Globe, HardDrive, KeyRound, ListTree, MemoryStick,
-  MonitorCog, Network, Package, Plug, ScrollText, ServerCog,
+  MonitorCog, Network, Package, Plug, ScrollText, ServerCog, Shield,
   SlidersHorizontal, SquareTerminal, Terminal, Thermometer, Users, Waypoints,
 } from "lucide-react";
 import { monitors } from "./pages/monitors";
@@ -23,6 +23,7 @@ export const groups = [
   { title: "网络", items: [
     { id: "ports", title: "监听端口", icon: Plug },
     { id: "flows", title: "实时连接明细", icon: Waypoints },
+    { id: "firewall", title: "防火墙", icon: Shield },
     { id: "clients", title: "内网设备", icon: ChartPie },
     { id: "domains", title: "域名流量", icon: Globe },
     { id: "dae", title: "dae 透明代理", icon: GitFork },

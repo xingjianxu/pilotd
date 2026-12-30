@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Button } from "@bixlab/mtone";
-import { useCompactLayout } from "../../components/CompactList";
-import { DetailTable, type DetailColumn } from "../../components/DetailTable";
+import { useCompactLayout } from "./CompactList";
+import { DetailTable, type DetailColumn } from "./DetailTable";
 
 const DESKTOP_ROWS = 40;
 
@@ -18,7 +18,7 @@ export function column<T>(
   };
 }
 
-export function DaeTable<T extends object>({ rows, columns, rowKey, empty }: {
+export function PagedDetailTable<T extends object>({ rows, columns, rowKey, empty }: {
   rows: T[];
   columns: DetailColumn<T>[];
   rowKey: (row: T) => string;

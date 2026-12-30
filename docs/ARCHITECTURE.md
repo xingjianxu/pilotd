@@ -15,6 +15,7 @@
 * **极低资源占用**：弱性能虚拟机处于常规监控时，`pilotd-agent` 常驻内存（RSS）控制在 10 MB 量级，平均 CPU 占用低于 0.5%。
 * **零外部进程派生**：所有系统与网络指标均通过 `/proc`、`/sys`、Netlink、systemd D-Bus、Socket、授权的本地文件及 eBPF 直接获取，禁止周期性 `fork` 外部命令行工具（如 `ip`、`ss`、`conntrack`、`ping`）。
 * **本地授权**：Hub 只能在 Agent 本地策略范围内配置采集、申请实时监控和订阅明细。默认监控全部系统级服务，允许按单个服务启停和查看日志，默认按需开放精选系统日志，Agent 可独立关闭。本机排除规则优先于独立的启停和日志白名单。禁止 Agent 执行通用远程命令、编辑单元文件或自动修改内核参数。独立的 [SSH 终端](guide/remote-terminal.md) 需双端显式开启，登录与命令权限由本机 SSH 服务控制。[持久 Shell](guide/shell.md) 由本机独立的普通用户服务运行 Zellij，本机管理员指定账号并启用套接字后默认可用，Hub 可限制节点，Agent 可单独禁用且只转发受限套接字。监测开关默认允许，本机可逐项禁用。主动探测只使用本机允许的目标，Arch 包随附监测权限和 eBPF 程序，默认由 Agent 在本机选择观测点，可手工指定或关闭。
+* **防火墙** 按需通过 `libnftables` 访问 Netlink。Agent 复用自身的隔离工作进程限制库故障与内存影响，不派生外部命令。规则默认只读，拦截日志排行和托管表变更需本机分别开启。托管事务、备份和回滚由节点独立完成，详见[防火墙](guide/firewall.md)。
 * **软件包管理** 仅在本机策略允许时按需操作。Arch 包由独立的套接字服务处理 libalpm 事务和 AUR 隔离构建。Agent 不执行构建命令，Hub 无法指定命令、路径、镜像或执行账号。
 * **低写入放大**：高频实时指标与瞬时连接表仅驻留内存。SQLite 批量写入聚合结果、缺口和确认进度，避免频繁刷盘损耗软路由 SSD。
 * **逐核 CPU 按需采集**：启用 `sys` 时持续采集整机 CPU。只有实时分核心图表存在有效明细订阅时才读取和计算逐核计数。逐核 CPU 样本禁止进入普通指标流、断网缓冲、补传、持久化或降采样。
@@ -161,6 +162,8 @@ pilotd/
 
 13. **dae 透明代理查询流（`DaeStream`）** 双方协商 `supports_dae` 后，Agent 使用当前连接的身份响应固定视图查询。运行概览与本机额外授权的连接、DNS、诊断快照只在内存中传递。组与节点历史另走常规指标流。
 
+14. **防火墙流（`FirewallStream`）** 双方协商 `supports_firewall` 后在当前连接上交换快照及结构化管理请求。Hub 校验会话及写请求的 CSRF。试应用与确认分两步，凭据绑定会话和节点连接。规则快照不进入历史，写请求不重放。NAT 映射复用 `FlowStream`。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -180,6 +183,7 @@ service PilotdService {
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
   rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
+  rpc FirewallStream(stream FirewallResponse) returns (stream FirewallRequest);
   rpc DaeStream(stream DaeResponse) returns (stream DaeRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
@@ -561,6 +565,7 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | Conntrack 观测 | 比较无订阅和获准订阅时的读取次数、内存、耗时与转发影响。验证容量、异常统计、大表截断、TCP 状态聚合范围、NAT 映射及订阅结束后释放。关闭 `nf_conntrack_acct` 时继续工作，拒绝未授权明细，快照全程不落盘 |
 | 终端对端 | 隔离 LAN、网关和上游，核对多终端、IPv4 NAT、IPv6、网关服务和并发通信的双向字节、速率与身份隔离。验证同一 MAC 跨地址及网络合计、未知 MAC 隔离、空闲、分片、缺口、重放、跨桶守恒、清理和浏览器下钻。 |
 | eBPF 基础计量 | 用已知字节的长短连接核对方向和归属。覆盖 IPv4 NAT、IPv6、策略标记、地址重分配、本机 cgroup、重叠观测及软硬件卸载。记录转发吞吐、尾延迟、Map 内存、RSS、cgroup 内存和覆盖，验证撤权、挂载失败、计数重置、补传与未知区间 |
+| nftables 防火墙 | 隔离网络验证表链、集合、规则计数与变更、明确标记的拦截日志、NAT、缺权限与旧节点。核对管理默认关闭、预览校验、会话隔离、托管表原子切换、备份、断线超时及重启恢复，保留其他表。 |
 | dae 透明代理 | 在隔离实例验证本机开关、只读查询、授权拒绝、旧节点、部分能力、限流、超限与恢复。核对出站、节点探测、切换与重启边界，设备和域名仅关联当前连接的证据，验证 DNS、挂载与规则明细不持久化。 |
 | 路由拓扑与探测 | 在路由节点核对 PPPoE、VLAN、WireGuard、路由与邻居信息。由管理员配置获准目标，验证 ICMP、TCP 和 DNS 的结果、目标校验、并发与超时限制 |
 | 域名分析 | 验证独立授权、归属有效期、加密 DNS、共享 IP、ECH、QUIC、代理复用、未知与长尾分类、小时归档和覆盖率。对比启用前后的资源、转发吞吐及尾延迟 |

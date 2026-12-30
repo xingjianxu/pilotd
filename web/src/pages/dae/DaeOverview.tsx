@@ -3,7 +3,7 @@ import { Button, Input, Tag } from "@bixlab/mtone";
 import type { DaeGroup, DaeHealth, DaeOutbound, DaeOverview as Overview, DaeSnapshot } from "../../api/dae";
 import { formatDurationSecs } from "../../stores/overviewStore";
 import { bytes, checkLabel, latency, stateLabel, timeLabel } from "./display";
-import { column, DaeTable } from "./DaeTable";
+import { column, PagedDetailTable as DaeTable } from "../../components/PagedDetailTable";
 
 type OutboundRow = DaeOutbound & { up_bps: number | null; down_bps: number | null };
 

@@ -4,7 +4,7 @@
 
 ## 1. Agent ↔ Hub gRPC（`pilotd.v1.PilotdService`）
 
-所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的软件包和系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程、DHCP 和 dae 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
+所有 Agent 均使用 HTTP/2（直连 h2c、经 HTTPS 代理或本机 UDS）主动连接 `pilotd-hub`。协议提供四条监控 RPC 流，另有可选的防火墙、软件包和系统服务管理流、用户与登录、硬件资产、磁盘、监听端口、进程、DHCP 和 dae 查询流，以及独立的 SSH 终端流和 Zellij Shell 流。
 
 ```protobuf
 service PilotdService {
@@ -84,6 +84,8 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/hardware-assets` | 会话 | 查询节点硬件资产和固件版本，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
+| `GET /api/v1/nodes/{node_id}/firewall` | 会话 | 读取 nftables、日志排行与已授权的托管状态，禁止缓存 |
+| `POST /api/v1/nodes/{node_id}/firewall` | 会话 + CSRF | 预览、试应用、确认或回滚托管表 |
 | `GET /api/v1/nodes/{node_id}/dae/{view}` | 会话 | 读取一次 dae 快照，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/monitors/dae/catalog` | 会话 | 枚举指定区间可查询的节点与出站维度 |
 | `GET /api/v1/nodes/{node_id}/dae/selections` | 会话 | 读取观测到的选路变化，最新在前 |
@@ -139,6 +141,21 @@ service PilotdService {
 Hello 双方协商 `supports_users`，Hub 按节点当前连接和请求 ID 匹配响应。只接受 `accounts`、`sessions`、`history` 和 `failures` 四种 `view`。每节点最多一个在途查询，全局最多 16 个，超时 8 秒。旧节点返回 `unsupported`，本机关闭返回 `denied`。数据源不可用时区分 `permission_denied`、`not_found`、`unsupported` 和 `failed`。
 
 响应含 `collected_at_secs`、`view`、`source`、`warnings`、`truncated`。仅填充当前视图的 `accounts`、`sessions`（含历史）或 `failures` 数组。时间戳为 Unix 秒，缺失的最后登录、退出和空闲秒数为 null。每次最多 1024 行，协议响应最多 512 KiB。会话枚举最多检查 256 项，二进制登录文件和 journal 分别最多扫描最近 4096 条候选。前端筛选和统计只覆盖返回结果。
+
+### nftables 防火墙
+
+双方通过 `supports_firewall` 协商 `FirewallStream`。按当前连接和请求 ID 匹配，Hub 在该流上全局最多 16 个在途请求，单节点 1 个，超时 8 秒。Agent 限制规则集读取突发 6 次，之后每秒恢复一次。请求 JSON 最多 32 KiB，响应最多 768 KiB，均为 `no-store`。GET 返回 `collected_at_secs`、`ruleset`、`logs` 和 `management`。计数使用十进制字符串。没有管理授权时 `management` 为空。日志失败仅在 `logs.error` 标明原因。
+
+POST 使用 `action` 选择操作。不能下发原始命令、配置文件或路径。具体字段含义、作用范围、失败恢复及权限见[防火墙操作指南](../guide/firewall)。
+
+| 动作 | 附加字段 | 结果 |
+| --- | --- | --- |
+| `preview` | `config` 包含 `rules`、`forwards`、`allowlist`、`denylist` 四个数组。仅当 `management.missing` 为真时，可附加 `recreate: true` 显式重建 | 校验并返回预览、规范化配置、一次性 `ticket` 和 `expires_at` |
+| `restore` | 无 | 对上版备份执行预览 |
+| `apply` | 预览返回的 `ticket` | 进入待确认状态，返回新的 `ticket`、`confirm_by` 和 `management` |
+| `confirm` 或 `rollback` | 试应用返回的 `ticket` | 返回实际管理状态 `management` |
+
+Hub 生成绑定 Web 会话和节点连接的 `actor`。凭据和配置不得写入请求日志。未授权、冲突及繁忙分别返回 403、409 和 429。连接切换或超时后写入结果可能未知，先重新读取节点状态。
 
 ### dae 透明代理
 

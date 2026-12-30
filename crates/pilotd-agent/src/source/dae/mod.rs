@@ -1,6 +1,7 @@
 //! Reads the local dae control API without exposing its credential or write operations.
 
 mod details;
+mod discovery;
 mod overview;
 
 use std::fs::OpenOptions;
@@ -42,7 +43,7 @@ struct CachedOverview {
 }
 
 pub(crate) fn read(config: &DaeConfig, view: &str) -> Result<Snapshot, &'static str> {
-    if !config.enabled {
+    if config.enabled == Some(false) {
         return Err("disabled");
     }
     if !config.has_local_address() {
@@ -128,16 +129,20 @@ pub(super) struct Client {
 
 impl Client {
     fn new(config: &DaeConfig) -> Result<Self, &'static str> {
-        let token = config.token_file.as_deref().map(read_token).transpose()?;
-        Ok(Self {
+        let mut client = Self {
             runtime: Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|_| "unavailable")?,
             address: config.address,
-            token,
+            token: None,
             deadline: Instant::now() + ROUND_TIMEOUT,
-        })
+        };
+        if config.enabled.is_none() {
+            discovery::check(&client, config.token_file.is_some())?;
+        }
+        client.token = config.token_file.as_deref().map(read_token).transpose()?;
+        Ok(client)
     }
 
     pub(super) fn get<T: DeserializeOwned>(&self, path: &'static str) -> Result<T, &'static str> {
@@ -213,12 +218,17 @@ impl Client {
             status if status.is_server_error() => return Err("unavailable"),
             _ => return Err("invalid_response"),
         }
+        let limit = if path == "/api" {
+            16 * 1024
+        } else {
+            MAX_BODY_BYTES
+        };
         if let Some(length) = response
             .headers()
             .get(hyper::header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
         {
-            if length > MAX_BODY_BYTES as u64 {
+            if length > limit as u64 {
                 return Err("too_large");
             }
         }
@@ -227,7 +237,7 @@ impl Client {
         while let Some(frame) = response.body_mut().frame().await {
             let frame = frame.map_err(|_| "invalid_response")?;
             if let Ok(bytes) = frame.into_data() {
-                if bytes.len() > MAX_BODY_BYTES - body.len() {
+                if bytes.len() > limit - body.len() {
                     return Err("too_large");
                 }
                 body.extend_from_slice(&bytes);
@@ -351,7 +361,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let config = DaeConfig {
-            enabled: true,
+            enabled: Some(true),
             address: listener.local_addr().unwrap(),
             ..DaeConfig::default()
         };
@@ -464,6 +474,50 @@ mod tests {
     }
 
     #[test]
+    fn auto_starts_with_public_discovery_and_never_grants_details() {
+        let mut replies = overview_replies(
+            r#"{"instance_id":"daemon-1","lifecycle":{"state":"running"},"generation":{"active_id":"gen-1"}}"#,
+        );
+        replies.insert(0, Reply {
+            path: "/api",
+            status: "200 OK",
+            body: r#"{"name":"daeuniverse/native","api_major":1,"auth":{"mode":"token","anonymous_loopback":true}}"#,
+        });
+        let (mut config, worker) = fixture(replies);
+        config.enabled = None;
+        assert_eq!(read(&config, "dns").unwrap_err(), "denied");
+        let data = read(&config, "overview").unwrap().overview.unwrap();
+        assert_eq!(data.version.as_deref(), Some("v2.1.3"));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn auto_detects_protected_and_incompatible_apis_before_reading_a_token() {
+        for (body, expected) in [
+            (
+                r#"{"name":"daeuniverse/native","api_major":1,"auth":{"mode":"token"}}"#,
+                "permission_denied",
+            ),
+            (
+                r#"{"name":"daeuniverse/native","api_major":2,"auth":{"mode":"token"}}"#,
+                "unsupported",
+            ),
+        ] {
+            let (mut config, worker) = fixture(vec![Reply {
+                path: "/api",
+                status: "200 OK",
+                body,
+            }]);
+            config.enabled = None;
+            if expected == "unsupported" {
+                config.token_file = Some("/unreadable/dae.token".into());
+            }
+            assert_eq!(read(&config, "overview").unwrap_err(), expected);
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn concurrent_reload_does_not_mix_generations() {
         let (config, worker) = fixture(overview_replies(
             r#"{"instance_id":"daemon-1","lifecycle":{"state":"running"},"generation":{"active_id":"gen-2"}}"#,
@@ -510,7 +564,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let config = DaeConfig {
-            enabled: true,
+            enabled: Some(true),
             address: listener.local_addr().unwrap(),
             ..DaeConfig::default()
         };

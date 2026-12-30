@@ -224,7 +224,7 @@ function ConfigModuleRow({
         {historyOnly ? (
           <span className="muted tabular">
             {effective ? (effective.enabled ? `历史采集 ${effective.interval_ms} ms` : "历史采集已关闭") : "暂无节点回执"}
-            <br />实时查询由本机单独授权
+            <br />默认自动发现，明细由本机单独授权
           </span>
         ) : effective ? (
           <span className="muted tabular">

@@ -52,7 +52,9 @@ pub struct AgentConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DaeConfig {
-    pub enabled: bool,
+    /// None discovers the local API, true uses an explicitly trusted endpoint,
+    /// false forbids both discovery and monitoring.
+    pub enabled: Option<bool>,
     pub address: SocketAddr,
     pub token_file: Option<PathBuf>,
     pub allow_details: bool,
@@ -61,7 +63,7 @@ pub struct DaeConfig {
 impl Default for DaeConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: None,
             address: SocketAddr::from((Ipv4Addr::LOCALHOST, 9527)),
             token_file: None,
             allow_details: false,
@@ -756,7 +758,7 @@ impl AgentConfig {
                 "policy.firewall_log_prefixes accepts up to 16 nonempty prefixes, each up to 127 bytes without control characters".into(),
             ));
         }
-        if self.dae.enabled
+        if self.dae.enabled == Some(true)
             && self.limits.min_interval_ms > u64::from(pilotd_proto::dae_history::MAX_INTERVAL_MS)
         {
             return Err(ConfigError::Invalid(
@@ -1141,12 +1143,18 @@ mod dae_config_tests {
     fn dae_requires_local_authorization_and_a_numeric_endpoint() {
         const HUB: &str = "[hub]\ntransport = 'uds'\nuds_path = '/run/pilotd/hub.sock'\n";
         let defaults: AgentConfig = toml::from_str(HUB).unwrap();
-        assert!(!defaults.dae.enabled);
+        assert_eq!(defaults.dae.enabled, None);
+        let automatic: AgentConfig =
+            toml::from_str(&format!("{HUB}\n[dae]\naddress='[::1]:9527'")).unwrap();
+        assert_eq!(automatic.dae.enabled, None);
+        let disabled: AgentConfig =
+            toml::from_str(&format!("{HUB}\n[dae]\nenabled=false")).unwrap();
+        assert_eq!(disabled.dae.enabled, Some(false));
         assert!(!defaults.dae.allow_details);
         let mut cfg = defaults;
         cfg.limits.min_interval_ms = 3_600_001;
         assert!(cfg.validate(true).is_ok());
-        cfg.dae.enabled = true;
+        cfg.dae.enabled = Some(true);
         assert!(cfg.validate(true).is_err());
         cfg.limits.min_interval_ms = 3_600_000;
         assert!(cfg.validate(true).is_ok());

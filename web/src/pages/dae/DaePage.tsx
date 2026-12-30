@@ -59,7 +59,7 @@ function DaeLiveView({
   tab, view, group, onGroup, onShowGroup, nodeNames, onOverview, nextReadAt,
 }: LiveProps) {
   const [frame, setFrame] = useState<Frame>();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; waiting: boolean }>();
   const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -69,7 +69,7 @@ function DaeLiveView({
   useEffect(() => {
     if (!available) {
       setFrame(undefined);
-      setError("");
+      setError(undefined);
     }
     if (!available || paused) {
       setLoading(false);
@@ -88,12 +88,15 @@ function DaeLiveView({
         if (signal.aborted || document.hidden) return;
         if (snapshot.view !== view) throw new ApiError(502, "invalid_response");
         setFrame((current) => ({ snapshot, previous: current?.snapshot }));
-        setError("");
+        setError(undefined);
         if (snapshot.overview) onOverview(snapshot.overview);
       } catch (cause) {
         if (signal.aborted || document.hidden) return;
         setFrame(undefined);
-        setError(daeErrorLabel(cause));
+        setError({
+          message: daeErrorLabel(cause),
+          waiting: cause instanceof ApiError && cause.message === "not_found",
+        });
         retry = retry && retryDae(cause);
       } finally {
         if (!signal.aborted) {
@@ -158,7 +161,7 @@ function DaeLiveView({
     {!online && <Alert tone="warning" title="节点离线，实时 dae 数据暂不可用。" />}
     {online && !connected && <Alert tone="info" title="正在恢复监控连接。" />}
     {available && error && <>
-      <Alert tone="warning" title={error} />
+      <Alert tone={error.waiting ? "info" : "warning"} title={error.message} />
       {view === "overview" && <Button size="small" variant="ghost" onClick={onService}>查看 dae 服务日志</Button>}
     </>}
     {available && loading && !snapshot && <p className="muted" role="status">正在读取 dae 数据…</p>}

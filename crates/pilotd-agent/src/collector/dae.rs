@@ -189,6 +189,15 @@ impl Collector for DaeCollector {
             Ok(snapshot) => Ok(self.observe(ctx, &snapshot)),
             Err(code) => {
                 self.previous = None;
+                if code == "not_found" {
+                    // No local service is an ordinary idle tick. Keep discovery
+                    // scheduled, with no measurements and no degraded alert.
+                    return Ok(CollectOutput {
+                        coverage: CoverageState::Unavailable,
+                        reason: "dae awaiting discovery".into(),
+                        ..CollectOutput::ok(Vec::new())
+                    });
+                }
                 Ok(CollectOutput::degraded(
                     vec![],
                     format!("dae overview {code}"),

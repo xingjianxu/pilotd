@@ -872,7 +872,9 @@ export function NodeDetailPage({
         title: "状态",
         dataIndex: "state",
         width: 120,
-        render: (_v, m) => <Tag tone={m.state === "ok" ? "success" : m.state === "error" ? "error" : m.state === "degraded" ? "warning" : "neutral"}>{formatModuleStateLabel(m.state)}</Tag>,
+        render: (_v, m) => m.module_id === "dae" && m.state === "ok" && m.coverage === "unavailable"
+          ? <Tag tone="neutral">等待发现</Tag>
+          : <Tag tone={m.state === "ok" ? "success" : m.state === "error" ? "error" : m.state === "degraded" ? "warning" : "neutral"}>{formatModuleStateLabel(m.state)}</Tag>,
       },
       {
         key: "coverage", compact: "summary",

@@ -15,9 +15,10 @@ export function daeErrorLabel(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return "会话已失效，请重新登录。";
     switch (error.message) {
-      case "disabled": return "Agent 本机尚未启用 dae 监测。";
+      case "disabled": return "Agent 本机已关闭 dae 监测。";
+      case "unconfigured": return "已检测到 dae 进程，当前无法读取原生 API。请检查 dae 的监听开关和本机地址。";
       case "denied": return "读取被拒绝，请核对本机明细授权、API 密钥和文件权限。";
-      case "permission_denied":
+      case "permission_denied": return "已发现 dae，原生 API 需要认证。请在 Agent 本机指定 [dae].token_file。";
       case "api_denied":
       case "authentication_failed": return "dae API 拒绝读取，请检查 Agent 本机的 API 授权。";
       case "unsupported": return "该 Agent 或 dae 版本不支持此视图。";
@@ -27,7 +28,7 @@ export function daeErrorLabel(error: unknown): string {
       case "busy": return "dae 查询繁忙。";
       case "invalid_response": return "dae 返回了无法识别的响应。";
       case "too_large": return "dae 响应超过读取上限。";
-      case "not_found":
+      case "not_found": return "暂未发现本机 dae。服务可用后将自动开始监测。";
       case "not found": return "找不到此节点或 dae 接口。";
     }
     if (error.status === 404 || error.status === 501) return "该 Agent 或 Hub 版本不支持此视图。";
@@ -36,9 +37,13 @@ export function daeErrorLabel(error: unknown): string {
 }
 
 export function retryDae(error: unknown): boolean {
+  // Native discovery can succeed later without an Agent restart.
+  if (error instanceof ApiError && ["not_found", "unconfigured", "permission_denied"].includes(error.message)) {
+    return true;
+  }
   return !(error instanceof ApiError && (
     [401, 403, 404, 501].includes(error.status) ||
-    ["disabled", "denied", "unsupported", "permission_denied", "api_denied", "authentication_failed"].includes(error.message)
+    ["disabled", "denied", "unsupported", "api_denied", "authentication_failed"].includes(error.message)
   ));
 }
 

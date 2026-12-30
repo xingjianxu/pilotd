@@ -153,7 +153,11 @@ set_mode foreign
 touch "$root/dae.listen"
 wait_for_discovery foreign
 wait_for "$view/overview" '.error == "not_found"'
-set_mode anonymous
+if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" && -n "${PILOTD_CHROMIUM:-}" ]]; then
+  node tests/e2e/dae-browser.cjs "$origin" "$root"
+else
+  set_mode anonymous
+fi
 wait_for "$view/overview" "${overview_valid/37.5/41.25}"
 assert_safe_response
 for section in connections dns diagnostics; do
@@ -183,7 +187,11 @@ start_agent
 for mode in missing_discovery malformed_discovery incompatible_discovery foreign; do
   set_mode "$mode"
   wait_for_discovery "$mode"
-  wait_for "$view/overview" '.error == "not_found"'
+  if [[ "$mode" == incompatible_discovery ]]; then
+    wait_for "$view/overview" '.error == "unsupported"'
+  else
+    wait_for "$view/overview" '.error == "not_found"'
+  fi
 done
 set_mode protected
 wait_for "$view/overview" "${overview_valid/37.5/39.25}"

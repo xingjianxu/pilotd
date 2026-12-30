@@ -78,6 +78,18 @@ async function run() {
     await view("dev-local").click();
     assert.equal(reads, 0);
     await view("dae 透明代理").click();
+    if (process.argv[3]) {
+      const fs = require("node:fs/promises");
+      const mode = process.argv[3] + "/mode";
+      await page.getByText(/暂未发现本机 dae/).first().waitFor();
+      await fs.writeFile(mode + ".new", "anonymous\n");
+      await fs.rename(mode + ".new", mode);
+      await page.getByText("v2.1.3", { exact: true }).first().waitFor();
+      assert.ok(reads >= 2);
+      assert.ok(methods.every((method) => method === "GET"));
+      assert.deepEqual(errors, []);
+      return;
+    }
     await page.getByText("v2.1.3", { exact: true }).first().waitFor();
     assert.equal(new URL(page.url()).pathname, daePage);
     await view("出站组").click();

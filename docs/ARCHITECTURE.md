@@ -159,6 +159,8 @@ pilotd/
 
 12. **软件包流（`PackagesStream`）** 双方协商 `supports_packages` 后，按请求 ID 交换有界查询和任务操作。节点串行处理检查和变更，确认绑定原会话及连接。任务不进入遥测、补传或 Hub 历史。切页或隐藏后停止轮询。
 
+13. **dae 透明代理查询流（`DaeStream`）** 双方协商 `supports_dae` 后，Agent 使用当前连接的身份响应固定视图查询。运行概览与本机额外授权的连接、DNS、诊断快照只在内存中传递。组与节点历史另走常规指标流。
+
 每条流独立限制排队字节数。应用层优先调度控制消息，限制连接快照的帧大小和发送频率。若弱网压测发现快照持续影响控制延迟，再评估拆分 TCP 连接。
 
 ---
@@ -178,6 +180,7 @@ service PilotdService {
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
   rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
+  rpc DaeStream(stream DaeResponse) returns (stream DaeRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
@@ -305,6 +308,7 @@ max_flow_entries = 2000
 | `net_if` | 基础 Netlink 和 sysfs 无额外权限，WireGuard 等按需授予 `CAP_NET_ADMIN` | 吞吐、PPS、丢包、错包。增强项含 PPPoE 在线时长、VLAN、WireGuard Peer 握手与流量、路由及邻居表。仅输出公钥和必要统计。 |
 | `conntrack` | 容量读 `nf_conntrack_count` / `nf_conntrack_max`。异常走 ctnetlink 每 CPU 统计，连接明细另需本地授权 | 常规监控提供数量、容量、使用率、插入失败和丢弃。TCP 状态、连接快照和 NAT 映射仅在获准订阅期间提供。 |
 | `lan_clients` | eBPF TC、邻居表及可选的本地授权 DHCP 租约。获准连接明细可提供按需连接数 | 关联采集时刻的 IP、MAC 和租约身份，提供上下行流量和订阅范围内的终端活跃连接数。未能识别身份时保留未知项。 |
+| `dae` | 仅在本机开启后用回环 HTTP GET 读取[原生 API](guide/dae.md) | 常规轮询读取运行概览，复用上游探测。节点延迟、采样可用率、出站速率写入常规时间桶。选路变化与指标同事务记录，保留 30 天，每主机上限 2 万条。实时页面独立按需查询。 |
 | `probe` | 异步 Socket，原始 ICMP 需 `CAP_NET_RAW`，TCP/DNS 无需额外能力 | 对本地允许的目标执行有并发和超时限制的探测。输出 RTT、抖动、发送数、丢失数及 DNS 耗时。 |
 | `ebpf_net` | 纯 Rust Aya，TC 观测终端和策略流量，`cgroup_skb` 观测本机服务。权限见第 5 节 | 按观测点、方向、终端 IP、可确认的策略标记或 cgroup 计量。报告 Map 使用率、淘汰、缺口和覆盖状态。使用事件通道时另报 `kernel_ring_drops`。 |
 
@@ -557,5 +561,6 @@ Hub 每分钟采集主库和 WAL 文件大小、磁盘剩余空间与进程实�
 | Conntrack 观测 | 比较无订阅和获准订阅时的读取次数、内存、耗时与转发影响。验证容量、异常统计、大表截断、TCP 状态聚合范围、NAT 映射及订阅结束后释放。关闭 `nf_conntrack_acct` 时继续工作，拒绝未授权明细，快照全程不落盘 |
 | 终端对端 | 隔离 LAN、网关和上游，核对多终端、IPv4 NAT、IPv6、网关服务和并发通信的双向字节、速率与身份隔离。验证同一 MAC 跨地址及网络合计、未知 MAC 隔离、空闲、分片、缺口、重放、跨桶守恒、清理和浏览器下钻。 |
 | eBPF 基础计量 | 用已知字节的长短连接核对方向和归属。覆盖 IPv4 NAT、IPv6、策略标记、地址重分配、本机 cgroup、重叠观测及软硬件卸载。记录转发吞吐、尾延迟、Map 内存、RSS、cgroup 内存和覆盖，验证撤权、挂载失败、计数重置、补传与未知区间 |
+| dae 透明代理 | 在隔离实例验证本机开关、只读查询、授权拒绝、旧节点、部分能力、限流、超限与恢复。核对出站、节点探测、切换与重启边界，设备和域名仅关联当前连接的证据，验证 DNS、挂载与规则明细不持久化。 |
 | 路由拓扑与探测 | 在路由节点核对 PPPoE、VLAN、WireGuard、路由与邻居信息。由管理员配置获准目标，验证 ICMP、TCP 和 DNS 的结果、目标校验、并发与超时限制 |
 | 域名分析 | 验证独立授权、归属有效期、加密 DNS、共享 IP、ECH、QUIC、代理复用、未知与长尾分类、小时归档和覆盖率。对比启用前后的资源、转发吞吐及尾延迟 |

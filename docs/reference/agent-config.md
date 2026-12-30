@@ -111,9 +111,21 @@ pilotd-agent [--version | --version-json] [--config <path>] [--check-config [--s
 | `lan_clients` | `enabled = true` 且 `allow_ebpf_tc = false` 时拒绝；不支持明细 |
 | `domain_attr` | `enabled = true` 且 `allow_domain_tracking = false` 时拒绝；不支持明细 |
 | `probe` | `enabled = true` 且 `probe_targets` 为空时拒绝；不支持明细 |
+| `dae` | 本机未开启时拒绝启用。拒绝 `details_allowed = true`。配置只控制历史采集。 |
 | 其他未知模块 | 请求启用或请求明细一律拒绝 |
 
 `sys` 的逐核 CPU 能力通过实时明细租约控制。启用 `sys` 时常规采集持续提供整机统计。生效的 `sys` 明细租约开启逐核采集，最短采集周期和最长租约仍受本地 `[limits]` 约束。Conntrack 的本地授权只管连接明细。
+
+## `[dae]` 透明代理监测
+
+| 字段 | 类型 | 默认值 | 约束 |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | 允许本机读取运行概览、出站组及节点探测结果，并注册常规采集模块 |
+| `address` | string | `"127.0.0.1:9527"` | 仅接受回环 IP 与非零端口，IPv6 如 `"[::1]:9527"`。不接受域名、URL 或远端主机 |
+| `token_file` | path | 无 | dae 原生 API 密钥的绝对路径。最多 4 KiB，须为普通文件，文件本身不能是软链接。省略时请求不携带认证头 |
+| `allow_details` | bool | `false` | 需同时启用 `enabled`，额外允许查询连接、DNS、路由规则与 eBPF 诊断 |
+
+本机配置变更后重启 Agent。详见[启用步骤与数据边界](../guide/dae)。历史采集采用 `collector.modules.dae.interval_ms`，最短 10 秒。实时页面使用独立快照，不使用 `realtime_interval_ms`。
 
 ## `[limits]`
 

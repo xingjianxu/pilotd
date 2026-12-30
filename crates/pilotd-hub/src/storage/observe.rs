@@ -369,6 +369,7 @@ fn sample_tables(
     }
     objects.push(dictionary);
     for (table, index) in [
+        ("dae_selection_events", "dae_selection_events_retention"),
         ("lan_peer_keys", "sqlite_autoindex_lan_peer_keys_1"),
         ("lan_peer_buckets", "lan_peer_history"),
         ("lan_peer_coverage", "lan_peer_scope"),

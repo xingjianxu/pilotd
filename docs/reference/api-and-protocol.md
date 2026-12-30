@@ -15,6 +15,7 @@ service PilotdService {
   rpc UsersStream(stream UsersResponse) returns (stream UsersRequest);
   rpc HardwareAssetsStream(stream HardwareAssetsResponse) returns (stream HardwareAssetsRequest);
   rpc PackagesStream(stream PackagesResponse) returns (stream PackagesRequest);
+  rpc DaeStream(stream DaeResponse) returns (stream DaeRequest);
   rpc PortsStream(stream PortsResponse) returns (stream PortsRequest);
   rpc DiskStream(stream DiskResponse) returns (stream DiskRequest);
   rpc ProcessStream(stream ProcessResponse) returns (stream ProcessRequest);
@@ -40,6 +41,7 @@ service PilotdService {
 | `FlowStream` | `FlowSnapshot`（含 `FlowEntry`、`TcpStateCount`、`ClientActiveFlows`、截断/覆盖标记） | `FlowStreamAck`（仅流结束时返回总量统计） |
 | `CpuDetailStream` | `CpuDetailSnapshot`（租约、采集时间及逐核 CPU、SoftIRQ、IOwait、NET_RX/NET_TX） | `CpuDetailStreamAck`（仅流结束时返回接收统计） |
 | `UsersStream` | `UsersResponse`（单个视图或错误码） | `UsersRequest`（请求 ID 和视图） |
+| `DaeStream` | `DaeResponse`（有界快照或错误码） | `DaeRequest`（请求 ID 与视图） |
 | `PortsStream` | `PortsResponse`（实时端口快照或错误码） | `PortsRequest`（仅请求 ID） |
 | `HardwareAssetsStream` | `HardwareAssetsResponse`（当前设备清单或错误码） | `HardwareAssetsRequest`（仅请求 ID） |
 | `DiskStream` | `DiskResponse`（当前磁盘快照或错误码） | `DiskRequest`（仅请求 ID） |
@@ -82,6 +84,9 @@ service PilotdService {
 | `GET /api/v1/nodes/{node_id}/hardware-assets` | 会话 | 查询节点硬件资产和固件版本，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/disks` | 会话 | 只读查询 Agent 主机磁盘及 Btrfs 子卷，禁止缓存 |
 | `POST /api/v1/nodes/{node_id}/processes` | 会话 + CSRF | `{"scope":"list","io":false}` 查询当前可见进程和覆盖状态。指定实例后可读取资源、线程、内存、描述符统计 |
+| `GET /api/v1/nodes/{node_id}/dae/{view}` | 会话 | 读取一次 dae 快照，禁止缓存 |
+| `GET /api/v1/nodes/{node_id}/monitors/dae/catalog` | 会话 | 枚举指定区间可查询的节点与出站维度 |
+| `GET /api/v1/nodes/{node_id}/dae/selections` | 会话 | 读取观测到的选路变化，最新在前 |
 | `GET /api/v1/nodes/{node_id}/ports` | 会话 | 查询本机 TCP 监听和 UDP 绑定，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/dhcp` | 会话 | 只读查询当前 dnsmasq IPv4 租约，禁止缓存 |
 | `GET /api/v1/nodes/{node_id}/systemd/services` | 会话 | 返回 `services`，包含运行状态、开机启动状态与两项授权 |
@@ -134,6 +139,14 @@ service PilotdService {
 Hello 双方协商 `supports_users`，Hub 按节点当前连接和请求 ID 匹配响应。只接受 `accounts`、`sessions`、`history` 和 `failures` 四种 `view`。每节点最多一个在途查询，全局最多 16 个，超时 8 秒。旧节点返回 `unsupported`，本机关闭返回 `denied`。数据源不可用时区分 `permission_denied`、`not_found`、`unsupported` 和 `failed`。
 
 响应含 `collected_at_secs`、`view`、`source`、`warnings`、`truncated`。仅填充当前视图的 `accounts`、`sessions`（含历史）或 `failures` 数组。时间戳为 Unix 秒，缺失的最后登录、退出和空闲秒数为 null。每次最多 1024 行，协议响应最多 512 KiB。会话枚举最多检查 256 项，二进制登录文件和 journal 分别最多扫描最近 4096 条候选。前端筛选和统计只覆盖返回结果。
+
+### dae 透明代理
+
+双方协商 `supports_dae`，按节点连接、请求 ID 和视图校验。只接受 `overview`、`connections`、`dns` 和 `diagnostics`。Hub 合并同视图并发查询。Agent 的原生请求仅发往本机固定端点，单轮网络超时 1.5 秒，上游单响应最多 2 MiB。传回 Hub 的快照 JSON 最多 512 KiB。概览最多显示 256 个节点和 128 个组。连接按 TCP 和 UDP 各取最多 100 条，DNS 缓存和记录各 100 条。诊断手动刷新间隔至少 15 秒。
+
+响应包含 `view`、`collected_at_ms`、`truncated`、`errors` 及同名视图数据。某一来源失败时 `errors` 仅包含分区和错误码。整体失败可返回 `disabled`、`denied`、`unsupported`、`offline`、`unavailable`、`busy`、`timeout`、`too_large` 或 `invalid_response`。详见[本机授权和统计口径](../guide/dae)。
+
+历史目录与切换查询均接收 `start_ms`、`end_ms`。用目录中的 `labels_json` 精确查询 `/history` 的 `dae.node.latency_ms`、`dae.node.availability` 或 `dae.outbound.upload_bytes_rate`、`dae.outbound.download_bytes_rate`。可用率用 `ratio_num / ratio_den`，分母为零时留空。切换查询按左闭右开区间返回 `events` 和 `truncated`，最多 500 条，每条包含观测时间、组、协议及变化前后的节点。
 
 ### 监听端口
 

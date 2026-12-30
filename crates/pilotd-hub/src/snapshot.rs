@@ -7,8 +7,8 @@ use pilotd_proto::dhcp_limits::{
     MAX_CLIENT_ID_BYTES, MAX_DATE_SECS, MAX_HOSTNAME_BYTES, MAX_LEASES, MAX_RESPONSE_BYTES,
 };
 use pilotd_proto::v1::{
-    DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, PortsRequest, PortsResponse,
-    ProcessRequest, ProcessResponse,
+    DaeRequest, DaeResponse, DhcpRequest, DhcpResponse, DiskRequest, DiskResponse, PortsRequest,
+    PortsResponse, ProcessRequest, ProcessResponse,
 };
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, OnceCell, Semaphore};
@@ -28,9 +28,12 @@ pub(crate) enum QueryError {
     Busy,
     Denied,
     Unconfigured,
+    Disabled,
     NotFound,
     PermissionDenied,
     Failed,
+    InvalidResponse,
+    TooLarge,
     Timeout,
 }
 
@@ -43,9 +46,12 @@ impl QueryError {
             Self::Busy => "busy",
             Self::Denied => "denied",
             Self::Unconfigured => "unconfigured",
+            Self::Disabled => "disabled",
             Self::NotFound => "not_found",
             Self::PermissionDenied => "permission_denied",
             Self::Failed => "failed",
+            Self::InvalidResponse => "invalid_response",
+            Self::TooLarge => "too_large",
             Self::Timeout => "timeout",
         }
     }
@@ -134,7 +140,7 @@ type SharedRead<S> = Weak<OnceCell<Result<S, QueryError>>>;
 #[derive(Clone)]
 pub(crate) struct SnapshotPeer<S: Snapshot> {
     queries: mpsc::Sender<Query<S>>,
-    shared: Arc<Mutex<[SharedRead<S>; 2]>>,
+    shared: Arc<Mutex<[SharedRead<S>; 4]>>,
     transport_cancel: StreamCancel,
     in_flight: Arc<Semaphore>,
     requests: Arc<Semaphore>,
@@ -376,6 +382,68 @@ impl Snapshot for DhcpResponse {
             return Err(QueryError::Failed);
         }
         Ok(self)
+    }
+}
+
+pub(crate) fn dae_view_index(view: &str) -> Option<usize> {
+    ["overview", "connections", "dns", "diagnostics"]
+        .iter()
+        .position(|candidate| *candidate == view)
+}
+
+impl SnapshotPeer<DaeResponse> {
+    pub(crate) async fn dae_snapshot(
+        &self,
+        index: usize,
+        view: &str,
+    ) -> Result<pilotd_proto::dae::Snapshot, QueryError> {
+        let response = self
+            .shared_query(
+                index,
+                DaeRequest {
+                    view: view.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let snapshot: pilotd_proto::dae::Snapshot = serde_json::from_slice(&response.snapshot_json)
+            .map_err(|_| QueryError::InvalidResponse)?;
+        if !snapshot.validate(view) {
+            return Err(QueryError::InvalidResponse);
+        }
+        Ok(snapshot)
+    }
+}
+
+impl Snapshot for DaeResponse {
+    type Request = DaeRequest;
+
+    fn bind(request: &mut Self::Request, request_id: u64) {
+        request.request_id = request_id;
+    }
+
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    fn validate(self) -> Result<Self, QueryError> {
+        if self.snapshot_json.len() > pilotd_proto::dae::MAX_BYTES {
+            return Err(QueryError::TooLarge);
+        }
+        if !self.error.is_empty() && !self.snapshot_json.is_empty() {
+            return Err(QueryError::InvalidResponse);
+        }
+        match self.error.as_str() {
+            "" if !self.snapshot_json.is_empty() => Ok(self),
+            "disabled" => Err(QueryError::Disabled),
+            "denied" => Err(QueryError::Denied),
+            "unsupported" => Err(QueryError::Unsupported),
+            "unavailable" => Err(QueryError::Unavailable),
+            "timeout" => Err(QueryError::Timeout),
+            "busy" => Err(QueryError::Busy),
+            "too_large" => Err(QueryError::TooLarge),
+            _ => Err(QueryError::InvalidResponse),
+        }
     }
 }
 

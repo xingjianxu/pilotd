@@ -230,6 +230,10 @@ pub fn build_router(state: WebState) -> Router {
             get(snapshot::query_users),
         )
         .route(
+            "/api/v1/nodes/{node_id}/dae/{view}",
+            get(snapshot::query_dae),
+        )
+        .route(
             "/api/v1/nodes/{node_id}/monitors/{monitor}",
             get(monitor::query),
         )

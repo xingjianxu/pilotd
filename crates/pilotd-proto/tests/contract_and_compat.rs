@@ -61,6 +61,7 @@ fn sample_hello() -> HelloReq {
         supports_dhcp: false,
         supports_system_logs: false,
         supports_users: false,
+        supports_dae: false,
         supports_disk: false,
         supports_hardware_assets: false,
         supports_ports: false,
@@ -326,7 +327,7 @@ fn check_no_generated_rs(dir: &Path) {
         } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(
-                name == "lib.rs" || name == "validate.rs",
+                matches!(name, "lib.rs" | "validate.rs" | "dae.rs" | "dae_history.rs"),
                 "unexpected generated file in src/: {}",
                 path.display()
             );
@@ -344,7 +345,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
     assert_eq!(file.service.len(), 1);
     let svc = &file.service[0];
     assert_eq!(svc.name(), "PilotdService");
-    assert_eq!(svc.method.len(), 14);
+    assert_eq!(svc.method.len(), 15);
 
     let methods: Vec<(&str, bool, bool)> = svc
         .method
@@ -359,6 +360,7 @@ fn descriptor_enforces_monitoring_rpcs_reserved_tag_and_no_repo_bindings() {
             ("FlowStream", true, false),
             ("CpuDetailStream", true, false),
             ("UsersStream", true, true),
+            ("DaeStream", true, true),
             ("HardwareAssetsStream", true, true),
             ("PackagesStream", true, true),
             ("PortsStream", true, true),

@@ -47,6 +47,46 @@ pub(super) async fn query_disks(
     .await
 }
 
+pub(super) async fn query_dae(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path((node_id, view)): Path<(String, String)>,
+) -> Response {
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+    let mut response = async {
+        let (sid, _) = match require_session(&state, &headers) {
+            Ok(auth) => auth,
+            Err(response) => return response,
+        };
+        let Some(index) = crate::snapshot::dae_view_index(&view) else {
+            return json_error(StatusCode::BAD_REQUEST, "invalid_view");
+        };
+        let Ok(_reader) = READERS.try_acquire() else {
+            return request_error(QueryError::Busy);
+        };
+        let (conn_id, peer) = match state.nodes.dae_peer(&node_id) {
+            Ok(peer) => peer,
+            Err(error) => return request_error(error),
+        };
+        let result = peer.dae_snapshot(index, &view).await;
+        if state.sessions.get(&sid).is_none() {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid or expired session");
+        }
+        if !state.nodes.supports_dae_on(&node_id, &conn_id) {
+            return request_error(QueryError::Offline);
+        }
+        match result {
+            Ok(snapshot) => Json(snapshot).into_response(),
+            Err(error) => request_error(error),
+        }
+    }
+    .await;
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 pub(super) async fn query_users(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -244,14 +284,18 @@ impl From<DiskResponse> for DiskResponseDto {
 
 pub(super) fn request_error(error: QueryError) -> Response {
     let status = match error {
-        QueryError::Denied | QueryError::PermissionDenied => StatusCode::FORBIDDEN,
+        QueryError::Denied | QueryError::PermissionDenied | QueryError::Disabled => {
+            StatusCode::FORBIDDEN
+        }
         QueryError::NotFound => StatusCode::NOT_FOUND,
         QueryError::Offline | QueryError::Unavailable | QueryError::Unconfigured => {
             StatusCode::SERVICE_UNAVAILABLE
         }
         QueryError::Unsupported => StatusCode::NOT_IMPLEMENTED,
         QueryError::Busy => StatusCode::TOO_MANY_REQUESTS,
-        QueryError::Failed => StatusCode::BAD_GATEWAY,
+        QueryError::Failed | QueryError::InvalidResponse | QueryError::TooLarge => {
+            StatusCode::BAD_GATEWAY
+        }
         QueryError::Timeout => StatusCode::GATEWAY_TIMEOUT,
     };
     json_error(status, error.code())

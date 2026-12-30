@@ -60,7 +60,28 @@ export function DaeRuntime({ snapshot, previous, onService }: {
 }) {
   const overview = snapshot.overview;
   if (!overview) return null;
-  const { runtime } = overview;
+  const { runtime, process } = overview;
+  if (process) {
+    const api = {
+      unconfigured: "未检测到可用的原生 API",
+      permission_denied: "需要配置 API 密钥或检查密钥文件权限",
+      unsupported: "原生 API 版本不兼容",
+    }[process.api_status];
+    return <div className="page-stack">
+      <div className="topbar">
+        <h2 className="section-title">本机进程</h2>
+        <Button variant="ghost" size="small" onClick={onService}>查看 dae 服务日志</Button>
+      </div>
+      <Facts values={[
+        ["运行状态", "运行中"],
+        ["进程 ID", process.pid],
+        ["运行时长", process.uptime_seconds == null ? null : formatDurationSecs(process.uptime_seconds)],
+        ["常驻内存", bytes(process.rss_bytes)],
+        ["线程数", process.threads],
+      ]} />
+      <p className="muted dae-note">{api}。接口可读后将自动显示出站组、代理节点和流量，并开始采集历史。</p>
+    </div>;
+  }
   const facts: [string, ReactNode][] = [
     ["dae 版本", overview.version],
     ["运行状态", stateLabel(runtime?.state)],

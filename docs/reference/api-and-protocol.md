@@ -161,7 +161,7 @@ Hub 生成绑定 Web 会话和节点连接的 `actor`。凭据和配置不得写
 
 双方协商 `supports_dae`，按节点连接、请求 ID 和视图校验。只接受 `overview`、`connections`、`dns` 和 `diagnostics`。Hub 合并同视图并发查询。Agent 的原生请求仅发往本机固定端点，单轮网络超时 1.5 秒，上游单响应最多 2 MiB。传回 Hub 的快照 JSON 最多 512 KiB。概览最多显示 256 个节点和 128 个组。连接按 TCP 和 UDP 各取最多 100 条，DNS 缓存和记录各 100 条。诊断手动刷新间隔至少 15 秒。
 
-响应包含 `view`、`collected_at_ms`、`truncated`、`errors` 及同名视图数据。某一来源失败时 `errors` 仅包含分区和错误码。整体失败可返回 `disabled`、`denied`、`unsupported`、`offline`、`unavailable`、`busy`、`timeout`、`too_large` 或 `invalid_response`。详见[本机授权和统计口径](../guide/dae)。
+响应包含 `view`、`collected_at_ms`、`truncated`、`errors` 及同名视图数据。某一来源失败时 `errors` 仅包含分区和错误码。自动模式尚未发现服务时返回 `not_found`，需要密钥时可返回 `permission_denied`。如仅能读取进程状态，`overview.process` 包含 PID、运行时长、内存、线程数和 API 状态，`runtime` 为空且不生成历史指标。其他整体失败可返回 `disabled`、`denied`、`unsupported`、`offline`、`unavailable`、`busy`、`timeout`、`too_large` 或 `invalid_response`。详见[本机授权和统计口径](../guide/dae)。
 
 历史目录与切换查询均接收 `start_ms`、`end_ms`。用目录中的 `labels_json` 精确查询 `/history` 的 `dae.node.latency_ms`、`dae.node.availability` 或 `dae.outbound.upload_bytes_rate`、`dae.outbound.download_bytes_rate`。可用率用 `ratio_num / ratio_den`，分母为零时留空。切换查询按左闭右开区间返回 `events` 和 `truncated`，最多 500 条，每条包含观测时间、组、协议及变化前后的节点。
 

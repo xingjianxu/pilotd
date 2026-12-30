@@ -66,6 +66,14 @@ impl DaeCollector {
             self.previous = None;
             return CollectOutput::degraded(vec![], "dae runtime unavailable".into());
         };
+        if overview.process.is_some() {
+            self.previous = None;
+            return CollectOutput {
+                coverage: CoverageState::Partial,
+                reason: "dae process only".into(),
+                ..CollectOutput::ok(Vec::new())
+            };
+        }
         let Some(runtime) = overview.runtime.as_ref().filter(|r| {
             r.state == "running" && !r.instance_id.is_empty() && !r.generation_id.is_empty()
         }) else {
@@ -189,6 +197,15 @@ impl Collector for DaeCollector {
             Ok(snapshot) => Ok(self.observe(ctx, &snapshot)),
             Err(code) => {
                 self.previous = None;
+                if code == "not_found" {
+                    // No local service is an ordinary idle tick. Keep discovery
+                    // scheduled, with no measurements and no degraded alert.
+                    return Ok(CollectOutput {
+                        coverage: CoverageState::Unavailable,
+                        reason: "dae awaiting discovery".into(),
+                        ..CollectOutput::ok(Vec::new())
+                    });
+                }
                 Ok(CollectOutput::degraded(
                     vec![],
                     format!("dae overview {code}"),

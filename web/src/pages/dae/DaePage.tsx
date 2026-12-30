@@ -59,7 +59,7 @@ function DaeLiveView({
   tab, view, group, onGroup, onShowGroup, nodeNames, onOverview, nextReadAt,
 }: LiveProps) {
   const [frame, setFrame] = useState<Frame>();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ message: string; waiting: boolean }>();
   const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -69,7 +69,7 @@ function DaeLiveView({
   useEffect(() => {
     if (!available) {
       setFrame(undefined);
-      setError("");
+      setError(undefined);
     }
     if (!available || paused) {
       setLoading(false);
@@ -88,12 +88,15 @@ function DaeLiveView({
         if (signal.aborted || document.hidden) return;
         if (snapshot.view !== view) throw new ApiError(502, "invalid_response");
         setFrame((current) => ({ snapshot, previous: current?.snapshot }));
-        setError("");
+        setError(undefined);
         if (snapshot.overview) onOverview(snapshot.overview);
       } catch (cause) {
         if (signal.aborted || document.hidden) return;
         setFrame(undefined);
-        setError(daeErrorLabel(cause));
+        setError({
+          message: daeErrorLabel(cause),
+          waiting: cause instanceof ApiError && cause.message === "not_found",
+        });
         retry = retry && retryDae(cause);
       } finally {
         if (!signal.aborted) {
@@ -158,7 +161,7 @@ function DaeLiveView({
     {!online && <Alert tone="warning" title="节点离线，实时 dae 数据暂不可用。" />}
     {online && !connected && <Alert tone="info" title="正在恢复监控连接。" />}
     {available && error && <>
-      <Alert tone="warning" title={error} />
+      <Alert tone={error.waiting ? "info" : "warning"} title={error.message} />
       {view === "overview" && <Button size="small" variant="ghost" onClick={onService}>查看 dae 服务日志</Button>}
     </>}
     {available && loading && !snapshot && <p className="muted" role="status">正在读取 dae 数据…</p>}
@@ -167,9 +170,9 @@ function DaeLiveView({
         {snapshot.errors.map(({ section, code }) => <Alert key={section} tone="warning"
           title={`${sectionNames[section] ?? "部分数据"} · ${daeErrorLabel(new ApiError(502, code))}`} />)}
       </div>}
-      {tab === "overview" && <DaeRuntime snapshot={snapshot} previous={frame?.previous} onService={onService} />}
-      {tab === "groups" && snapshot.overview && <DaeGroups snapshot={snapshot} previous={frame?.previous} onGroup={onShowGroup} />}
-      {tab === "nodes" && snapshot.overview && <DaeNodes overview={snapshot.overview} group={group} onGroup={onGroup} />}
+      {(tab === "overview" || snapshot.overview?.process) && <DaeRuntime snapshot={snapshot} previous={frame?.previous} onService={onService} />}
+      {tab === "groups" && snapshot.overview && !snapshot.overview.process && <DaeGroups snapshot={snapshot} previous={frame?.previous} onGroup={onShowGroup} />}
+      {tab === "nodes" && snapshot.overview && !snapshot.overview.process && <DaeNodes overview={snapshot.overview} group={group} onGroup={onGroup} />}
       {tab === "connections" && snapshot.connections && <DaeConnections data={snapshot.connections}
         initialFilter={initialFilter} nodeNames={nodeNames} />}
       {tab === "dns" && snapshot.dns && <DaeDns data={snapshot.dns} />}

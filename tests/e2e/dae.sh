@@ -64,6 +64,18 @@ wait_for() {
   jq -c '{view,error,errors,truncated}' "$root/last-response" >&2 || true
   return 1
 }
+wait_for_discovery() {
+  local mode="$1" deadline=$((SECONDS + 15))
+  while (( SECONDS < deadline )); do
+    if [[ -f "$root/requests" ]] && grep -Fxq "$mode discovery" "$root/requests"; then
+      return
+    fi
+    api --no-fail -o /dev/null "$view/overview" || true
+    sleep .25
+  done
+  echo "Expected an anonymous discovery request in mode $mode" >&2
+  return 1
+}
 set_mode() {
   printf '%s\n' "$1" >"$root/mode.new"
   mv "$root/mode.new" "$root/mode"
@@ -93,12 +105,6 @@ if [[ -n "${PILOTD_TEST_DAE_OLD_AGENT:-}" ]]; then
   stop_agent
   wait_for "$view/overview" '.error == "offline"'
 fi
-start_agent
-wait_for "$view/overview" '.error == "disabled"'
-test ! -s "$root/requests"
-stop_agent
-wait_for "$view/overview" '.error == "offline"'
-
 cat >>"$root/etc/agent.toml" <<CONF
 
 [collector]
@@ -108,10 +114,7 @@ systemd_units = []
 interval_ms = 10000
 
 [dae]
-enabled = true
 address = "127.0.0.1:$dae_port"
-token_file = "$root/etc/dae.token"
-allow_details = false
 CONF
 sed 's/^address = "127\.0\.0\.1:/address = "192.0.2.20:/' "$root/etc/agent.toml" >"$root/etc/nonloopback.toml"
 if "$root/bin/pilotd-agent" --check-config --syntax-only --config "$root/etc/nonloopback.toml" >"$root/invalid-config.log" 2>&1; then
@@ -128,8 +131,34 @@ overview_valid='.view == "overview" and .collected_at_ms > 0 and (.errors | leng
   and any(.overview.nodes[]; .id == "n_abcdef123456" and any(.health[];
     .transport == "udp" and .purpose == "dns" and .ip_version == "6"
     and .state == "unavailable" and .latency_ms == null))'
+
+range="start_ms=$(date -d '2 minutes ago' +%s000)&end_ms=$(date -d '5 minutes' +%s000)"
+encode_labels() {
+  jq -rn --arg labels "$1" '$labels | @uri'
+}
+tcp_labels="$(encode_labels '{"ip_version":"4","node_id":"n_edcba9876543","protocol":"tcp","purpose":"data"}')"
+udp_labels="$(encode_labels '{"ip_version":"6","node_id":"n_abcdef123456","protocol":"udp","purpose":"dns"}')"
+outbound_labels="$(encode_labels '{"kind":"group","outbound":"Test auto outbound"}')"
+history="$node/history?$range"
+tcp_history="$history&metric_ids=dae.node.latency_ms&labels_json=$tcp_labels"
+udp_history="$history&metric_ids=dae.node.availability&labels_json=$udp_labels"
+outbound_history="$history&metric_ids=dae.outbound.upload_bytes_rate,dae.outbound.download_bytes_rate&labels_json=$outbound_labels"
+selections="$view/selections?$range"
+
+# The address is reserved and the listener has not opened. Let discovery
+# recover on the same Agent when a service appears and then becomes dae.
 start_agent
-wait_for "$view/overview" "$overview_valid"
+wait_for "$view/overview" '.error == "not_found" or .error == "unconfigured"'
+set_mode foreign
+touch "$root/dae.listen"
+wait_for_discovery foreign
+wait_for "$view/overview" '.error == "not_found"'
+if [[ -n "${PILOTD_PLAYWRIGHT_CORE:-}" && -n "${PILOTD_CHROMIUM:-}" ]]; then
+  node tests/e2e/dae-browser.cjs "$origin" "$root"
+else
+  set_mode anonymous
+fi
+wait_for "$view/overview" "${overview_valid/37.5/41.25}"
 assert_safe_response
 for section in connections dns diagnostics; do
   wait_for "$view/$section" '.error == "denied"'
@@ -138,9 +167,60 @@ if grep -Eq ' (connections|dns/|datapath|rules)' "$root/requests"; then
   echo "The dae service received a request for locally disabled details" >&2
   exit 1
 fi
+wait_for "$tcp_history" 'any(.series[].points[]; .weighted_mean == 41.25)' 45
 stop_agent
 wait_for "$view/overview" '.error == "offline"'
-sed -i 's/^allow_details = false/allow_details = true/' "$root/etc/agent.toml"
+
+set_mode initial
+start_agent
+wait_for_discovery initial
+wait_for "$view/overview" '.error == "permission_denied"'
+assert_safe_response
+stop_agent
+wait_for "$view/overview" '.error == "offline"'
+
+# A configured token alone keeps discovery automatic. Discovery of unrelated
+# or invalid endpoints must neither send the token nor request native data.
+printf 'token_file = "%s"\n' "$root/etc/dae.token" >>"$root/etc/agent.toml"
+set_mode missing_discovery
+start_agent
+for mode in missing_discovery malformed_discovery incompatible_discovery foreign; do
+  set_mode "$mode"
+  wait_for_discovery "$mode"
+  if [[ "$mode" == incompatible_discovery ]]; then
+    wait_for "$view/overview" '.error == "unsupported"'
+  else
+    wait_for "$view/overview" '.error == "not_found"'
+  fi
+done
+set_mode protected
+wait_for "$view/overview" "${overview_valid/37.5/39.25}"
+assert_safe_response
+wait_for_discovery protected
+grep -Fxq 'protected runtime' "$root/requests"
+set_mode closed
+# The daemon can stop advertising its API while the Agent stays up.
+wait_for_discovery closed
+wait_for "$view/overview" '.error == "not_found" or .error == "unconfigured"'
+stop_agent
+wait_for "$view/overview" '.error == "offline"'
+
+# Explicit disable must make zero requests even with a valid local endpoint.
+printf 'enabled = false\n' >>"$root/etc/agent.toml"
+set_mode disabled_check
+start_agent
+wait_for "$view/overview" '.error == "disabled"'
+stop_agent
+wait_for "$view/overview" '.error == "offline"'
+if grep -q '^disabled_check ' "$root/requests"; then
+  echo "The dae service received requests while explicitly disabled" >&2
+  exit 1
+fi
+
+# Force-on retains the existing authorization, detail and failure behavior.
+sed -i 's/^enabled = false/enabled = true/' "$root/etc/agent.toml"
+printf 'allow_details = true\n' >>"$root/etc/agent.toml"
+set_mode initial
 start_agent
 wait_for "$view/overview" "$overview_valid"
 test "$(api --no-fail -X POST -o /dev/null -w '%{http_code}' "$view/connections")" = 405
@@ -172,20 +252,8 @@ assert_safe_response
 wait_for "$view/diagnostics" "$diagnostics_valid"
 assert_safe_response
 
-range="start_ms=$(date -d '2 minutes ago' +%s000)&end_ms=$(date -d '5 minutes' +%s000)"
-encode_labels() {
-  jq -rn --arg labels "$1" '$labels | @uri'
-}
-tcp_labels="$(encode_labels '{"ip_version":"4","node_id":"n_edcba9876543","protocol":"tcp","purpose":"data"}')"
-udp_labels="$(encode_labels '{"ip_version":"6","node_id":"n_abcdef123456","protocol":"udp","purpose":"dns"}')"
-outbound_labels="$(encode_labels '{"kind":"group","outbound":"Test auto outbound"}')"
-history="$node/history?$range"
-tcp_history="$history&metric_ids=dae.node.latency_ms&labels_json=$tcp_labels"
-udp_history="$history&metric_ids=dae.node.availability&labels_json=$udp_labels"
-outbound_history="$history&metric_ids=dae.outbound.upload_bytes_rate,dae.outbound.download_bytes_rate&labels_json=$outbound_labels"
-selections="$view/selections?$range"
 # Wait for committed results before altering the daemon's observable state.
-wait_for "$tcp_history" 'any(.series[].points[]; .weighted_mean == 37.5)' 45
+wait_for "$tcp_history" 'any(.series[].points[]; .min_val == 37.5)' 45
 wait_for "$udp_history" 'any(.series[].points[]; .ratio_den > 0 and .ratio_num == 0)'
 wait_for "$outbound_history" 'any(.series[]; .metric_id == "dae.outbound.upload_bytes_rate" and
   any(.points[]; .effective_rate_per_sec > 0 and .effective_rate_per_sec < 1200))'
@@ -247,4 +315,4 @@ if contains_private "$root/data" "$root/run" "$root/logs" ||
   echo "dae credentials or connection details leaked into persistent data" >&2
   exit 1
 fi
-echo "dae read-only snapshots, permissions, history, faults and recovery E2E PASS"
+echo "dae discovery, read-only snapshots, permissions, history, faults and recovery E2E PASS"

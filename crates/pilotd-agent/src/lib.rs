@@ -263,8 +263,12 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
         Box::new(lan_clients_collector),
         Box::new(domain_attr_collector),
     ];
-    if cfg.dae.enabled {
-        collectors.push(Box::new(DaeCollector::new(cfg.dae.clone())));
+    // Keep automatic discovery scheduled even if dae starts later. A local
+    // interval floor above the history limit must not prevent Agent startup.
+    if cfg.dae.enabled != Some(false)
+        && cfg.limits.min_interval_ms <= u64::from(pilotd_proto::dae_history::MAX_INTERVAL_MS)
+    {
+        collectors.push(Box::new(DaeCollector::new(cfg.dae_monitor())));
     }
     collectors
 }

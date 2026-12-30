@@ -872,7 +872,9 @@ export function NodeDetailPage({
         title: "状态",
         dataIndex: "state",
         width: 120,
-        render: (_v, m) => <Tag tone={m.state === "ok" ? "success" : m.state === "error" ? "error" : m.state === "degraded" ? "warning" : "neutral"}>{formatModuleStateLabel(m.state)}</Tag>,
+        render: (_v, m) => m.module_id === "dae" && m.state === "ok" && m.coverage === "unavailable"
+          ? <Tag tone="neutral">等待发现</Tag>
+          : <Tag tone={m.state === "ok" ? "success" : m.state === "error" ? "error" : m.state === "degraded" ? "warning" : "neutral"}>{formatModuleStateLabel(m.state)}</Tag>,
       },
       {
         key: "coverage", compact: "summary",
@@ -907,7 +909,9 @@ export function NodeDetailPage({
         title: "说明",
         dataIndex: "reason",
         width: 260,
-        render: (_v, m) => <span className="muted">{m.reason || "—"}</span>,
+        render: (_v, m) => <span className="muted">{m.module_id === "dae" && m.reason === "dae awaiting discovery"
+          ? "服务可用后自动采集" : m.module_id === "dae" && m.reason === "dae process only"
+            ? "已监测进程，等待原生 API 可用" : m.reason || "—"}</span>,
       },
     ],
     [],

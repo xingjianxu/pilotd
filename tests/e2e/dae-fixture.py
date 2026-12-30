@@ -25,6 +25,7 @@ ALLOWED_QUERIES = {
     "dns/log": {"limit"},
     "datapath": {"detail"},
 }
+REJECTED_DISCOVERY = {"foreign", "missing_discovery", "malformed_discovery", "incompatible_discovery"}
 ROUTES = {
     "version", "runtime", "runtime/outbounds", "groups", "nodes", "connections",
     "dns/cache", "dns/log", "dns/rules", "datapath", "rules",
@@ -128,7 +129,8 @@ def snapshot(route, mode):
             "observed_at": now, "next_cursor": None,
             "nodes": [] if mode == "empty" else [
                 node(FIRST, "First fixture relay", now,
-                     {"rollback": 71.0, "restart": 79.0}.get(mode, 37.5), mode == "switch"),
+                     {"anonymous": 41.25, "protected": 39.25, "rollback": 71.0,
+                      "restart": 79.0}.get(mode, 37.5), mode == "switch"),
                 node(SECOND, "Second fixture relay", now, 16.25, True),
             ],
         }
@@ -246,8 +248,34 @@ class Handler(BaseHTTPRequestHandler):
             # The timeout and oversize tests intentionally abandon the response.
             pass
 
+    def discover(self, mode):
+        if self.headers.get("Authorization") is not None:
+            self.audit("unexpected_discovery_auth")
+            self.send_body(400, b"{}")
+            return
+        self.audit(f"{mode} discovery")
+        if mode in {"missing_discovery", "closed"}:
+            self.send_body(404, b"{}")
+            return
+        if mode == "malformed_discovery":
+            self.send_body(200, b'{"name":')
+            return
+        discovery = {
+            "name": "foreign/control" if mode == "foreign" else "daeuniverse/native",
+            "api_major": 2 if mode == "incompatible_discovery" else 1,
+            "auth": {"mode": "token", "setup_required": False},
+        }
+        if mode == "anonymous":
+            discovery["base_path"] = "/api/v1"
+            discovery["auth"]["anonymous_loopback"] = True
+        self.send_body(200, json.dumps(discovery).encode())
+
     def do_GET(self):
         target = urlsplit(self.path)
+        mode = STATE.joinpath("mode").read_text().strip()
+        if target.path == "/api" and not (target.scheme or target.netloc or target.query):
+            self.discover(mode)
+            return
         route = target.path.removeprefix("/api/v1/")
         query = parse_qs(target.query, keep_blank_values=True)
         if (target.scheme or target.netloc or not target.path.startswith("/api/v1/")
@@ -255,11 +283,20 @@ class Handler(BaseHTTPRequestHandler):
             self.audit("unexpected_route")
             self.send_body(404, b"{}")
             return
-        if self.headers.get("Authorization") != "Bearer " + TOKEN:
+        auth = self.headers.get("Authorization")
+        if mode in REJECTED_DISCOVERY:
+            self.audit("unexpected_native_request")
+            self.send_body(404, b"{}")
+            return
+        if mode == "anonymous":
+            if auth is not None:
+                self.audit("unexpected_anonymous_auth")
+                self.send_body(400, b"{}")
+                return
+        elif auth != "Bearer " + TOKEN:
             self.audit("missing_auth")
             self.send_body(401, b"{}")
             return
-        mode = STATE.joinpath("mode").read_text().strip()
         self.audit(f"{mode} {route}")
         if route == "runtime":
             if mode == "redirect":
@@ -291,6 +328,14 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = reject_method
 
 
-with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-    STATE.joinpath("dae.port").write_text(str(server.server_port))
+# Reserve the test port before the Agent starts. Until listen begins, socket
+# connections fail and the operating system keeps the address assigned here.
+with ThreadingHTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False) as server:
+    server.server_bind()
+    ready = STATE.joinpath("dae.port.new")
+    ready.write_text(str(server.server_port))
+    ready.rename(STATE.joinpath("dae.port"))
+    while not STATE.joinpath("dae.listen").exists():
+        time.sleep(.05)
+    server.server_activate()
     server.serve_forever()

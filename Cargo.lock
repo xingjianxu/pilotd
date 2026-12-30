@@ -1409,6 +1409,8 @@ version = "0.1.0"
 dependencies = [
  "aya",
  "futures-util",
+ "http-body-util",
+ "hyper",
  "hyper-util",
  "libc",
  "pilotd-ebpf-common",

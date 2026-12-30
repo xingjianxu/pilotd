@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub struct AgentConfig {
     #[serde(default)]
     pub process: ProcessConfig,
     #[serde(default)]
+    pub dae: DaeConfig,
+    #[serde(default)]
     pub packages: pilotd_packages::Policy,
     #[serde(default)]
     pub limits: LimitsConfig,
@@ -44,6 +47,32 @@ pub struct AgentConfig {
     pub transport: TransportBufferConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaeConfig {
+    pub enabled: bool,
+    pub address: SocketAddr,
+    pub token_file: Option<PathBuf>,
+    pub allow_details: bool,
+}
+
+impl Default for DaeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 9527)),
+            token_file: None,
+            allow_details: false,
+        }
+    }
+}
+
+impl DaeConfig {
+    pub(crate) fn has_local_address(&self) -> bool {
+        self.address.ip().is_loopback() && self.address.port() != 0
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -708,6 +737,21 @@ impl AgentConfig {
     }
 
     pub fn validate(&self, syntax_only: bool) -> Result<(), ConfigError> {
+        if !self.dae.has_local_address() {
+            return Err(ConfigError::Invalid(
+                "dae.address must be a numeric loopback address with a nonzero port".into(),
+            ));
+        }
+        if self
+            .dae
+            .token_file
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ConfigError::Invalid(
+                "dae.token_file must be absolute".into(),
+            ));
+        }
         if self.policy.allow_shell && !self.policy.shell_socket.is_absolute() {
             return Err(ConfigError::Invalid(
                 "policy.shell_socket must be absolute".into(),
@@ -778,6 +822,7 @@ impl AgentConfig {
                         | "ebpf_net"
                         | "lan_clients"
                         | "domain_attr"
+                        | "dae"
                 ) || m.interval_ms == Some(0)
                     || m.realtime_interval_ms == Some(0)
             })
@@ -1036,5 +1081,34 @@ uds_path = "/run/pilotd/hub.sock"
             cfg.hub.server_name = Some("proxy".into());
             assert_eq!(cfg.validate(true).is_ok(), valid && transport == "tls");
         }
+    }
+}
+
+#[cfg(test)]
+mod dae_config_tests {
+    use super::*;
+
+    #[test]
+    fn dae_requires_local_authorization_and_a_numeric_endpoint() {
+        const HUB: &str = "[hub]\ntransport = 'uds'\nuds_path = '/run/pilotd/hub.sock'\n";
+        let defaults: AgentConfig = toml::from_str(HUB).unwrap();
+        assert!(!defaults.dae.enabled);
+        assert!(!defaults.dae.allow_details);
+        for address in ["127.0.0.1:9527", "[::1]:9527"] {
+            let cfg: AgentConfig = toml::from_str(&format!(
+                "{HUB}\n[dae]\nenabled = true\naddress = '{address}'"
+            ))
+            .unwrap();
+            assert!(cfg.validate(true).is_ok());
+        }
+        for address in ["0.0.0.0:9527", "192.0.2.1:9527", "[::]:9527", "127.0.0.1:0"] {
+            let cfg: AgentConfig = toml::from_str(&format!(
+                "{HUB}\n[dae]\nenabled = true\naddress = '{address}'"
+            ))
+            .unwrap();
+            assert!(cfg.validate(true).is_err());
+        }
+        let named = format!("{HUB}\n[dae]\nenabled = true\naddress = 'localhost:9527'");
+        assert!(toml::from_str::<AgentConfig>(&named).is_err());
     }
 }

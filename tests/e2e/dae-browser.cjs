@@ -24,6 +24,8 @@ async function exerciseCrossLinks(page, view) {
   await view("域名流量").click();
   await view(`查看 ${domain} 的 dae 代理连接`).click();
   await page.getByText(domain, { exact: true }).first().waitFor();
+  await page.getByText(`域名 ${domain}`, { exact: true }).waitFor();
+  assert.equal(await page.getByText(/2001:db8::10/).count(), 0);
   const fromDomain = new URL(page.url());
   assert.equal(fromDomain.pathname, daePage);
   assert.ok(!fromDomain.href.includes(domain));
@@ -44,10 +46,13 @@ async function exerciseCrossLinks(page, view) {
   await page.locator(".device-link").filter({ hasText: device.hostname }).click();
   await view("查看 dae 代理连接").click();
   await page.getByText(domain, { exact: true }).first().waitFor();
+  await page.getByText(`源 IP ${sourceIp}`, { exact: true }).waitFor();
   const fromDevice = new URL(page.url());
   assert.equal(fromDevice.pathname, daePage);
   assert.ok(!fromDevice.href.includes(sourceIp));
   assert.equal(await page.getByText(/2001:db8::10/).count(), 0);
+  await view("清除关联筛选").click();
+  await page.getByText(/2001:db8::10/).first().waitFor();
 }
 
 async function run() {

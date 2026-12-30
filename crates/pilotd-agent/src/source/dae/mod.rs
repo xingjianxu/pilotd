@@ -98,7 +98,13 @@ fn read_overview(config: &DaeConfig) -> Result<Snapshot, &'static str> {
             collected_at_ms: now_ms(),
             ..Snapshot::default()
         };
-        overview::read(&Client::new(config)?, &mut snapshot)?;
+        let result = Client::new(config).and_then(|client| overview::read(&client, &mut snapshot));
+        if let Err(code) = result {
+            let process = discovery::process_overview(config, code).ok_or(code)?;
+            snapshot.overview = Some(process);
+            snapshot.errors.clear();
+            snapshot.truncated = false;
+        }
         if !snapshot.validate("overview") {
             return Err("invalid_response");
         }
@@ -138,10 +144,15 @@ impl Client {
             token: None,
             deadline: Instant::now() + ROUND_TIMEOUT,
         };
-        if config.enabled.is_none() {
-            discovery::check(&client, config.token_file.is_some())?;
+        let use_token = if config.enabled.is_none() {
+            discovery::requires_token(&client)?
+        } else {
+            config.token_file.is_some()
+        };
+        if use_token {
+            let path = config.token_file.as_deref().ok_or("permission_denied")?;
+            client.token = Some(read_token(path)?);
         }
-        client.token = config.token_file.as_deref().map(read_token).transpose()?;
         Ok(client)
     }
 
@@ -485,6 +496,8 @@ mod tests {
         });
         let (mut config, worker) = fixture(replies);
         config.enabled = None;
+        // An anonymous endpoint does not need access to a configured key.
+        config.token_file = Some("/unreadable/dae.token".into());
         assert_eq!(read(&config, "dns").unwrap_err(), "denied");
         let data = read(&config, "overview").unwrap().overview.unwrap();
         assert_eq!(data.version.as_deref(), Some("v2.1.3"));

@@ -66,6 +66,14 @@ impl DaeCollector {
             self.previous = None;
             return CollectOutput::degraded(vec![], "dae runtime unavailable".into());
         };
+        if overview.process.is_some() {
+            self.previous = None;
+            return CollectOutput {
+                coverage: CoverageState::Partial,
+                reason: "dae process only".into(),
+                ..CollectOutput::ok(Vec::new())
+            };
+        }
         let Some(runtime) = overview.runtime.as_ref().filter(|r| {
             r.state == "running" && !r.instance_id.is_empty() && !r.generation_id.is_empty()
         }) else {

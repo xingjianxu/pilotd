@@ -549,7 +549,7 @@ async fn run_transport_loop(
         let dae_task = hello_ack.supports_dae.then(|| {
             tokio::spawn(
                 dae.clone()
-                    .run_dae(client.clone(), conn_id.clone(), cfg.dae.clone()),
+                    .run_dae(client.clone(), conn_id.clone(), cfg.dae_monitor()),
             )
         });
         let users_task = hello_ack.supports_users.then(|| {

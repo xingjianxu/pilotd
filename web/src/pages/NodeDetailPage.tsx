@@ -909,7 +909,9 @@ export function NodeDetailPage({
         title: "说明",
         dataIndex: "reason",
         width: 260,
-        render: (_v, m) => <span className="muted">{m.reason || "—"}</span>,
+        render: (_v, m) => <span className="muted">{m.module_id === "dae" && m.reason === "dae awaiting discovery"
+          ? "服务可用后自动采集" : m.module_id === "dae" && m.reason === "dae process only"
+            ? "已监测进程，等待原生 API 可用" : m.reason || "—"}</span>,
       },
     ],
     [],

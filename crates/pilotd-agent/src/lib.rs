@@ -268,7 +268,7 @@ pub fn build_default_collectors(cfg: &AgentConfig) -> Vec<Box<dyn Collector>> {
     if cfg.dae.enabled != Some(false)
         && cfg.limits.min_interval_ms <= u64::from(pilotd_proto::dae_history::MAX_INTERVAL_MS)
     {
-        collectors.push(Box::new(DaeCollector::new(cfg.dae.clone())));
+        collectors.push(Box::new(DaeCollector::new(cfg.dae_monitor())));
     }
     collectors
 }

@@ -170,9 +170,9 @@ function DaeLiveView({
         {snapshot.errors.map(({ section, code }) => <Alert key={section} tone="warning"
           title={`${sectionNames[section] ?? "部分数据"} · ${daeErrorLabel(new ApiError(502, code))}`} />)}
       </div>}
-      {tab === "overview" && <DaeRuntime snapshot={snapshot} previous={frame?.previous} onService={onService} />}
-      {tab === "groups" && snapshot.overview && <DaeGroups snapshot={snapshot} previous={frame?.previous} onGroup={onShowGroup} />}
-      {tab === "nodes" && snapshot.overview && <DaeNodes overview={snapshot.overview} group={group} onGroup={onGroup} />}
+      {(tab === "overview" || snapshot.overview?.process) && <DaeRuntime snapshot={snapshot} previous={frame?.previous} onService={onService} />}
+      {tab === "groups" && snapshot.overview && !snapshot.overview.process && <DaeGroups snapshot={snapshot} previous={frame?.previous} onGroup={onShowGroup} />}
+      {tab === "nodes" && snapshot.overview && !snapshot.overview.process && <DaeNodes overview={snapshot.overview} group={group} onGroup={onGroup} />}
       {tab === "connections" && snapshot.connections && <DaeConnections data={snapshot.connections}
         initialFilter={initialFilter} nodeNames={nodeNames} />}
       {tab === "dns" && snapshot.dns && <DaeDns data={snapshot.dns} />}

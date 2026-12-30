@@ -31,12 +31,24 @@ pub struct SectionError {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<LocalProcess>,
     pub version: Option<String>,
     pub runtime: Option<Runtime>,
     pub counter_since: Option<String>,
     pub outbounds: Vec<Outbound>,
     pub groups: Vec<Group>,
     pub nodes: Vec<Node>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalProcess {
+    pub pid: u32,
+    pub uptime_seconds: Option<u64>,
+    pub rss_bytes: Option<u64>,
+    pub threads: u32,
+    pub api_status: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -275,6 +287,20 @@ impl SectionError {
 
 impl Overview {
     fn valid(&self) -> bool {
+        if let Some(process) = &self.process {
+            return process.pid > 0
+                && process.threads > 0
+                && matches!(
+                    process.api_status.as_str(),
+                    "unconfigured" | "permission_denied" | "unsupported"
+                )
+                && self.runtime.is_none()
+                && self.version.is_none()
+                && self.counter_since.is_none()
+                && self.groups.is_empty()
+                && self.nodes.is_empty()
+                && self.outbounds.is_empty();
+        }
         optional(&[&self.version, &self.counter_since])
             && self.runtime.as_ref().is_some_and(|r| {
                 [
@@ -456,6 +482,28 @@ mod tests {
         s.errors.clear();
         s.dns.as_mut().unwrap().entries = vec![CacheEntry::default(); MAX_ROWS + 1];
         assert!(!s.validate("dns"));
+    }
+
+    #[test]
+    fn local_process_cannot_claim_native_traffic_or_arbitrary_errors() {
+        let mut data = Overview {
+            process: Some(LocalProcess {
+                pid: 123,
+                threads: 2,
+                api_status: "unconfigured".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(data.valid());
+        data.runtime = Some(Runtime::default());
+        assert!(!data.valid());
+        data.runtime = None;
+        data.nodes.push(Node::default());
+        assert!(!data.valid());
+        data.nodes.clear();
+        data.process.as_mut().unwrap().api_status = "upstream error text".into();
+        assert!(!data.valid());
     }
 
     #[test]

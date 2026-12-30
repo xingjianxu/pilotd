@@ -42,7 +42,7 @@ impl ProcessDir {
         Self::open_under(Path::new("/proc"), pid)
     }
 
-    fn open_under(root: &Path, pid: u32) -> io::Result<Self> {
+    pub(crate) fn open_under(root: &Path, pid: u32) -> io::Result<Self> {
         if pid == 0 || i32::try_from(pid).is_err() {
             return Err(invalid_data());
         }
@@ -146,6 +146,19 @@ pub(crate) struct ProcessStat {
     pub(crate) nice: i64,
     pub(crate) priority: i64,
     pub(crate) last_cpu: Option<u32>,
+}
+
+impl ProcessStat {
+    pub(crate) fn uptime_seconds(&self) -> Option<u64> {
+        let start = ticks_ms(self.start_ticks, read_sysconf(libc::_SC_CLK_TCK)?);
+        let up = duration_ms(sample_clock(libc::CLOCK_BOOTTIME)?);
+        Some(up.checked_sub(start)? / 1_000)
+    }
+
+    pub(crate) fn resident_bytes(&self) -> Option<u64> {
+        self.rss_pages?
+            .checked_mul(read_sysconf(libc::_SC_PAGESIZE)?)
+    }
 }
 
 pub(crate) fn parse_stat(bytes: &[u8]) -> Option<ProcessStat> {

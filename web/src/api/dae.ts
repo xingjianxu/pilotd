@@ -59,6 +59,13 @@ export type DaeSnapshot = {
 };
 
 export type DaeOverview = {
+  process?: {
+    pid: number;
+    uptime_seconds: number | null;
+    rss_bytes: number | null;
+    threads: number;
+    api_status: "unconfigured" | "permission_denied" | "unsupported";
+  };
   version: string | null;
   runtime: {
     instance_id: string;

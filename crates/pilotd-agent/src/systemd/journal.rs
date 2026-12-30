@@ -375,3 +375,48 @@ pub(crate) fn login_events(
     }
     Ok(true)
 }
+
+/// Feed only local kernel messages to the on-demand firewall aggregator.
+/// No cursor, raw message or other field is retained after the callback.
+pub(crate) fn firewall_events(
+    since_secs: u64,
+    until_secs: u64,
+    mut visit: impl FnMut(&str),
+) -> Result<bool> {
+    let deadline = Instant::now() + std::time::Duration::from_millis(350);
+    let mut journal = Journal::open()?;
+    let api = journal.api;
+    unsafe {
+        if check_errno((api.sd_journal_has_runtime_files)(journal.raw))? == 0
+            && check_errno((api.sd_journal_has_persistent_files)(journal.raw))? == 0
+        {
+            return Err("unavailable");
+        }
+    }
+    journal.add_match("_TRANSPORT=kernel")?;
+    journal.seek(c"")?;
+    let mut partial = false;
+    for _ in 0..4096 {
+        if Instant::now() >= deadline {
+            return Ok(true);
+        }
+        if !journal.step(false)? {
+            return Ok(partial);
+        }
+        let mut micros = 0;
+        check_errno(unsafe { (api.sd_journal_get_realtime_usec)(journal.raw, &mut micros) })?;
+        let secs = micros / 1_000_000;
+        if secs < since_secs {
+            return Ok(partial);
+        }
+        let data = journal.data(c"MESSAGE")?;
+        if secs > until_secs || data.len() > MESSAGE_LIMIT || data == b"[truncated]" {
+            partial = true;
+            continue;
+        }
+        if let Ok(msg) = std::str::from_utf8(data) {
+            visit(msg);
+        }
+    }
+    Ok(true)
+}

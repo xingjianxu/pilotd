@@ -1,0 +1,26 @@
+.dae-panel,
+.dae-panel .dae-facts,
+.dae-connection-scope {
+  overflow-wrap: anywhere;
+}
+
+.dae-panel .dae-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-self: start;
+}
+
+.dae-panel .dae-facts,
+.dae-panel .dae-facts dd,
+.dae-panel .dae-note {
+  margin: 0;
+}
+
+.dae-panel .dae-facts dd {
+  font-weight: 600;
+}
+
+.dae-panel .dae-filters input {
+  max-width: 100%;
+}

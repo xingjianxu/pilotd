@@ -13,6 +13,7 @@ import {
   fetchNodeLanClientsHistory,
   fetchNodeProbes,
 } from "../api/client";
+import type { DaeConnectionFilter } from "../api/dae";
 import type { FollowJournal, WsConnectionState } from "../api/ws";
 import { ChartPanel } from "../components/charts/ChartPanel";
 import type {
@@ -122,6 +123,10 @@ function deviceField(value: string): string {
 
 const RemoteTerminal = lazy(() => import("./RemoteTerminal").catch(() => ({
   default: () => <p role="alert">终端加载失败，请保存草稿后刷新页面重试。</p>,
+})));
+
+const DaePage = lazy(() => import("./dae/DaePage").catch(() => ({
+  default: () => <p role="alert">dae 页面加载失败，请刷新重试。</p>,
 })));
 
 type RangePreset = "live" | "1h" | "24h" | "7d" | "30d" | "1y";
@@ -240,6 +245,15 @@ export function NodeDetailPage({
   onSubTabChange,
   onFlowPausedChange,
 }: Props) {
+  const [daeFilter, setDaeFilter] = useState<DaeConnectionFilter>();
+  useEffect(() => {
+    if (subTab !== "dae") setDaeFilter(undefined);
+  }, [subTab]);
+  function openDaeConnections(filter: DaeConnectionFilter) {
+    setDaeFilter(filter);
+    onSubTabChange("dae");
+  }
+
   const [clockTick, setClockTick] = useState(() => Date.now());
   const [processTarget, setProcessTarget] = useState<{ nodeId: string; target: ProcessTarget }>();
   useEffect(() => {
@@ -1345,7 +1359,14 @@ export function NodeDetailPage({
         ) : subTab === "domains" ? (
           domainsErr ? <Alert tone="error" title={domainsErr} />
           : !domains ? <span className="muted" role="status">正在读取域名流量…</span>
-          : <DomainsPanel data={domains} />
+          : <DomainsPanel data={domains} onDaeConnections={!domainsHistoryMode && node?.online
+            && wsState === "connected" ? (domain) => openDaeConnections({ domain }) : undefined} />
+        ) : subTab === "dae" ? (
+          <Suspense fallback={<span className="muted" role="status">正在加载 dae 页面…</span>}>
+            <DaePage nodeId={nodeId} theme={theme} online={node?.online === true}
+              connected={wsState === "connected"} hidden={pageHidden} initialFilter={daeFilter}
+              onService={() => openService("dae.service")} />
+          </Suspense>
         ) : subTab === "terminal" || subTab === "shell" ? (
           <Suspense fallback={<span className="muted">加载终端…</span>}>
             <RemoteTerminal key={nodeId + ":" + subTab} nodeId={nodeId} csrfToken={csrfToken}
@@ -1415,6 +1436,8 @@ export function NodeDetailPage({
         ? selectedLanRow?.row : undefined}
       nodeId={nodeId} days={lanDevice.days} tcReason={lanTcReason} hidden={pageHidden} theme={theme}
       onTitle={onLanDeviceTitle}
+      onDaeConnections={node?.online && wsState === "connected"
+        ? (sourceIps) => openDaeConnections({ sourceIps }) : undefined}
       rangeControl={<TrafficRange history={lanDevice.days > 0}
         days={lanDevice.days || detailHistoryDays || lanClientsRangeDays}
         onHistory={history => {

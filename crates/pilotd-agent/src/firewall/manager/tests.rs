@@ -98,6 +98,7 @@ fn staged_rollback_record_survives_restart_and_excludes_other_writers() {
         let mut next = store.state.clone();
         let candidate = installation(serde_json::from_value(config()).unwrap()).unwrap();
         next.pending = Some(Pending {
+            recreate: false,
             candidate,
             rollback_marker: token().unwrap(),
             confirm_by: now() + 60,

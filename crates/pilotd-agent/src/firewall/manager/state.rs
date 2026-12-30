@@ -63,6 +63,8 @@ impl Installed {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Pending {
+    #[serde(default)]
+    pub recreate: bool,
     pub candidate: Installed,
     pub rollback_marker: String,
     pub confirm_by: i64,

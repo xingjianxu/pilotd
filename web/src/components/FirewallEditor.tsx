@@ -15,6 +15,7 @@ export type FirewallManagementStatus = {
   config: FirewallConfig;
   pending: Pending | null;
   backup_available: boolean;
+  missing?: boolean;
   audit: AuditEvent[];
   error?: string;
 } | { enabled: false; error: string };
@@ -28,7 +29,7 @@ type Props = {
 };
 
 type Request =
-  | { action: "preview"; config: FirewallConfig }
+  | { action: "preview"; config: FirewallConfig; recreate?: boolean }
   | { action: "restore" }
   | { action: "apply" | "confirm" | "rollback"; ticket: string };
 type PreviewReply = {
@@ -147,7 +148,7 @@ function Editor({ nodeId, csrfToken, status, active, onRefresh }: Props) {
     if (active && ownTrial && remaining === 0) refresh.current();
   }, [active, ownTrial, remaining]);
 
-  const baseline = JSON.stringify(current?.enabled ? current.config : undefined);
+  const baseline = JSON.stringify(current?.enabled ? [!!current.missing, current.config] : undefined);
   const draftStale = !!draft && draft.baseline !== baseline;
   const ready = active && !!current?.enabled && !current.error && needsRefresh?.before !== status;
   const disabled = !ready || running != null;
@@ -206,14 +207,14 @@ function Editor({ nodeId, csrfToken, status, active, onRefresh }: Props) {
   }
 
   function review() {
-    if (!current?.enabled || !draft || draftStale || pending) return;
-    const config = candidate(draft.value);
+    if (!current?.enabled || (!draft && !current.missing) || draftStale || pending) return;
+    const config = draft ? candidate(draft.value) : current.config;
     const error = invalidConfig(config);
     if (error) {
       setNotice({ tone: "error", message: error });
       return;
     }
-    showPreview({ action: "preview", config });
+    showPreview({ action: "preview", config, recreate: current.missing });
   }
 
   function apply() {
@@ -271,6 +272,7 @@ function Editor({ nodeId, csrfToken, status, active, onRefresh }: Props) {
       </div>}
     </> : <>
       <p className="muted">变更仅作用于此节点的托管表。试应用后需要确认，未确认变更会自动回滚。</p>
+      {current.missing && <Alert tone="warning" title="内核中缺少托管表。下方显示上次保留的配置，当前未生效。可预览后重建，超时将移除试建的表。" />}
       {draftStale && <Alert tone="warning" title="节点配置在编辑期间发生变化。请载入当前配置后重新编辑。" />}
       <FirewallEditorFields draft={draft?.value ?? makeDraft(current.config)}
         disabled={disabled || draftStale}
@@ -281,15 +283,15 @@ function Editor({ nodeId, csrfToken, status, active, onRefresh }: Props) {
           setNotice(undefined);
         }} />
       <div className="topbar-group firewall-editor-buttons">
-        <Button tone="accent" disabled={disabled || draftStale || !draft} onClick={review}>
-          {running === "preview" ? "正在校验…" : "校验并预览"}
+        <Button tone="accent" disabled={disabled || draftStale || (!draft && !current.missing)} onClick={review}>
+          {running === "preview" ? "正在校验…" : current.missing ? "预览重建" : "校验并预览"}
         </Button>
         {draft && <Button disabled={running != null} onClick={() => {
           setDraft(null);
           setPreview(undefined);
           setNotice(undefined);
         }}>{draftStale ? "载入当前配置" : "放弃草稿"}</Button>}
-        <Button disabled={disabled || !current.backup_available} onClick={() => showPreview({ action: "restore" })}>
+        <Button disabled={disabled || current.missing || !current.backup_available} onClick={() => showPreview({ action: "restore" })}>
           预览备份
         </Button>
       </div>

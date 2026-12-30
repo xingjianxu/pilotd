@@ -22,11 +22,21 @@ const CONFIRM_TTL: Duration = Duration::from_secs(60);
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Preview { config: Config },
+    Preview {
+        config: Config,
+        #[serde(default)]
+        recreate: bool,
+    },
     Restore {},
-    Apply { ticket: String },
-    Confirm { ticket: String },
-    Rollback { ticket: String },
+    Apply {
+        ticket: String,
+    },
+    Confirm {
+        ticket: String,
+    },
+    Rollback {
+        ticket: String,
+    },
 }
 
 struct Preview {
@@ -101,6 +111,10 @@ impl Manager {
                 if let Some(error) = self.error {
                     return Err(error);
                 }
+                Ok(())
+            } else if observed.is_none() && store.state.current.is_some() {
+                // A local reset must never be hidden, or trigger a silent re-install.
+                status["missing"] = json!(true);
                 Ok(())
             } else {
                 require_current(store, observed.as_ref())
@@ -210,11 +224,11 @@ impl Manager {
 
     fn perform(&mut self, actor: &str, action: Action) -> Result<Value, &'static str> {
         match action {
-            Action::Preview { config } => self.prepare(actor, config, false),
+            Action::Preview { config, recreate } => self.prepare(actor, config, false, recreate),
             Action::Restore {} => {
                 let store = self.store.as_ref().map_err(|e| *e)?;
                 let config = store.state.backup.clone().ok_or("stale")?;
-                self.prepare(actor, config, true)
+                self.prepare(actor, config, true, false)
             }
             Action::Apply { ticket } => self.apply(actor, &ticket),
             Action::Confirm { ticket } => self.finish(actor, &ticket, true),
@@ -227,6 +241,7 @@ impl Manager {
         actor: &str,
         config: Config,
         from_backup: bool,
+        recreate: bool,
     ) -> Result<Value, &'static str> {
         let store = self.store.as_ref().map_err(|e| *e)?;
         if store.state.pending.is_some() {
@@ -234,7 +249,13 @@ impl Manager {
         }
         config.validate()?;
         let observed = read_table()?;
-        require_current(store, observed.as_ref())?;
+        if recreate {
+            if observed.is_some() || store.state.current.is_none() {
+                return Err(CONFLICT);
+            }
+        } else {
+            require_current(store, observed.as_ref())?;
+        }
         let plan = installation(config)?;
         let base = observed.map(|table| table.fingerprint);
         let batch = render_batch(base.as_ref(), Some(&plan));
@@ -265,7 +286,9 @@ impl Manager {
             return Err("busy");
         }
         let observed = read_table()?;
-        require_current(store, observed.as_ref())?;
+        if observed.is_some() {
+            require_current(store, observed.as_ref())?;
+        }
         if observed.as_ref().map(|table| &table.fingerprint) != preview.base.as_ref() {
             return Err(CONFLICT);
         }
@@ -278,6 +301,7 @@ impl Manager {
             Counts::from(&preview.plan.config),
         ));
         next.pending = Some(Pending {
+            recreate: preview.base.is_none() && next.current.is_some(),
             candidate: preview.plan,
             rollback_marker: token()?,
             confirm_by,
@@ -321,6 +345,12 @@ impl Manager {
 
     fn finish(&mut self, actor: &str, ticket: &str, confirm: bool) -> Result<Value, &'static str> {
         self.trial.as_ref().ok_or("stale")?.check(actor, ticket)?;
+        let missing_after_rollback = self
+            .store
+            .as_ref()
+            .ok()
+            .and_then(|s| s.state.pending.as_ref())
+            .is_some_and(|p| p.recreate);
         if confirm {
             let store = self.store.as_mut().map_err(|e| *e)?;
             let mut next = store.state.clone();
@@ -346,7 +376,11 @@ impl Manager {
             self.force_rollback()?;
         }
         self.error = None;
-        Ok(json!({"management": self.status_json()}))
+        let mut status = self.status_json();
+        if !confirm && missing_after_rollback {
+            status["missing"] = json!(true);
+        }
+        Ok(json!({"management": status}))
     }
 }
 
@@ -461,23 +495,35 @@ fn rollback(store: &mut Store) -> Result<(), &'static str> {
     ));
     let observed = read_table()?;
     let mut next = store.state.clone();
-    if require_current(store, observed.as_ref()).is_err() {
-        let observed = observed.ok_or(CONFLICT)?;
+    if pending.recreate {
+        // During a re-creation the last confirmed plan was on disk only.
+        // Roll back to absence even after a crash between delete and save.
+        if let Some(observed) = observed {
+            if !observed.matches(&pending.candidate) {
+                return Err(CONFLICT);
+            }
+            nft::run(&render_batch(Some(&observed.fingerprint), None), false)?;
+        }
+    } else if require_current(store, observed.as_ref()).is_err() {
         let mut desired = next.current.clone().map(|mut installed| {
             installed.marker.clone_from(&pending.rollback_marker);
             installed.fingerprint = None;
             installed
         });
-        if observed.matches(&pending.candidate) {
-            let batch = render_batch(Some(&observed.fingerprint), desired.as_ref());
-            nft::run(&batch, false)?;
-        } else if desired
-            .as_ref()
-            .is_none_or(|installation| !observed.matches(installation))
-        {
-            // Third-party changes are never overwritten by recovery. Leave state intact for
-            // the administrator to inspect, and continue reporting the conflict.
-            return Err(CONFLICT);
+        match observed.as_ref() {
+            Some(table) if table.matches(&pending.candidate) => {
+                nft::run(
+                    &render_batch(Some(&table.fingerprint), desired.as_ref()),
+                    false,
+                )?;
+            }
+            None => {
+                // The trial was removed externally. Exclusive create can only restore
+                // our former table if nobody has claimed its name in the meantime.
+                nft::run(&render_batch(None, desired.as_ref()), false)?;
+            }
+            Some(table) if desired.as_ref().is_some_and(|old| table.matches(old)) => {}
+            Some(_) => return Err(CONFLICT),
         }
         if let Some(desired) = &mut desired {
             desired.fingerprint = Some(observe_installation(desired)?);

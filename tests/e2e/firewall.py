@@ -253,6 +253,8 @@ token_file = "{root}/agent.token"
 [collector]
 enable_all_by_default = false
 systemd_units = []
+[transport]
+reconnect_backoff_max_ms = 1500
 [policy]
 allow_conntrack_details = true
 allow_ebpf_tc = false
@@ -336,7 +338,7 @@ def confirm(api, config):
     api.write("confirm", ticket=applied["ticket"])
 
 
-def test_management(stack, root, binary, api, other, network, agent, seeded):
+def test_management(stack, root, binary, api, other, network, agent, seeded, hub_process, start_hub):
     initial = managed(api)["config"]
     original_foreign = network.foreign_rules()
     # If an administrator already owns a table with the reserved name,
@@ -437,14 +439,35 @@ def test_management(stack, root, binary, api, other, network, agent, seeded):
     api.expect_rejected("confirm", ticket=pending["ticket"])
     network.send(MANAGED_DNAT, want_echo=True)
 
-    # Leave a candidate unconfirmed. The independent Agent watchdog must
-    # roll it back even though nobody polls or writes to the management API.
+    # After an external reset an explicit preview must be required. Cancelling
+    # the re-creation restores absence, while keeping the saved configuration.
+    nft("delete", "table", "inet", "pilotd")
+    assert managed(api)["missing"] is True
+    api.expect_rejected("preview", config=confirmed)
+    for action in ["rollback", "confirm"]:
+        preview = api.write("preview", config=confirmed, recreate=True)
+        pending = api.write("apply", ticket=preview["ticket"])
+        result = api.write(action, ticket=pending["ticket"])["management"]
+        if action == "rollback":
+            assert result["missing"] and managed(api)["config"] == confirmed
+        else:
+            assert not result.get("missing")
+    api.expect_rejected("preview", config=confirmed, recreate=True)
+    network.send(MANAGED_DNAT, want_echo=True)
+    print("PASS explicit re-creation of missing table and rollback to absence")
+
+    # Leave a candidate unconfirmed, take the Hub offline and check that the
+    # Agent restores connectivity before the management channel comes back.
     preview = api.write("preview", config=without_allow)
     pending = api.write("apply", ticket=preview["ticket"])
     network.send(MANAGED_DNAT)
+    stop(hub_process)
     time.sleep(max(0, pending["confirm_by"] - time.time()) + 2)
     network.send(MANAGED_DNAT, want_echo=True)
-    m = managed(api)
+    start_hub()
+    eventually("Hub restart", lambda: api.call("/healthz")[0] == 200)
+    api.login()
+    m = api.wait_snapshot("Agent reconnected after timeout", lambda s: s.get("management"))["management"]
     assert m["config"] == confirmed and m["pending"] is None and m["audit"]
     actions = [entry["action"] for entry in m["audit"]]
     assert "applied" in actions and "confirmed" in actions and actions.count("rolled_back") >= 3
@@ -495,7 +518,10 @@ data_dir = "{root}/hub-data"
 db_path = "{root}/hub-data/pilotd.db"
 """)
         hub_log = stack.enter_context((root / "hub.log").open("ab"))
-        stack.enter_context(process(str(hub), "--config", str(hub_config), log=hub_log))
+        def start_hub():
+            return stack.enter_context(process(str(hub), "--config", str(hub_config), log=hub_log))
+
+        hub_process = start_hub()
         origin = f"http://127.0.0.1:{port}"
         api = Api(origin)
         eventually("Hub health check", lambda: api.call("/healthz")[0] == 200)
@@ -535,7 +561,7 @@ db_path = "{root}/hub-data/pilotd.db"
 
         agent = start_agent(stack, root, agent_binary, management=True, logs=seeded)
         api.wait_snapshot("management authority", lambda value: value.get("management"))
-        test_management(stack, root, agent_binary, api, other, network, agent, seeded)
+        test_management(stack, root, agent_binary, api, other, network, agent, seeded, hub_process, start_hub)
         network.send(NAT_PORT, want_echo=True)
         if os.environ.get("PILOTD_PLAYWRIGHT_CORE") and os.environ.get("PILOTD_CHROMIUM"):
             subprocess.run(["node", "tests/e2e/firewall-browser.cjs", origin, str(peer.pid),

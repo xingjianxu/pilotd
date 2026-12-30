@@ -199,6 +199,7 @@ class Network:
         command("nft", "-f", "-", data=f"""
 table inet {FOREIGN_TABLE} {{
     set clients {{ type ipv4_addr; elements = {{ {PEER_IP} }} }}
+    set clients_by_expression {{ typeof ip saddr; elements = {{ {PEER_IP} }} }}
     chain input {{
         type filter hook input priority 0; policy accept;
         ip saddr @clients udp dport {DENIED_PORT} counter drop comment "fixture-drop"
@@ -283,6 +284,11 @@ def read_snapshot(api, network, seeded):
     assert any(c["table"] == FOREIGN_TABLE and c["name"] == "input" for c in ruleset["chains"])
     clients = next(s for s in ruleset["sets"] if s["name"] == "clients")
     assert PEER_IP in clients["elem"]
+    by_expression = next(s for s in ruleset["sets"] if s["name"] == "clients_by_expression")
+    kernel_set = next(entry["set"] for entry in
+                      nft_json("list", "set", "inet", FOREIGN_TABLE, "clients_by_expression")
+                      if "set" in entry)
+    assert by_expression["type"] == kernel_set["type"] and PEER_IP in by_expression["elem"]
     for comment in ("fixture-drop", "fixture-unmetered"):
         rule = next(r for r in ruleset["rules"] if r.get("comment") == comment)
         if comment == "fixture-drop":
